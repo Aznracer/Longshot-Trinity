@@ -802,6 +802,7 @@ SW(RX_VK_TEX_AHEAD_MS, tune, float, "12 ms", "<n>: the time in ms a light frame 
 SW(RX_VK_TEX_CAPTURE, kill, bool, "on, when the capture is on", "0 keeps the storage of textures uploaded from guest memory out of the submit-time capture.")
 SW(RX_VK_TEX_CAPTURE_MAX_MB, tune, int, "2048 MB, in effect any size", "Sets the largest uploaded texture whose storage joins the submit-time memory capture; it was 8 MB before.")
 SW(RX_VK_TEX_CAPTURE_OFF_FILE, diag, string, "not set: uploads read the captured copies", "A path: while that file exists, texture uploads read live guest memory as before, for A/B runs in one session.")
+SW(RX_VK_TEX_DESC_MEMO, kill, enum, "on (1): per-thread 4-way texture descriptor memo (with RX_VK_EXACT_STALE and dummy slots) plus read-only storage buffer memo in build_descriptors", "=0 (or off, false, no): off, resolves every texture and storage buffer descriptor directly; =check: runs both and logs any mismatch; any other value: on (HOS_AB may flip).")
 SW(RX_VK_TEX_GOV, tune, bool, "off: the line of the textures' reserve", "PS5: the textures' governor: new ASTC textures at their own size while memory is far from the floor, smaller by how fast it falls, and back.")
 SW(RX_VK_TEX_GOV_HIGH_MB, tune, int, "1000", "PS5: the free direct memory, in MiB, from which the textures' governor goes a level back up.")
 SW(RX_VK_TEX_GOV_LOW_MB, tune, int, "700", "PS5: the free direct memory, in MiB, under which the textures' governor goes a level down.")
