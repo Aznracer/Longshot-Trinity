@@ -707,6 +707,9 @@ bool prepare_left_workers();
 void fill_replay_table(MkwVkRenderer& t);     // vk_replay.cpp
 /// Runtime A/B switch RX_VK_CMD_FAST (read at draw_begin_recording): descriptor update templates, push-constant dedup, pass target serials, and vertex state slice.
 bool cmd_fast_on();
+struct NvnState;
+/// Per-stage uniform-buffer binding generation sidecar for NvnState (vk_replay.cpp), kept out of vk_state.h so NvnState layout stays unchanged.
+const uint64_t* state_ubo_gen(const NvnState& s);
 
 } // namespace mkwvk
 
