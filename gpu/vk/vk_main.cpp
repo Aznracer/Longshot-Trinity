@@ -52,6 +52,7 @@
 #include "prepare_journal.h"   // (kExitEntryLimit: the journalled preparation's exit status for one entry past its limit)
 #include "vk_fps.h"
 #include "memory_priority.h"
+#include "part_adaptive_fast.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -159,6 +160,12 @@ std::string driver_text() {
 }
 
 std::string device_name_text() { return std::string(dev.props.deviceName, strnlen(dev.props.deviceName, sizeof dev.props.deviceName)); }
+
+int part_adaptive_mode() {
+    static const int base = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE"));
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_PART_ADAPTIVE", base) : base;
+    return std::clamp(v, 0, 2);
+}
 
 /// (longshot) Milliseconds on the steady clock: the log's last line and the preparation's watchdog
 int64_t steady_ms() {
@@ -2308,6 +2315,7 @@ void mkwvk_close_asked(void) {
     texture_btree_fast_close();       // (RX_VK_TEX_BTREE_GET_FAST=check: parity summary, vk_texture.cpp)
     cpu_words_fast_close();           // (RX_VK_WB_CPU_WORDS_FAST: =check summary if any checks ran, vk_memory.cpp)
     pipe_fast_close();                // (RX_VK_PIPE_FAST: pipeline L1 cache summary and check counts, vk_draw.cpp)
+    part_adaptive_close();            // (RX_VK_PART_ADAPTIVE=check summary, vk_replay.cpp)
     present_probe_close();            // (RX_VK_PRESENT_PROBE: its lines queued written, its file flushed and closed, vk_replay.cpp)
     import_stats_log("close");        // (guest-memory imports made, refused by the driver, held after a refusal: vk_memory.cpp)
     fsr4_close();             // (AMD FSR 4's tuned layers: their background builds stopped first, what they made then saved below)
