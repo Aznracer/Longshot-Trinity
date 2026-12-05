@@ -542,6 +542,9 @@ static void *thread_trampoline(void *p) {
     Reap *r = (Reap *)p;
     hos_ps5_signal_stack();
     hos_ps5_sample_register();
+    /* (the default MXCSR, as win32_posix.c's thread_entry: a game thread's may flush by its FPCR.FZ, and a thread it
+       starts must not take that on: hos_thread.c's a64_fpn_mxcsr) */
+    __builtin_ia32_ldmxcsr(0x1F80);
     void *result = r->fn(r->arg);
     pthread_mutex_lock(&reap_lock);   /* (joined once this function has returned: the stack is not freed under it) */
     r->next = reap_list, reap_list = r;
