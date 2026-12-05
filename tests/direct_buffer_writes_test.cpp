@@ -16,6 +16,7 @@ using VkBuffer = uint64_t;
 using VkDeviceMemory = uint64_t;
 using VkDeviceAddress = uint64_t;
 using VmaAllocation = void*;
+struct VkMemoryRequirements { uint64_t size, alignment; uint32_t memoryTypeBits; };   // (Pool::shadow_req)
 constexpr VkBuffer VK_NULL_HANDLE = 0;
 #include "direct_write_types.inc"
 
