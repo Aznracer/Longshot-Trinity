@@ -33,6 +33,15 @@ inline uint64_t read_span_heat_cap() noexcept {
     return std::min(size, read_span_heat_cap());
 }
 
+// (RX_VK_SPAN_HEAT_PLAIN) A span hit's heat added with a relaxed load and store instead of a locked add: the lock prefix
+// waits for the replay thread's earlier stores to drain, ~0.06 us a draw on the replay bench's uniform buffer hits alone.
+// The heat is the mirrors' estimate (mirrors_by_heat); an add made at the same moment on another thread may be lost.
+[[gnu::always_inline]] inline void add_read_span_heat(uint64_t* heat, uint64_t n, bool plain) noexcept {
+    // (the builtins, not std::atomic_ref: the PS5 libc++ has no atomic_ref::fetch_add)
+    if (plain) __atomic_store_n(heat, __atomic_load_n(heat, __ATOMIC_RELAXED) + n, __ATOMIC_RELAXED);
+    else __atomic_fetch_add(heat, n, __ATOMIC_RELAXED);
+}
+
 enum class ReadSpanMirrorState : uint8_t {
     None = 0,
     Wanted = 1,
@@ -85,14 +94,12 @@ struct alignas(LS_READ_SPAN_ALIGN) ReadSpanTable {
     }
 
     [[gnu::always_inline]] inline bool lookup(uint64_t addr, uint64_t size, uint64_t stamp,
-                                              BufferRef& out, bool count_heat = true) noexcept {
+                                              BufferRef& out, bool count_heat = true, bool plain_heat = false) noexcept {
         if (!size || addr >= (1ull << 40)) return false;
         Bucket& b = buckets[(addr >> 20) & kBucketMask];
         const ReadSpan& s0 = b.ways[0];
         if (span_matches(s0, addr, size, stamp)) {
-            if (count_heat && s0.heat_ptr) {
-                __atomic_fetch_add(s0.heat_ptr, read_span_heat_of(size), __ATOMIC_RELAXED);   // (the PS5 libc++ has no atomic_ref::fetch_add)
-            }
+            if (count_heat && s0.heat_ptr) add_read_span_heat(s0.heat_ptr, read_span_heat_of(size), plain_heat);
             out = {s0.buf, addr - s0.pool_base, size, 0};
             return true;
         }
@@ -101,9 +108,7 @@ struct alignas(LS_READ_SPAN_ALIGN) ReadSpanTable {
             const ReadSpan hit = s1;
             b.ways[1] = b.ways[0];
             b.ways[0] = hit;
-            if (count_heat && hit.heat_ptr) {
-                __atomic_fetch_add(hit.heat_ptr, read_span_heat_of(size), __ATOMIC_RELAXED);   // (the PS5 libc++ has no atomic_ref::fetch_add)
-            }
+            if (count_heat && hit.heat_ptr) add_read_span_heat(hit.heat_ptr, read_span_heat_of(size), plain_heat);
             out = {hit.buf, addr - hit.pool_base, size, 0};
             return true;
         }
