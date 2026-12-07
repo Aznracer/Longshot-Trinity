@@ -640,6 +640,7 @@ void retire_swapchain();   // (dev.present_mu held)
 bool invalidate_lost_surface(VkResult result);   // (dev.present_mu held)
 bool replay_start();                          // vk_replay.cpp
 bool precompile_wanted();                     // vk_draw.cpp
+uint64_t probe_load_ram_mb();                 // (vk_draw.cpp: load marker's RAM estimate in MB; UINT64_MAX: unknown)
 void precompile_run(void (*progress)(size_t done, size_t total));
 void texture_pipelines_warm();                 // (vk_texture.cpp: the ASTC decoder, BC encoders and GPU unswizzle made before the game)
 bool prepare_run(void (*progress)(size_t done, size_t total), bool background, bool refresh_states = false);
