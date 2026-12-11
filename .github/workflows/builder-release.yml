@@ -41,7 +41,7 @@ jobs:
           submodules: true
           fetch-depth: 0
       - name: The packages the build needs
-        run: sudo bash ps5/builder/build_kit.sh --install-packages
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources && sudo bash ps5/builder/build_kit.sh --install-packages
       - name: What an earlier run fetched and built
         uses: actions/cache@v5
         with:
