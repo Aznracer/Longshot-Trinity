@@ -155,10 +155,15 @@ def native_parts(system, vulkan, cache, top, kit):
         mingw = unpack(fetch("llvm-linux", cache), os.path.join(cache, "llvm-linux"))
         cc, cxx = (os.path.join(mingw, "bin", "x86_64-w64-mingw32-" + n) for n in ("clang", "clang++"))
         tool, extra = os.path.join(top, "tools", "bin", "ps5-native-tool.exe"), ["-static"]
+    elif system.startswith("macos-"):
+        arch = "arm64" if system == "macos-arm64" else "x86_64"
+        cc, cxx = "clang", "clang++"
+        tool = os.path.join(top, "tools", "bin", "ps5-native-tool")
+        extra = ["-arch", arch]
     else:
         cc, cxx = "gcc", "g++"
         tool = os.path.join(top, "tools", "bin", "ps5-native-tool")
-        extra = [] if system.startswith("macos-") else ["-static"]
+        extra = ["-static"]
     objs = []
     for f in ZLIB_SOURCES:
         o = os.path.join(build, f[:-2] + ".o")
@@ -174,6 +179,11 @@ def native_parts(system, vulkan, cache, top, kit):
         run(["cargo", "build", "--release", "-p", "longshot-builder", "--target", WINDOWS_RUST_TARGET], cwd=ROOT, env=env)
         shutil.copy2(os.path.join(ROOT, "target", WINDOWS_RUST_TARGET, "release", "longshot-builder.exe"),
                      os.path.join(top, "tools", "bin", "longshot-builder.exe"))
+    elif system.startswith("macos-"):
+        rust_tgt = "aarch64-apple-darwin" if system == "macos-arm64" else "x86_64-apple-darwin"
+        run(["rustup", "target", "add", rust_tgt], cwd=ROOT, env=cargo_env())
+        run(["cargo", "build", "--release", "-p", "longshot-builder", "--target", rust_tgt], cwd=ROOT, env=cargo_env(rust_tgt))
+        shutil.copy2(os.path.join(ROOT, "target", rust_tgt, "release", "longshot-builder"), os.path.join(top, "tools", "bin", "longshot-builder"))
     else:
         # (built here, not taken from the kit: the kit's was linked on the PC that made the kit, whose C library may be
         # newer than a player's; the packaging PC is the older system on purpose)
@@ -273,7 +283,7 @@ def stage(system, a):
         launcher = os.path.join(top, "PS5LongshotPlusBuilder" if macos else "ps5-longshot-plus-builder")
         with open(launcher, "w") as f:
             f.write('#!/bin/sh\n# PS5 Longshot Plus Builder: the window. "--cli ..." runs the build without it (app/pipeline.py\'s options).\n'
-                    'here=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)\n'
+                    'here=$(cd -- "$(dirname -- "$0")" && pwd)\n'
                     'export PYTHONDONTWRITEBYTECODE=1\n'
                     'if [ "${1:-}" = "--cli" ]; then shift; exec "$here/python/bin/python3" -I -u "$here/app/pipeline.py" "$@"; fi\n'
                     'exec "$here/python/bin/python3" -I "$here/app/app.py" "$@"\n')
@@ -338,6 +348,11 @@ def main():
         return 0
     if a.system == "linux-x64":
         out = appimage(top, ver, a)
+    elif a.system.startswith("macos-"):
+        out = os.path.join(a.out, "PS5LongshotPlusBuilder-%s-%s.zip" % (ver, a.system))
+        if os.path.exists(out):
+            os.remove(out)
+        run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", top, out])
     else:
         out = os.path.join(a.out, "PS5LongshotPlusBuilder-%s-%s.zip" % (ver, a.system))
         if os.path.exists(out):

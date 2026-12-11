@@ -785,10 +785,17 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
         const size_t head_size = disk_zstd ? kZstdHead : 16;
         std::vector<uint8_t> data(head_size + d.size);   // (with its head: the key, size and kind are checked against the file's)
         {
+#ifdef __PROSPERO__
+            const int fd = fileno(in); const off_t off0 = (off_t)(d.at - (int64_t)head_size);
+            size_t got = 0; bool ok_r = true;
+            while (got < data.size()) { const ssize_t r = ::pread(fd, data.data() + got, data.size() - got, off0 + (off_t)got); if (r < 0 && errno == EINTR) continue; if (r <= 0) { ok_r = false; break; } got += (size_t)r; }
+            if (!ok_r) continue;
+#else
             std::unique_lock<std::mutex> lk;
             if (mu) lk = std::unique_lock<std::mutex>(*mu);
             _fseeki64(in, d.at - (int64_t)head_size, SEEK_SET);
             if (fread(data.data(), 1, data.size(), in) != data.size()) continue;
+#endif
         }
         uint64_t head[2];
         std::memcpy(head, data.data(), 16);

@@ -152,8 +152,32 @@ typedef struct {
     int ready_clear;
     int64_t out_ns, gap_worst_ns;    /* when the last picture was handed out; the longest time between two, for the report */
     int64_t gaps[2][4];              /* (HOS_VIDEO_LOG) those times, the movie's first 5 s and after: under 20 ms, 20-50, 50-90, over */
+    uint32_t movie_no;
     SRWLOCK lock;
 } Dec;
+typedef struct { uint64_t dec; uint32_t movie, index; int last; int64_t at; } MoviePicture;
+static MoviePicture newest_picture, before_it;
+static SRWLOCK newest_picture_lock = SRWLOCK_INIT;
+static volatile LONG movie_numbers;
+static void movie_picture_out(Dec *d, int64_t pts, int last) {
+    if (!d->movie_no) d->movie_no = (uint32_t)InterlockedIncrement(&movie_numbers);
+    const int64_t from = pts > d->first_pts ? pts - d->first_pts : 0;
+    MoviePicture p = {(uint64_t)(uintptr_t)d, d->movie_no, (uint32_t)((from * 60 + 500000000) / 1000000000), last != 0, hos_now_ns()};
+    AcquireSRWLockExclusive(&newest_picture_lock);
+    if (newest_picture.dec != p.dec) before_it = newest_picture;
+    newest_picture = p;
+    ReleaseSRWLockExclusive(&newest_picture_lock);
+}
+int hos_video_movie_picture(uint32_t *index, int *last, uint32_t *movie) {
+    const int64_t now = hos_now_ns(), fresh = 250000000;
+    AcquireSRWLockShared(&newest_picture_lock);
+    const MoviePicture p = newest_picture, q = before_it;
+    ReleaseSRWLockShared(&newest_picture_lock);
+    if (!p.dec || now - p.at > fresh) return 0;
+    if (q.dec && q.dec != p.dec && now - q.at <= fresh) return 0;
+    *index = p.index, *last = p.last, *movie = p.movie;
+    return 1;
+}
 
 /* (longshot) the host objects of the game's pool and decoder objects, by the guest object's address: kept here, not in
    the guest object (guest memory). Few at a time (a movie's decoder and its pools). */

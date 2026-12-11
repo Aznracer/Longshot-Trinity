@@ -360,6 +360,16 @@ volatile uint32_t hos_frame_seconds_bits = 0;   /* (the frame's seconds as a flo
    walking a list sorted by time (f_8124cfc0, which the in-engine timelines run with a rate times the time step). Measured at 36
    fps under a cap of 120, steps of 1 and 2 all the way: every narration line and the rumble as at 60. A step held at 1 would
    lose that time instead, and the cues would come late, as they do at a cap of 60 under 60 fps. */
+int hos_video_movie_picture(uint32_t *index, int *last, uint32_t *movie);
+static uint32_t movie_catch_up(uint64_t player, uint32_t n) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("HOS_MOVIE_SYNC") && !atoi(getenv("HOS_MOVIE_SYNC")));
+    uint32_t index = 0, movie = 0; int last = 0;
+    if (!on || !player || !hos_video_movie_picture(&index, &last, &movie)) return n;
+    const uint32_t count = G32(player + 760), want = index + (last ? 1u : 0u), next = count + n;
+    const uint32_t behind = want > next ? want - next : 0;
+    return (behind && behind <= 1800) ? (want - count) : n;
+}
 uint32_t hos_movie_frames(uint64_t player) {
     enum { PLACES = 16 };
     /* (longshot, issue #73: a movie player just updated - fps_refresh watches this and paces the movie, above. First
@@ -367,7 +377,7 @@ uint32_t hos_movie_frames(uint64_t player) {
        normal path - it still needs the pacing) */
     __atomic_store_n(&movie_seen_at, (uint64_t)hos_now_ns(), __ATOMIC_RELAXED);
     const uint32_t bits = __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED);   /* (realtime_step writes it at each present) */
-    if (!bits) return 1;
+    if (!bits) return movie_catch_up(player, 1);
     static SRWLOCK lock = SRWLOCK_INIT;
     static int timed = -1;   /* (these four under the lock) */
     static struct { uint64_t player, used; double part; } carry[PLACES];
@@ -400,7 +410,7 @@ uint32_t hos_movie_frames(uint64_t player) {
         carry[i].part -= n;
     }
     ReleaseSRWLockExclusive(&lock);
-    return n;
+    return movie_catch_up(player, n);
 }
 /* (longshot) Whether the carries below keep the fractions of the game's step per counter: while the frames' own time is the step
    (a cap other than 60), and at a cap of 60 while the rate the game was given (+0x2c8, realtime_step's) makes a step 60 / rate

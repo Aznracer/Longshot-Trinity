@@ -154,8 +154,7 @@ jobs:
   package-macos-arm64:
     name: The macOS Apple Silicon App Bundle (macOS arm64)
     needs: kit
-    runs-on: macos-15-intel
-    continue-on-error: true
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -172,9 +171,8 @@ jobs:
           (cd dist/builder && shasum -a 256 -c *-macos-arm64.zip.sha256)
           mkdir -p /tmp/mac-arm64
           ditto -x -k dist/builder/*-macos-arm64.zip /tmp/mac-arm64
-          file /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/python/bin/python3 | grep -q "arm64"
-          test -f /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/app/app.py
-          test -f /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/kit/kit.json
+          /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/PS5LongshotPlusBuilder --cli --check
+          QT_QPA_PLATFORM=offscreen /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/python/bin/python3 -I -u /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/app/app.py --self-test
       - uses: actions/upload-artifact@v5
         with:
           name: builder-macos-arm64
