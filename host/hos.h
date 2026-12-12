@@ -183,7 +183,8 @@ void hos_sample_write(void *file, const char *line);   /* (a FILE *: hos.h reads
 void hos_fatal(Ctx *c, const char *fmt, ...);
 
 /* ---- guest memory (hos_mem.c) */
-uint64_t hos_sys_alloc(uint64_t size, uint64_t align);     /* zeroed, from the system region, never freed */
+uint64_t hos_sys_alloc(uint64_t size, uint64_t align);     /* zeroed, from the system region, never freed; 0 full */
+uint64_t hos_sys_xalloc(uint64_t size, uint64_t align);    /* hos_sys_alloc's, or the run ends (the region full) */
 uint64_t hos_region_alloc(uint64_t size, uint64_t align);  /* address space above the heap */
 void hos_region_free(uint64_t addr);
 int hos_regions(uint64_t (*out)[2], int cap);   /* the regions: {start, end}, at most cap; how many */
