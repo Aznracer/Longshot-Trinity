@@ -159,7 +159,7 @@ def native_parts(system, vulkan, cache, top, kit):
         arch = "arm64" if system == "macos-arm64" else "x86_64"
         cc, cxx = "clang", "clang++"
         tool = os.path.join(top, "tools", "bin", "ps5-native-tool")
-        extra = ["-arch", arch]
+        extra = ["-arch", arch, "-mmacosx-version-min=12.0"]
     else:
         cc, cxx = "gcc", "g++"
         tool = os.path.join(top, "tools", "bin", "ps5-native-tool")
@@ -210,7 +210,7 @@ def stage(system, a):
     shutil.rmtree(base_out, ignore_errors=True)
     app_name = "PS5LongshotPlusBuilder-AppleSilicon.app" if system == "macos-arm64" else "PS5LongshotPlusBuilder-Intel.app"
     dir_name = "PS5LongshotPlusBuilder-Windows-x64" if system == "windows-x64" else "PS5LongshotPlusBuilder-Linux-x64"
-    top = os.path.join(base_out, app_name, "Contents", "MacOS") if macos else os.path.join(base_out, dir_name)
+    top = os.path.join(base_out, app_name, "Contents", "Resources") if macos else os.path.join(base_out, dir_name)
     os.makedirs(top)
     vulkan = os.environ.get("PS5_VULKAN") or os.path.join(ROOT, "ps5", "deps", "PS5_Vulkan")
 
@@ -280,13 +280,17 @@ def stage(system, a):
     ver = version()
     open(os.path.join(top, "VERSION"), "w").write(ver + "\n")
     if linux or macos:
-        launcher = os.path.join(top, "PS5LongshotPlusBuilder" if macos else "ps5-longshot-plus-builder")
+        macos_bin_dir = os.path.join(os.path.dirname(top), "MacOS") if macos else top
+        os.makedirs(macos_bin_dir, exist_ok=True)
+        launcher = os.path.join(macos_bin_dir, "PS5LongshotPlusBuilder" if macos else "ps5-longshot-plus-builder")
+        res_rel = "../Resources" if macos else "."
         with open(launcher, "w") as f:
             f.write('#!/bin/sh\n# PS5 Longshot Plus Builder: the window. "--cli ..." runs the build without it (app/pipeline.py\'s options).\n'
                     'here=$(cd -- "$(dirname -- "$0")" && pwd)\n'
+                    f'res="$here/{res_rel}"\n'
                     'export PYTHONDONTWRITEBYTECODE=1\n'
-                    'if [ "${1:-}" = "--cli" ]; then shift; exec "$here/python/bin/python3" -I -u "$here/app/pipeline.py" "$@"; fi\n'
-                    'exec "$here/python/bin/python3" -I "$here/app/app.py" "$@"\n')
+                    'if [ "${1:-}" = "--cli" ]; then shift; exec "$res/python/bin/python3" -I -u "$res/app/pipeline.py" "$@"; fi\n'
+                    'exec "$res/python/bin/python3" -I "$res/app/app.py" "$@"\n')
         os.chmod(launcher, os.stat(launcher).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     if macos:
         contents = os.path.dirname(top)

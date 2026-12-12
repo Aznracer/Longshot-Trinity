@@ -284,6 +284,9 @@ class Window(QWidget):
         for gb in (2, 3, 4, 6, 8, 12, 16):
             self.memory.addItem("%d GB" % gb, gb)
         self.memory.setCurrentIndex(max(0, self.memory.findData(int(self.settings.value("memory", 0)))))
+        self.memory.setToolTip("The memory the build may take. Automatic: what is free, read again as it goes. A lower "
+                               "figure builds on a computer with little memory, more slowly: 2 GB works, with other "
+                               "programs closed. Choose lower if the build is stopped for want of memory.")
 
         self.jobs = QSpinBox()
         self.jobs.setRange(0, 64)
@@ -291,16 +294,6 @@ class Window(QWidget):
         self.jobs.setValue(int(self.settings.value("jobs", 0)))
         self.jobs.setToolTip("Files compiled at once, at the most. Automatic: one fewer than this computer's cores; how many "
                              "run is decided by the memory (Memory to use).")
-        form.addRow("Compile at once", self.jobs)
-        self.memory = QComboBox()
-        self.memory.addItem("Automatic (what is free)", 0)
-        for gb in (2, 3, 4, 6, 8, 12, 16):
-            self.memory.addItem("%d GB" % gb, gb)
-        self.memory.setCurrentIndex(max(0, self.memory.findData(int(self.settings.value("memory", 0)))))
-        self.memory.setToolTip("The memory the build may take. Automatic: what is free, read again as it goes. A lower "
-                               "figure builds on a computer with little memory, more slowly: 2 GB works, with other "
-                               "programs closed. Choose lower if the build is stopped for want of memory.")
-        form.addRow("Memory to use", self.memory)
 
         grid.addWidget(lbl("Console model"), 2, 0)
         grid.addWidget(self.model, 2, 1)

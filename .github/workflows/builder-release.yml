@@ -110,7 +110,7 @@ jobs:
       - name: Unpack the kit
         run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar
       - name: What the packaging needs
-        run: sudo apt-get update && sudo-get install -y --no-install-recommends g++ xz-utils || sudo apt-get install -y --no-install-recommends g++ xz-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ xz-utils || sudo apt-get install -y --no-install-recommends g++ xz-utils
       - name: Build Windows x64 ZIP
         run: python3 -I ps5/builder/package.py --system windows-x64
       - uses: actions/upload-artifact@v5
@@ -142,7 +142,7 @@ jobs:
           mkdir -p /tmp/mac-x64
           ditto -x -k dist/builder/*-macos-x64.zip /tmp/mac-x64
           /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/MacOS/PS5LongshotPlusBuilder --cli --check
-          QT_QPA_PLATFORM=offscreen /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/MacOS/python/bin/python3 -I -u /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/MacOS/app/app.py --self-test
+          QT_QPA_PLATFORM=offscreen /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/Resources/app/app.py --self-test
       - uses: actions/upload-artifact@v5
         with:
           name: builder-macos-x64
@@ -172,7 +172,7 @@ jobs:
           mkdir -p /tmp/mac-arm64
           ditto -x -k dist/builder/*-macos-arm64.zip /tmp/mac-arm64
           /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/PS5LongshotPlusBuilder --cli --check
-          QT_QPA_PLATFORM=offscreen /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/python/bin/python3 -I -u /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/app/app.py --self-test
+          QT_QPA_PLATFORM=offscreen /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/Resources/app/app.py --self-test
       - uses: actions/upload-artifact@v5
         with:
           name: builder-macos-arm64
