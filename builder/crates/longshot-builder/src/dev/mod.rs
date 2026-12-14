@@ -30,7 +30,7 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
                                  [--exefs <dir> | --npdm <file>] [--entries <file>] [--devirt <file>]
                                  [--profile-generate | --profile <file> [--hot-share F] [--hot-max N]]
                                  [--no-polls] [--no-mark-bitmap] [--sync-all-at-calls] [--mark-each]
-                                 [--memory-base <hex>] [--dirty-pages N]
+                                 [--memory-base <hex>] [--dirty-pages N] [--slim <0, 1 or parts>]
                                  [--no-simplify] [--split-over N] [--split-piece N] [--unit-cost N] [--hot-unit-cost N]
                                  [--cold-unit-cost N] [--jobs N] [--store <dir>] [--force]
                                  [--output json|text]
@@ -38,6 +38,7 @@ const USAGE: &str = "usage: longshot-builder dev discover --image <dir>
        longshot-builder dev site-hooks --tables <game> --build <build id> --out <file.ll>
                                        <name>=<site>[@<pc>[:<callee>]][/<ident>] ...
        longshot-builder dev words --in <file> --pc <hex> --out <file.ll> --list <file> [--seq <file>] [--count-checks]
+                                  [--slim <0, 1 or parts>]
        longshot-builder dev decode <hex word> ...
        longshot-builder dev tools [--lock <file>] check|install|add|make ...";
 

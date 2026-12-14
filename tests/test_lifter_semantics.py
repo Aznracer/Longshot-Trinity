@@ -54,7 +54,8 @@ word's function has no branch with profile counts, so the writer's weights are n
 them is run in builder/crates/longshot-builder/tests/hot_split.rs.) Both apply to the NaN cases' modules too, so that
 `--fp-nan-mid --hot-flags --hot-split` runs the middle path as a build's hot unit has it. `--march` compiles the lifted
 code for that CPU level (x86-64-v2, x86-64-v3: the shipped builds' targets; none: clang's default), as a player's build
-is.
+is. `--slim` lifts every module with those parts written smaller (a build's LONGSHOT_SLIM; `marks,slow,sync` is its on):
+with `marks` the marks ask the GPU's page bitmap, where the window's pages and the page before them are set.
 
     python -I tests/test_lifter_semantics.py --cargo <cargo> --cxx <clang++> [--words N] [--trials N]
                                              [--sequences N] [--seed N] [--fp-nan-mid] [--hot-flags [--hot-split]]

@@ -51,10 +51,12 @@ void lifter_call(void (*fn)(void *), void *ctx, uint64_t fpcr, int native) {
 #endif
 }
 
-/* The guest range [guest, guest + size) mapped read-write in the window: 0, or -1 if the host would not. */
+/* The guest range [guest, guest + size) mapped read-write in the window, its pages the GPU's and the page before them
+   too (as host/mark_bitmap.c sets them): 0, or -1 if the host would not. */
 int map_window(uint64_t guest, uint64_t size) {
     void *want = (void *)(uintptr_t)(HOST_BASE + guest);
     void *got = mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    for (uint64_t p = (guest >> 12) - 1; p < (guest + size) >> 12; p++) a64_gpu_pages[p >> 3] |= (uint8_t)(1u << (p & 7));
     return got == want ? 0 : -1;
 }
 
