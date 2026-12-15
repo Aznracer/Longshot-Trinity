@@ -369,8 +369,15 @@ std::string recorded_form(const std::string& folder) {
         if (!given.empty() && given.back() == '\\') return std::string();
 #endif
         std::error_code ec;
+#ifdef __PROSPERO__
+        // (the console's libc++ asks pathconf for absolute's current_path, which its libc lacks: a folder there is absolute
+        // already, /data/... or /app0/..., and a relative one is not recorded)
+        std::filesystem::path p(given);
+        if (!p.is_absolute()) return std::string();
+#else
         std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(given), ec);
         if (ec || !p.is_absolute()) return std::string();
+#endif
 #if !defined(_WIN32) && !defined(__PROSPERO__)
         std::error_code real;
         if (const std::filesystem::path c = std::filesystem::weakly_canonical(p, real); !real) p = c;
