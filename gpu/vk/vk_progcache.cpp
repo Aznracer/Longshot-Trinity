@@ -351,10 +351,12 @@ std::string recorded_form(const std::string& folder) {
         std::error_code ec;
         std::filesystem::path p = std::filesystem::absolute(std::filesystem::path(given), ec);
         if (ec || !p.is_absolute()) return std::string();
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__PROSPERO__)
         std::error_code real;
         if (const std::filesystem::path c = std::filesystem::weakly_canonical(p, real); !real) p = c;
         else p = p.lexically_normal();
+#elif defined(__PROSPERO__)
+        p = p.lexically_normal();   // (the console's libc++ asks pathconf for canonical, which its libc lacks; its folders hold no links)
 #endif
         const std::string where = record_form(p.string());
 #ifndef _WIN32
