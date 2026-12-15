@@ -109,12 +109,12 @@ def check_sources():
     # (the lookup: the sweep and the epoch first, before any table of this thread is read)
     look = between(draw, "PipeEntry* graphics_pipeline(const Program& p, const NvnState& s,", "\n}\n")
     i_sweep = look.index("pipeline_sweep();")
-    i_clear = look.index("mine.clear();")
-    assert look.index("static thread_local FlatMap<uint64_t, PipeEntry*> mine;") < i_sweep < i_clear
+    i_clear = look.index("pf.mine.clear();")   # (Plus: the thread's table is PIPE_FAST's state, pipe_fast_tls().mine)
+    assert i_sweep < i_clear
     assert "pipe_fast[0].on = pipe_fast[1].on = false;" in look[i_sweep:i_clear + 20]
     assert i_clear < look.index("for (const PipeFast& f : pipe_fast)") and i_clear < look.index("mine.find(key)"), \
         "a thread's tables are read before they forget what was let go"
-    assert look.count("static thread_local FlatMap<uint64_t, PipeEntry*> mine;") == 1
+    assert "w.valid = 0, w.pe = nullptr;" in look[i_sweep:i_clear], "PIPE_FAST's L1 forgets the let-go entries too"
     # (a new entry: this area; and the worker's job holds the entry open from before it is queued to its last write)
     assert "e->area.store(pr_area.load(std::memory_order_relaxed)" in look
     i_open = look.index("e->job_open.store(true, std::memory_order_release);")
@@ -138,7 +138,7 @@ def check_sources():
     # (the sweep: not with the parallel replay, not without a retirement value, the rules of pipe_areas.h, under note_mu,
     # the epoch moved on, each let go queued for destruction after that value)
     sweep = between(draw, "void pipeline_sweep() {", "\n}\n")
-    assert "par_active.load(std::memory_order_relaxed)) return;" in sweep
+    assert "if (!keep || g < (uint32_t)keep) return;" in sweep   # (Plus: no parallel replay)
     assert "const uint64_t after = vk_retirement_value();" in sweep and "if (!after) return;" in sweep
     assert sweep.index("if (!after) return;") < sweep.index("pipelines.erase(it)")
     assert "std::lock_guard nl(note_mu);" in sweep and sweep.index("std::lock_guard nl(note_mu);") < sweep.index("for (auto it")
@@ -158,11 +158,13 @@ def check_sources():
     # (what else keeps an entry or a handle beyond a draw: the bound pipeline is forgotten at each recording's start, so a
     # destroyed handle's number reused by a new pipeline is bound again)
     begin = between(draw, "void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {", "\n}\n")
-    assert "last_pipeline = VK_NULL_HANDLE" in begin
+    assert "bound().reset();" in begin   # (Plus: CmdBound.reset() forgets the bound pipeline, cb.pipeline)
     holders = [l for l in draw.splitlines() if "PipeEntry*" in l and not l.lstrip().startswith("//")]
     known = ("PipeEntry* pe = nullptr;", "FlatMap<uint64_t, PipeEntry*> mine;", "PipeEntry* graphics_pipeline(",
              "PipeEntry* e = pipelines.emplace(", "auto remember = [&](PipeEntry* e) {", "PipeEntry* pe;", "PipeEntry* e;",
-             "PipeEntry* e = it->second.get();")
+             "PipeEntry* e = it->second.get();", "PipeEntry* fast_pe = fast_l1_pe;", "PipeEntry* fast_l1_pe",
+             "PipeEntry* base_l1_pe", "PipeEntry* base_pe", "PipeEntry* fast_pe, PipeEntry* base_pe",
+             "pipe_fast::StateT<PipeEntry>", "auto remember_base = [&](PipeEntry* e,")
     unknown = [l.strip() for l in holders if not any(k in l for k in known)]
     assert not unknown, "a new holder of a pipeline entry: can it outlive a sweep? %s" % unknown
 
