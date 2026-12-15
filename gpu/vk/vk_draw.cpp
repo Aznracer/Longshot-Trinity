@@ -10416,7 +10416,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (dump_on()) log_dump_draw(s, p, d);
     PROF_HOT(PROF_CMDS);
     texture_watch_prog(p.key);
-    if (!same_desc && (!ubo_delta || !cmd_fast_on())) gfx_sampled() = draw_sampled();
+    if (!same_desc) gfx_sampled() = draw_sampled();   // (Plus has no ubo_delta path: #3048)
     if (!same_desc) {
         cb.desc.valid = false;
         gfx_depth_sampled().clear();
