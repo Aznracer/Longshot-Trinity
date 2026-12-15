@@ -19,7 +19,9 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
+#ifndef __PROSPERO__
 #include <dlfcn.h>
+#endif
 #else
 #include <fcntl.h>   // (_O_RDONLY: open_shared)
 #endif
@@ -486,7 +488,7 @@ RecordedProbe probe_recorded_with_deadline(const StoreRecord& rec, const std::st
         if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                 reinterpret_cast<LPCSTR>(&probe_recorded), &module))
             return {};
-#else
+#elif !defined(__PROSPERO__)   // (the console links the renderer in: nothing to keep mapped)
         // Keep the renderer's code mapped even if a host unloads it while the worker still waits.
         Dl_info info{};
         if (dladdr(reinterpret_cast<const void*>(&probe_recorded), &info) && info.dli_fname) {
