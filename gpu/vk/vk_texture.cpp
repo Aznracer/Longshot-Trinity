@@ -90,6 +90,7 @@
 #include "cxx_escape.h"   // (fork_join: a helper that cannot be started at the commit limit leaves its part to the caller)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 #include "tex_gov.h"   // (PS5: the textures' governor, RX_VK_TEX_GOV)
+#include "evict_slide.h"   // (PS5: the eviction's slide with free memory, from Longshot Oberon by way of Grapnel Shot)
 
 #ifdef __PROSPERO__
 extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
@@ -7547,7 +7548,46 @@ void texture_frame(uint64_t completed) {
         logf("vk: finalized textures the GPU drew once, kept for being made again: %zu (%llu KB):%s", finalized_kept_n,
              (unsigned long long)(finalized_kept >> 10), n ? line : "");
     }
-    const uint64_t need_unused = sweep ? std::max<uint64_t>(120, min_unused) : min_unused;
+    // (PS5, from Longshot Oberon's TH1 by way of Grapnel Shot: evict_slide.h) over the budget, with room, a texture is kept longer
+    // before it goes: 300 presents at 30 fps (10 s) while the reserve and 512 MB more are free, the usual age at the reserve and
+    // under it, linear between, scaled by the present rate; and a pass lets go of at most 64 live textures or 64 MB. Not in a
+    // sweep nor for the compaction's hold. RX_VK_EVICT_SLIDE=0: as before
+    uint64_t slide_unused = min_unused;
+    bool slide_cap = false;
+    uint64_t slide_live_n = 0, slide_live_b = 0;
+    static uint64_t slide_cap_n = 64, slide_cap_b = 64ull << 20;
+#ifdef __PROSPERO__
+    {
+        static const bool slide_on = [] { const char* e = getenv("RX_VK_EVICT_SLIDE"); return !e || atoi(e) != 0; }();
+        static evict_slide::Rate slide_rate;
+        static uint64_t rate_frame = 0, slide_told_at = 0;
+        static auto rate_t = std::chrono::steady_clock::now();
+        const auto now_t = std::chrono::steady_clock::now();
+        if (frame_no > rate_frame)
+            slide_rate.note(frame_no - rate_frame, std::chrono::duration_cast<std::chrono::nanoseconds>(now_t - rate_t).count());
+        rate_frame = frame_no, rate_t = now_t;
+        if (slide_on && !sweep && evict_to == 0) {
+            static const uint64_t top = getenv("RX_VK_EVICT_KEEP_PRESENTS") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_EVICT_KEEP_PRESENTS"))) : 300;
+            static const uint64_t hi = evict_slide::keep_room(getenv("RX_VK_EVICT_KEEP_ROOM_MB"), ps5_tex_reserve());
+            static const bool caps = [] {
+                if (const char* e = getenv("RX_VK_EVICT_CAP_N")) slide_cap_n = (uint64_t)std::max(1, atoi(e));
+                if (const char* e = getenv("RX_VK_EVICT_CAP_MB")) slide_cap_b = (uint64_t)std::max(1, atoi(e)) << 20;
+                return true;
+            }();
+            (void)caps;
+            const uint64_t room = hos_ps5_direct_room(), lo = ps5_tex_reserve();
+            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, min_unused, top),
+                                                                    evict_slide::rate_scale(slide_rate.per_s)));
+            slide_cap = room > lo;
+            if (!slide_told_at || frame_no - slide_told_at >= 600) {
+                slide_told_at = frame_no;
+                logf("vk: over the budget, textures kept until unused for %llu presents (%llu MiB free, %.0f presents a second; "
+                     "RX_VK_EVICT_SLIDE)", (unsigned long long)slide_unused, (unsigned long long)(room >> 20), slide_rate.per_s);
+            }
+        }
+    }
+#endif
+    const uint64_t need_unused = sweep ? std::max<uint64_t>(120, min_unused) : slide_unused;
     const uint64_t need_dead = std::min(need_unused, dead_min_unused);
     static uint64_t n_dead, b_dead, dead_logged_at;
     // (longshot) the textures to go are chosen first and destroyed after; the write-backs among them go to the GPU in a few
@@ -7644,6 +7684,10 @@ void texture_frame(uint64_t completed) {
         // (a texture the GPU drew that still holds the game's content goes into the game's memory first: made again later, it is
         // uploaded from there with what the GPU drew. Evicted without it, it comes back empty or stale: a terrain chunk dark, a
         // tiled pattern over the Deku Tree's planks and Hyrule Field's path)
+        if (slide_cap && !by_hold && !overwritten && !obsolete) {   // (PS5, Oberon's TH1: a live one past the pass's cap waits)
+            if (evict_slide::cap_full(slide_live_n, slide_live_b, slide_cap_n, slide_cap_b)) continue;
+            slide_live_n++, slide_live_b += tex->bytes + tex->pad;
+        }
         evict.push_back({tex, !overwritten && tex->gpu_written && !tex->released && flushable(*tex), shifted, overwritten || obsolete});
         pending_bytes += tex->bytes + tex->pad;
         if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;

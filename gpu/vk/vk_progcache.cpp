@@ -60,6 +60,26 @@
 #include "threaded_rendering.h"   // (longshot: usable_cores counts by threaded::cores_of)
 #include "vk_programs.h"
 
+// (from Longshot Oberon's HK1 by way of Grapnel Shot) RX_VK_HEAP_KEEP (on; =0 off): zstd's contexts kept by each thread, not made
+// and freed by every ZSTD_compress / ZSTD_decompress (a compress context ~0.5 MB, a decompress one ~160 KB): an area's first view
+// reads hundreds of programs on the replay thread, each a context made and freed, leaving holes in the heap
+static bool heap_keep_on() {
+    static const bool v = [] { const char* e = getenv("RX_VK_HEAP_KEEP"); return !e || atoi(e) != 0; }();
+    return v;
+}
+static size_t zstd_compress_kept(void* dst, size_t cap, const void* src, size_t n, int level) {
+    if (!heap_keep_on()) return ZSTD_compress(dst, cap, src, n, level);
+    static thread_local ZSTD_CCtx* c = ZSTD_createCCtx();
+    if (!c) return ZSTD_compress(dst, cap, src, n, level);
+    return ZSTD_compressCCtx(c, dst, cap, src, n, level);
+}
+static size_t zstd_decompress_kept(void* dst, size_t cap, const void* src, size_t n) {
+    if (!heap_keep_on()) return ZSTD_decompress(dst, cap, src, n);
+    static thread_local ZSTD_DCtx* d = ZSTD_createDCtx();
+    if (!d) return ZSTD_decompress(dst, cap, src, n);
+    return ZSTD_decompressDCtx(d, dst, cap, src, n);
+}
+
 namespace mkwvk {
 
 /// (longshot) The cache's own format: raise it with any change to what a record holds or how the file or its index is laid out.
@@ -985,7 +1005,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
     // title folder at the console's few MB a second, the workers waiting on disk_mu)
     if (disk_zstd && o.size() >= 256) {
         compressed.resize(ZSTD_compressBound(o.size()));
-        const size_t n = ZSTD_compress(compressed.data(), compressed.size(), o.data(), o.size(), 3);
+        const size_t n = zstd_compress_kept(compressed.data(), compressed.size(), o.data(), o.size(), 3);
         if (!ZSTD_isError(n) && n + 8 < o.size()) {
             compressed.resize(n);
             compressed_ok = true;
@@ -1045,7 +1065,7 @@ bool program_cache_payload(const uint8_t* stored, size_t stored_size, uint32_t k
     std::memcpy(&usize, stored, 8);
     if (usize < 4 || usize > (1ull << 31)) return false;
     plain.resize((size_t)usize);
-    const size_t n = ZSTD_decompress(plain.data(), plain.size(), stored + 8, stored_size - 8);
+    const size_t n = zstd_decompress_kept(plain.data(), plain.size(), stored + 8, stored_size - 8);
     if (ZSTD_isError(n) || n != plain.size()) return false;
     *payload = plain.data();
     *payload_size = plain.size();
