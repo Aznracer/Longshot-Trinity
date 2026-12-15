@@ -201,6 +201,7 @@ printf '%s\0' "${radv_link_inputs[@]}"
         "hot_opt": b.HOT_OPT,
         "lift_options": b.LIFT_OPTIONS,
         "objects": kept,
+        "lto": "thin" if b.vk_lto() else "",   # (the renderer objects as ThinLTO bitcode: pipeline.py links them)
         "link": flags,
     }
     with open(os.path.join(kit, "kit.json"), "w") as f:

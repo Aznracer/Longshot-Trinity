@@ -69,6 +69,14 @@ COMMON = ["-march=znver2", "-ffp-contract=off", "-DA64_HOST_BASE=0x1000000000ULL
 MKDIR = "-Dmkdir=hos_ps5_mkdir"
 
 
+def vk_lto():
+    """PS5_VK_LTO: thin (the default) or off"""
+    v = os.environ.get("PS5_VK_LTO", "thin").strip().lower()
+    if v not in ("thin", "off", "0", ""):
+        sys.exit("ps5/build.py: PS5_VK_LTO=%s: thin or off" % v)
+    return v == "thin"
+
+
 def pkg(name, version_):
     return os.path.join(CPM, name, version_)
 
@@ -261,6 +269,11 @@ def jobs_for(gen_dir):
             (["-frtti"] if uses_rtti(s) else []) + \
             (["-DHOOKSHOT_MIHAWKGEN", "-I" + os.path.join(MIHAWKGEN, "framegen", "include")]
              if HAS_MIHAWKGEN and os.path.basename(s) == "vk_framegen.cpp" else [])
+        # (from Longshot Oberon, PS5_VK_LTO: the renderer's own files, not Eden's recompiler or sirit, as ThinLTO bitcode,
+        # optimised together at the player's link, so small calls across files on the replay path are inlined. Oberon measured
+        # the replay's cost a draw 11.4 -> 10.1 us with its profile. PS5_VK_LTO=off: plain objects, as before)
+        if not lib and vk_lto():
+            fl = fl + ["-flto=thin"]
         out.append((s, os.path.join(OUT, "obj", "vk_" + rel + ".o"), fl,
                     lib_digest if lib else vk_digest + (imgui_digest if os.path.basename(s) in IMGUI_USERS else "") +
                     (logo_digest if os.path.basename(s) == "vk_imgui.cpp" else "")))

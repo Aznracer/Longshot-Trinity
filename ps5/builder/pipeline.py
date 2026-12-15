@@ -398,6 +398,10 @@ def link(kit, info, work, objects, lld, nm):
             ["--version-script", os.path.join(kit, "link", "native", "app-symbols.map"),
              "--version-script", os.path.join(out, "local.map"), "--exclude-libs=ALL", "--gc-sections", "-e", "_start",
              "-Map=" + os.path.join(out, "longshot.map"), "-o", elf, os.path.join(kit, "obj", "app_crt.o")] +
+            # (the kit's renderer as ThinLTO bitcode: optimised together here at -O3, as it was compiled; the modules kept between
+            # links in the work folder's cache, so the second link (weak names bound to 0) and later builds take them unchanged)
+            (["--lto-O3", "--thinlto-jobs=%d" % max(1, os.cpu_count() or 1),
+              "--thinlto-cache-dir=" + os.path.join(out, "lto-cache")] if info.get("lto") == "thin" else []) +
             [os.path.join(kit, "obj", n) for n in info["objects"]] + sorted(objects) +
             # (the game's Rust, longshot-rs, built for the console with emulated thread-local storage: the kit's)
             [os.path.join(kit, "lib", "liblongshot_rs.a")] +
