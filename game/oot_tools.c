@@ -981,6 +981,9 @@ static int oot_inv_set(Ctx *c, uint64_t life, int on) {
 #define OOT_MAGIC_SET 0x809d39e0ULL
 #define OOT_MAGIC_MP 0xcbca2f4du
 #define OOT_MAGIC_MP_MAX 0x39e8a20du
+#define OOT_MAGIC_COMPONENT 0x80964e50ULL   /* (Link's magic component, from his actor) */
+#define OOT_MAGIC_REFILL 0x82ea0f80ULL
+#define OOT_MAGIC_VTABLE 0x84b6dfc0ULL
 
 static int oot_magic_value(Ctx *c, uint64_t mgr, uint64_t data, uint32_t hash, int *out) {
     const uint64_t frame = (c->x[31] - 0x40) & ~0xfULL;
@@ -991,23 +994,39 @@ static int oot_magic_value(Ctx *c, uint64_t mgr, uint64_t data, uint32_t hash, i
     return 1;
 }
 
-static void oot_infinite_magic(Ctx *c) {
+static void oot_infinite_magic(Ctx *c, uint64_t actor) {
     int rx_option(int id, int otherwise);
     static unsigned updates;
-    static int said;
+    static int said, why_said;
     if (rx_option(HOS_OPT_CHEAT_MAGIC, 0) <= 0 || updates++ % 4) return;
-    if (!game_has(OOT_MAGIC_GET) || !game_has(OOT_MAGIC_SET)) {
-        if (!said++) hos_log("cheats: Infinite magic: the game's magic functions are not in this build");
-        return;
-    }
+    /* (once, the first step that stopped it: the log says why the meter stays as it is) */
+#define OOT_MAGIC_WHY(...) do { if (why_said++ < 3) hos_log("cheats: Infinite magic: " __VA_ARGS__); return; } while (0)
+    if (!game_has(OOT_MAGIC_GET) || !game_has(OOT_MAGIC_SET)) OOT_MAGIC_WHY("the game's magic functions are not in this build");
     const uint64_t mgr = game_flags_mgr(), manager = recomp_load64(c, OOT_MAGIC_POUCH);
-    if (!mgr || !manager) return;
+    if (!mgr || !manager) OOT_MAGIC_WHY("no GameDataMgr (%#llx) or pouch manager (%#llx) yet", (unsigned long long)mgr,
+                                        (unsigned long long)manager);
     const uint64_t data = manager + OOT_MAGIC_CONTEXT;
     int mp, most;
-    if (!oot_magic_value(c, mgr, data, OOT_MAGIC_MP_MAX, &most) || most <= 0 || most > 480) return;
-    if (!oot_magic_value(c, mgr, data, OOT_MAGIC_MP, &mp) || mp < 0 || mp >= most) return;
+    if (!oot_magic_value(c, mgr, data, OOT_MAGIC_MP_MAX, &most)) OOT_MAGIC_WHY("the game did not read MPMax");
+    if (most <= 0 || most > 480) return;   /* (no meter yet) */
+    if (!oot_magic_value(c, mgr, data, OOT_MAGIC_MP, &mp)) OOT_MAGIC_WHY("the game did not read MP");
+    /* (Link's magic component, as upstream's game_core::magic::refill: its meter shown is its own, refilled by the game's
+       f_82ea0f80, the value set after) */
+    uint64_t component = 0;
+    if (actor && game_has(OOT_MAGIC_COMPONENT) && game_has(OOT_MAGIC_REFILL) &&
+        game_call(c, OOT_MAGIC_COMPONENT, 0, 1, (const uint64_t[]){actor}, &component) && component &&
+        recomp_load64(c, component) == OOT_MAGIC_VTABLE && recomp_load64(c, component + 0x18) == actor &&
+        (int32_t)recomp_load32(c, component + 0x1b90) <= 0) {
+        const int shown = (int)(int32_t)recomp_load32(c, component + 0x1bbc);
+        if (shown >= 0 && shown < most) game_call(c, OOT_MAGIC_REFILL, 0, 1, (const uint64_t[]){component}, NULL);
+    }
+    if (mp < 0 || mp >= most) return;
     game_call(c, OOT_MAGIC_SET, 0, 5, (const uint64_t[]){mgr, (uint64_t)(uint32_t)most, data, OOT_MAGIC_MP, 0}, NULL);
-    if (said++ == 0) hos_log("cheats: Infinite magic: the meter filled (%d of %d)", mp, most);
+    int now = -1;
+    oot_magic_value(c, mgr, data, OOT_MAGIC_MP, &now);
+    if (said++ < 3) hos_log("cheats: Infinite magic: %d of %d filled to %d (Link's component %#llx)", mp, most, now,
+                            (unsigned long long)component);
+#undef OOT_MAGIC_WHY
 }
 
 static void oot_invincible(Ctx *c, uint64_t components) {
@@ -1115,7 +1134,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_inventory_refresh(c, now);
     oot_player_speed(c, components);
     oot_invincible(c, components);   /* (Longshot #3255: the Debug tab's Invincible) */
-    oot_infinite_magic(c);   /* (the Debug tab's Infinite magic) */
+    oot_infinite_magic(c, actor);   /* (the Debug tab's Infinite magic) */
     oot_map_refresh(c, now);
     if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
         oot_inventory_edit(c, action);
