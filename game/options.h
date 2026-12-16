@@ -24,6 +24,9 @@ enum { HOS_OPT_FOV = 51 };
 enum { HOS_OPT_SKIP_OPENING = 52 };
 /* Damage taken: 0 Half, 1 Normal (unchanged), 2 Double, 3 Quadruple. */
 enum { HOS_OPT_DAMAGE_TAKEN = 55 };
+/* (HOS_OPT_CHEAT_INVINCIBLE, 62: the Debug tab's Invincible, game/oot_tools.c oot_invincible: 1 while it and the tools are
+   on. For the run, never saved.) */
+enum { HOS_OPT_CHEAT_INVINCIBLE = 62 };
 /* (HOS_OPT_SHADOW_RES, 56: Graphics' Shadow resolution, game/oot_shadow.c: the sun's cascades as drawn, its Auto resolved
    (gpu/vk/vk_menu.cpp menu_shadow_res), 0 the game's 1600, 1 2200, 2 3072, read each frame. The existing option callback:
    no new member.) */

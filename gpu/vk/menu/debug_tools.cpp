@@ -40,7 +40,17 @@ MENU_MODULE(debug_tools) {
               .value = &opts.damage_taken,
               .lo = 0, .hi = 3,
               .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_damage_taken(v)); }}, menu::after("@Heart protection").order(20));
+              .text = [](int v) { return std::string(tx_damage_taken(v)); }}, menu::after("@Heart protection").order(20))
+        // (Longshot #3255, by way of Grapnel Shot) the game's own invincibility: no hit lands, no knockback; for the run, never saved
+        .row({.key = "invincible",
+              .label = "Invincible",
+              .help = "Hits pass Link by: no damage and no knockback, through the game's own invincibility. A hit the game makes "
+                      "land anyway still does. For this run only. Debug tools Off turns it off.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.invincible,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true,
+              .unsaved = true}, menu::after("@Heart protection").order(25));
 }
 
 } // namespace mkwvk
