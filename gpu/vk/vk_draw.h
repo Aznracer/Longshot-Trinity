@@ -71,10 +71,20 @@ void draw_flush_recording(int slot);
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n);
 /// The open render pass ends (before transfers, clears, barriers and the recording's end)
 void end_pass(VkCommandBuffer cmd);
+/// (Longshot Trinity) a state's render condition on the GPU: the draws run under VK_EXT_conditional_rendering on the predicate at
+/// off; clears and dispatches go by the CPU's reading, cpu. Kept beside NvnState, not in it: vk_state.h is in the shader stamp
+struct CondSt {
+    bool gpu = false, cpu = true;
+    uint32_t off = 0;
+};
+CondSt& cond_state(const NvnState& s);
 /// (Longshot Trinity) the render condition at gpu_addr evaluated on the GPU for the draws after it; false: not (read on the CPU)
 bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode);
 void cond_draw_begin(VkCommandBuffer cmd, const NvnState& s);
 void cond_draw_end(VkCommandBuffer cmd, const NvnState& s);
+void cond_gpu_off(const NvnState& s);
+/// (clears and dispatches under a GPU condition: by the CPU's reading of it, as before)
+bool cond_cpu_ok(const NvnState& s);
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
 /// (longshot) the occlusion queries draw() left unbegun since the last call, by why: the draw returned before drawing, its
 /// vertex input was not all bound, a mesh fallback's task batches (vk_replay.cpp's RX_VK_OCC_LOG line)

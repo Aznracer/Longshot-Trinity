@@ -8181,6 +8181,10 @@ bool cond_gpu_ready() {
     return cond_gpu.ok;
 }
 }  // namespace
+// (the states' conditions, by state: the replay thread's own; a state keeps its entry, a few of them)
+thread_local std::unordered_map<const NvnState*, CondSt> cond_states;
+thread_local int cond_gpu_live = 0;   // (states with a GPU condition now: none, and a draw looks nothing up)
+CondSt& cond_state(const NvnState& s) { return cond_states[&s]; }
 bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode) {
     if (!cond_gpu_on() || !cond_gpu_ready()) return false;
     const BufferRef r = gpu_buffer_bind(gpu_addr, 24, false);
@@ -8200,22 +8204,36 @@ bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode
     vkCmdDispatch(cmd, 1, 1, 1);
     full_barrier(cmd, "barrier (render condition, after)");
     push_constants_disturbed();
-    s.cond_gpu = true;
-    s.cond_off = slot * 4;
+    CondSt& c = cond_state(s);
+    if (!c.gpu) cond_gpu_live++;
+    c.gpu = true;
+    c.off = slot * 4;
     if (++cond_gpu.n <= 3 || cond_gpu.n % 100000 == 0)
         logf("vk: render condition at %#llx (mode %d) on the GPU, slot %u (%llu so far)", (unsigned long long)gpu_addr, mode, slot,
              (unsigned long long)cond_gpu.n);
     return true;
 }
 void cond_draw_begin(VkCommandBuffer cmd, const NvnState& s) {
-    if (!s.cond_gpu) return;
+    if (!cond_gpu_live) return;
+    const CondSt& c = cond_state(s);
+    if (!c.gpu) return;
     VkConditionalRenderingBeginInfoEXT b{VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT};
     b.buffer = cond_gpu.buf;
-    b.offset = s.cond_off;
+    b.offset = c.off;
     vkCmdBeginConditionalRenderingEXT(cmd, &b);
 }
 void cond_draw_end(VkCommandBuffer cmd, const NvnState& s) {
-    if (s.cond_gpu) vkCmdEndConditionalRenderingEXT(cmd);
+    if (cond_gpu_live && cond_state(s).gpu) vkCmdEndConditionalRenderingEXT(cmd);
+}
+bool cond_cpu_ok(const NvnState& s) {
+    if (!cond_gpu_live) return true;
+    const CondSt& c = cond_state(s);
+    return !c.gpu || c.cpu;
+}
+void cond_gpu_off(const NvnState& s) {   // (a condition read on the CPU, or none: the draws as the state says)
+    if (!cond_gpu_live) return;
+    CondSt& c = cond_state(s);
+    if (c.gpu) c.gpu = false, cond_gpu_live--;
 }
 
 namespace {
