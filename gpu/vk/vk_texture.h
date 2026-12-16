@@ -266,6 +266,8 @@ uint64_t texture_bytes();
 /// A full memory barrier (all commands, all accesses): what separates dependent work for now
 /// (why: its label in RX_VK_PASS_TIMING's barrier lines)
 void full_barrier(VkCommandBuffer cmd, const char* why = "barrier (other)");
+/// (Longshot Trinity) at a pass's end: a D32F depth target's texels into the colour texture over its storage (vk_texture.cpp)
+void depth_twin_copy(VkCommandBuffer cmd, Texture* d, uint32_t level, uint32_t layer);
 inline bool is_depth_texture(const Texture* t) {
     return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
 }

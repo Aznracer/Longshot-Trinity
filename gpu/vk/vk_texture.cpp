@@ -4562,6 +4562,72 @@ void full_barrier(VkCommandBuffer cmd, const char* why) {
     last_barrier_cmd = cmd, last_barrier_epoch = work_epoch;
     other_work_since_barrier = false;
 }
+// (Longshot Trinity) A depth target's twin: a colour texture of 4 bytes a texel at the same storage, the same size, one level
+// and layer, which the game samples to read the depth as numbers (Hyrule Field's sky: a 640 x 360 D32F target drawn, its memory
+// sampled as R16G16_UINT for the clouds). Formats of the depth class never share an image with colour ones, so the sampled
+// image never saw the depth: it kept whatever it was made with, empty when the target pool had let it go and made again, and
+// the clouds came and went for a frame. At the end of each pass that drew the depth target, its texels are copied, bit for bit,
+// through a buffer into the twin, which is then the GPU's (drawn). RX_VK_DEPTH_TWIN=0: no copy (on the PS5 by default)
+namespace {
+bool depth_twin_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DEPTH_TWIN");
+        if (e && *e) return !env_value_off(e);
+#ifdef __PROSPERO__
+        return true;
+#else
+        return false;
+#endif
+    }();
+    return on;
+}
+bool four_bytes(VkFormat f) {
+    return (f >= VK_FORMAT_R8G8B8A8_UNORM && f <= VK_FORMAT_A2B10G10R10_SINT_PACK32) ||
+           (f >= VK_FORMAT_R16G16_UNORM && f <= VK_FORMAT_R16G16_SFLOAT) || (f >= VK_FORMAT_R32_UINT && f <= VK_FORMAT_R32_SFLOAT) ||
+           f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || f == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+}
+VkBuffer twin_buf = VK_NULL_HANDLE;
+VmaAllocation twin_mem = nullptr;
+constexpr uint64_t kTwinBytes = 16ull << 20;   // (2048 x 2048 D32F at most)
+}  // namespace
+void depth_twin_copy(VkCommandBuffer cmd, Texture* d, uint32_t level, uint32_t layer) {
+    if (!d || !depth_twin_on() || d->format != VK_FORMAT_D32_SFLOAT || d->levels != 1 || d->layers != 1 || d->depth > 1 || level ||
+        layer || !d->image)
+        return;
+    const uint64_t need = (uint64_t)d->width * d->height * 4;
+    if (!need || need > kTwinBytes) return;
+    Texture* t = nullptr;
+    auto [a, b] = by_gpu.equal_range(d->gpu);
+    for (auto it = a; it != b && !t; ++it) {
+        Texture* x = it->second;
+        if (x == d || !x->image || is_depth_format(x->format) || !four_bytes(x->format) || x->width != d->width ||
+            x->height != d->height || x->levels != 1 || x->layers != 1 || x->depth > 1 || x->astc || x->bc)
+            continue;
+        t = x;
+    }
+    if (!t) return;
+    if (!twin_buf && !create_device_buffer(kTwinBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                           twin_buf, twin_mem)) {
+        static bool told;
+        if (!told) told = true, logf("vk: depth twins: no buffer for the copy (16 MB): none copied");
+        return;
+    }
+    texture_transition_layout(cmd, d, VK_IMAGE_LAYOUT_GENERAL);   // (a depth target's layout is tracked: the next pass takes it back)
+    full_barrier(cmd, "barrier (depth twin, before)");
+    const VkBufferImageCopy from{0, 0, 0, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, {0, 0, 0}, {d->width, d->height, 1}};
+    vkCmdCopyImageToBuffer(cmd, d->image, VK_IMAGE_LAYOUT_GENERAL, twin_buf, 1, &from);
+    full_barrier(cmd, "barrier (depth twin, between)");
+    const VkBufferImageCopy to{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {t->width, t->height, 1}};
+    vkCmdCopyBufferToImage(cmd, twin_buf, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &to);
+    full_barrier(cmd, "barrier (depth twin, after)");
+    texture_written(t, "depth twin");
+    t->image_empty = false;
+    t->uploaded = true;
+    static uint64_t n;
+    if (++n <= 20 || n % 2000 == 0)
+        logf("vk: depth twin: #%u %#llx %ux%u D32F copied into #%u (vk format %d) for the game's reads (%llu so far)", d->id,
+             (unsigned long long)d->gpu, d->width, d->height, t->id, (int)t->format, (unsigned long long)n);
+}
 
 namespace {
 std::atomic<int64_t> st_pass_relaxed{0};

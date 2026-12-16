@@ -8497,6 +8497,7 @@ void end_pass(VkCommandBuffer cmd) {
                 copy_block_attachment(cmd, *ps.tex[i], ps.block_image[i], ps.level[i], ps.layer[i], false);
         full_barrier(cmd, "barrier (after BC slice stores)");
     }
+    if (ps.depth_tex) depth_twin_copy(cmd, ps.depth_tex, ps.depth_level, ps.depth_layer);   // (Longshot Trinity: vk_texture.cpp)
     if (dump_on() && !dump_mesh_indirect().empty()) {
         for (const auto& [key, addr] : dump_mesh_indirect()) {
             const BufferRef r = gpu_buffer_bind(addr, 16, false);
