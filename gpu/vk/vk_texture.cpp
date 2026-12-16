@@ -4833,7 +4833,11 @@ namespace {
 bool ahead_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_TEX_AHEAD");
+#ifdef __PROSPERO__
+        return e && atoi(e) != 0;   // (PS5: off without =1: it holds ~250 MB more, and the console's room is what runs out)
+#else
         return !e || atoi(e) != 0;
+#endif
     }();
     return on;
 }
