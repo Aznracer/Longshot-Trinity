@@ -1,4 +1,4 @@
-"""PS5 Longshot Plus Builder, the window."""
+"""PS5 Longshot Trinity Builder, the window."""
 import ftplib
 import os
 import signal
@@ -204,7 +204,7 @@ def _builder_version():
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PS5 Longshot Plus Builder")
+        self.setWindowTitle("PS5 Longshot Trinity Builder")
         icon_path = os.path.join(HERE, "longshot.png")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
@@ -226,7 +226,7 @@ class Window(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
         title_line = QHBoxLayout()
-        head = QLabel("PS5 Longshot Plus Builder")
+        head = QLabel("PS5 Longshot Trinity Builder")
         f = QFont(self.font())
         f.setPointSize(f.pointSize() + 6)
         f.setBold(True)
@@ -372,7 +372,7 @@ class Window(QWidget):
         send_row.addWidget(self.send)
         self.send_note = QLabel("When the build is done: copy the title folder to <b>/data/homebrew</b> on the console yourself, "
                                 "or send it from here with the console's FTP server running. Your game file goes to the console as "
-                                "<b>/data/longshot/oot.nup</b>.")
+                                "<b>/data/longshottrinity/oot.nup</b>.")
         self.send_note.setWordWrap(True)
         self.send_note.setTextFormat(Qt.TextFormat.RichText)
 
@@ -578,7 +578,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    app.setApplicationName("PS5 Longshot Plus Builder")
+    app.setApplicationName("PS5 Longshot Trinity Builder")
     w = Window()
     w.show()
     if "--self-test" in sys.argv:

@@ -2655,8 +2655,96 @@ void verify_report(const Texture& tex) {
     }
     it->second = std::move(now);
 }   // (the draw or dispatch the replay is at, for watch_tex)
+// (Longshot Trinity, diagnostic) RX_VK_TRINITY_TRACE=<w>x<h>: a line a present for the textures of that size, which were
+// drawn into, which a draw sampled, and what else happened to them (made, uploaded, kept as drawn, put off, evicted,
+// finalized), 6000 lines. For the sky's one-frame flicker: the 640x360 cloud layer (RX_VK_TRINITY_TRACE=640x360). A line
+// starts "!" when a draw sampled one of them that nothing drew into that present while another of its size was drawn
+namespace trinity_trace {
+struct Frame {
+    uint32_t w_ids[6] = {}, s_ids[6] = {};
+    int nw = 0, ns = 0, made = 0, up = 0, kept = 0, put_off = 0, evicted = 0, fin = 0, back = 0, other = 0;
+};
+std::mutex mu;
+Frame cur;
+struct Spec {
+    uint32_t w = 0, h = 0;
+};
+const Spec& spec() {
+    static const Spec s = [] {
+        Spec r;
+        if (const char* e = getenv("RX_VK_TRINITY_TRACE")) {
+            unsigned w = 0, h = 0;
+            if (sscanf(e, "%ux%u", &w, &h) == 2) r.w = w, r.h = h;
+        }
+        if (r.w) logf("vk: trace: the textures of %ux%u, a line a present (RX_VK_TRINITY_TRACE)", r.w, r.h);
+        return r;
+    }();
+    return s;
+}
+inline bool match(const Texture* t) {
+    const Spec& s = spec();
+    return s.w && t && t->width == s.w && t->height == s.h;
+}
+void add(uint32_t* ids, int& n, uint32_t id) {
+    for (int i = 0; i < n; i++)
+        if (ids[i] == id) return;
+    if (n < 6) ids[n++] = id;
+}
+void note(const Texture* t, char ev) {
+    if (!match(t)) return;
+    std::lock_guard lk(mu);
+    switch (ev) {
+    case 'w': add(cur.w_ids, cur.nw, t->id); break;
+    case 's': add(cur.s_ids, cur.ns, t->id); break;
+    case 'm': cur.made++; break;
+    case 'u': cur.up++; break;
+    case 'k': cur.kept++; break;
+    case 'd': cur.put_off++; break;
+    case 'e': cur.evicted++; break;
+    case 'f': cur.fin++; break;
+    case 'b': cur.back++; break;
+    default: cur.other++; break;
+    }
+}
+void note_what(const Texture* t, const char* what) {
+    if (!match(t) || !what) return;
+    if (!strncmp(what, "made", 4)) note(t, 'm');
+    else if (!strncmp(what, "evicted", 7)) note(t, 'e');
+    else if (!strncmp(what, "written back", 12)) note(t, 'b');
+    else if (!strncmp(what, "written", 7)) note(t, 'w');
+    else if (!strncmp(what, "sampled", 7)) note(t, 'u');
+    else if (!strncmp(what, "finalized", 9)) note(t, 'f');
+    else note(t, 'o');
+}
+void flush(uint64_t frame) {
+    if (!spec().w) return;
+    Frame f;
+    {
+        std::lock_guard lk(mu);
+        f = cur;
+        cur = Frame{};
+    }
+    if (!f.nw && !f.ns && !f.made && !f.up && !f.kept && !f.put_off && !f.evicted && !f.fin && !f.back && !f.other) return;
+    static int lines;
+    if (lines >= 6000) return;
+    lines++;
+    bool stale = false;
+    for (int i = 0; i < f.ns; i++) {
+        bool drawn = false;
+        for (int j = 0; j < f.nw; j++) drawn |= f.w_ids[j] == f.s_ids[i];
+        stale |= !drawn && f.nw > 0;
+    }
+    char w[96] = "", sm[96] = "";
+    for (int i = 0, o = 0; i < f.nw; i++) o += snprintf(w + o, sizeof w - o, "%s#%u", i ? "," : "", f.w_ids[i]);
+    for (int i = 0, o = 0; i < f.ns; i++) o += snprintf(sm + o, sizeof sm - o, "%s#%u", i ? "," : "", f.s_ids[i]);
+    logf("vk: trace%s frame %llu: drawn %s, sampled %s; made %d, uploaded %d, kept %d, put off %d, evicted %d, finalized %d, "
+         "written back %d, other %d", stale ? " !" : "", (unsigned long long)frame, f.nw ? w : "-", f.ns ? sm : "-", f.made, f.up,
+         f.kept, f.put_off, f.evicted, f.fin, f.back, f.other);
+}
+}  // namespace trinity_trace
 /// (RX_VK_WATCH_TEX=addr[,addr...]: what happens to the textures over those GPU addresses, 600 lines)
 void watch_tex(const Texture* tex, const char* what) {
+    trinity_trace::note_what(tex, what);
     static std::vector<uint64_t> addrs = [] {
         std::vector<uint64_t> v;
         if (const char* e = getenv("RX_VK_WATCH_TEX"))
@@ -5076,7 +5164,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     tex->last_value = rec_value;
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
     if (!for_sampling) return tex;
-    if (upload_defer(*tex)) return nullptr;
+    trinity_trace::note(tex, 's');
+    if (upload_defer(*tex)) {
+        trinity_trace::note(tex, 'd');
+        return nullptr;
+    }
     // contents: from guest memory unless the GPU wrote the image (then it is the content, unless the texture was
     // finalized since and the CPU writes its memory again). What the CPU writes into it after the GPU's write is taken
     // all the same, those ranges alone, the rest staying the GPU's: Eden's texture cache takes a CPU write over the
@@ -5160,6 +5252,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     if (gpu_dirty && tex->gpu_written && tex->uploaded && !tex->image_empty && drawn_keep_mode() &&
         (drawn_keep_mode() >= 2 || !texture_dirty(*tex, since, dirty))) {
         tex->gpu_wrote_seen = gpu_dirty;
+        trinity_trace::note(tex, 'k');
         static int logged;
         if (logged++ < 40)
             logf("vk: texture #%u %#llx %ux%u NVN %#x the GPU drew: a GPU buffer wrote its storage (submission %llu), the CPU "
@@ -7445,6 +7538,7 @@ void retire_finish() {
 } // namespace
 void texture_frame(uint64_t completed) {
     const TraceTimer timed{st_texture_frame_ns};   // (longshot: the frame trace's tex_frame_ms)
+    trinity_trace::flush(frame_no);
     burst_frame_close();
     upload_frame_report();
     frame_upload_ns.store(0, std::memory_order_relaxed);

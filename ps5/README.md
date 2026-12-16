@@ -80,7 +80,7 @@ VMA `v3.3.0`.
 - `host/posix/win32_posix.c`: a new thread takes the process's affinity through `scePthreadSetaffinity`.
 - `host/ps5/win32_ps5.h`: a small `std::atomic_ref`, which the SDK's C++ library lacks and Longshot's back end uses.
 - `host/ps5/hos_sdl_ps5.c`: stand-ins for the calls `hos_sdl.h` gained (text input, clipboard, Steam pads).
-- The game is looked for as `/data/longshot/oot.nup` first, then in the emulators' folders (`/data/eglantineps5/roms`
+- The game is looked for as `/data/longshottrinity/oot.nup` first, then `/data/longshot/oot.nup`, then in the emulators' folders (`/data/eglantineps5/roms`
   under the name the dump has or as `oot.nup`, `/data/lichii/roms/oot/oot.nup`, `/data/prosperoeden/roms/oot/oot.nup`).
 
 ## Building

@@ -924,10 +924,11 @@ static int ps5_find_any_nup_in_dir(const char *dir, char *out, size_t out_sz) {
 }
 const char *hos_ps5_nup(void) {
     static char discovered[PATH_MAX];
-    static const char *const scan_dirs[] = {"/data/longshotplus/roms", "/data/homebrew/longshotplus/roms", "/data/longshot/roms",
+    static const char *const scan_dirs[] = {"/data/longshottrinity", "/data/longshottrinity/roms", "/data/longshotplus/roms",
+                                            "/data/homebrew/longshotplus/roms", "/data/longshot/roms",
                                             "/data/homebrew/longshot/roms", "/data/longshot", "/data/eglantineps5/roms"};
     static const char *const places[] = {
-        "/data/longshot/oot.nup", "/data/longshotplus/roms/oot.nup", "/data/longshot/roms/oot.nup",
+        "/data/longshottrinity/oot.nup", "/data/longshot/oot.nup", "/data/longshotplus/roms/oot.nup", "/data/longshot/roms/oot.nup",
         "/data/eglantineps5/roms/The Legend of Zelda Ocarina of Time [0400486024dec000][v131072].nup",
         "/data/eglantineps5/roms/oot.nup", "/data/lichii/roms/oot/oot.nup", "/data/prosperoeden/roms/oot/oot.nup"};
     const char *set = getenv("HOS_PS5_NUP");

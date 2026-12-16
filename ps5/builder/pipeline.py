@@ -1,4 +1,4 @@
-"""PS5 Longshot Plus Builder: the title folder made from a game file and the kit, on Linux, macOS or Windows.
+"""PS5 Longshot Trinity Builder: the title folder made from a game file and the kit, on Linux, macOS or Windows.
 
     python pipeline.py --game <game.nup | folder with exefs/> --out <folder> [--kit <kit>] [--work <folder>] [--jobs N]
 
@@ -551,7 +551,7 @@ def main():
         nx2, path, lo, hi, out = sys.argv[2:7]
         make_part(nx2, path, int(lo), int(hi), out)
         return 0
-    ap = argparse.ArgumentParser(description="PS5 Longshot Plus Builder: the PS5 title folder from your own game file")
+    ap = argparse.ArgumentParser(description="PS5 Longshot Trinity Builder: the PS5 title folder from your own game file")
     ap.add_argument("--check", action="store_true", help="check the builder's own parts on this PC (no game is needed), and stop")
     ap.add_argument("--game", help="the game: a .nup file, or an unpacked dump's folder (exefs/ and romfs/)")
     ap.add_argument("--out", help="where the title folder goes")
