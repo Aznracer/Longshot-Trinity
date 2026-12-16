@@ -7206,9 +7206,21 @@ void dead_targets_sweep(uint64_t completed) {
     gone_legacy.clear();
     uint64_t longest = 0;
     bool any = false;
+    // (Longshot Trinity) small targets wait longer: RX_VK_DEAD_SMALL_MB (4 on the PS5) and under, RX_VK_DEAD_SMALL_UNUSED presents
+    // (240, 6 s at 40). Hyrule Field's clouds (640 x 360 RGBA32F, 3.75 MB) were let go 8 presents after the game drew other targets
+    // over their storage, and when it came back to that storage the image was made again empty: no clouds for a frame, about once
+    // a second. Kept, the same image is found again with its clouds. Only small ones: keeping every target 120 presents held 1 GB
+    static const uint64_t small = (uint64_t)(getenv("RX_VK_DEAD_SMALL_MB") ? atoi(getenv("RX_VK_DEAD_SMALL_MB"))
+#ifdef __PROSPERO__
+                                                                           : 4
+#else
+                                                                           : 0
+#endif
+                                             ) << 20;
+    static const uint64_t need_small = std::max<uint64_t>(need, getenv("RX_VK_DEAD_SMALL_UNUSED") ? (uint64_t)atoi(getenv("RX_VK_DEAD_SMALL_UNUSED")) : 240);
     const auto candidate = [&](const Texture* tex) {
         return tex->gpu_written && tex->first_render_frame && tex->guest_size &&
-               dead_targets::candidate(frame_no, tex->last_frame, need, tex->last_value, completed,
+               dead_targets::candidate(frame_no, tex->last_frame, tex->guest_size <= small ? need_small : need, tex->last_value, completed,
                                        tex->levels == 1 && (tex->layers == 1 || target_layers_over_on()) &&
                                            tex->depth <= 1);
     };
