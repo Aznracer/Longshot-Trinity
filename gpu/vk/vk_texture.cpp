@@ -4603,6 +4603,10 @@ void depth_twin_copy(VkCommandBuffer cmd, Texture* d, uint32_t level, uint32_t l
         if (x == d || !x->image || is_depth_format(x->format) || !four_bytes(x->format) || x->width != d->width ||
             x->height != d->height || x->levels != 1 || x->layers != 1 || x->depth > 1 || x->astc || x->bc)
             continue;
+        // (v29: never a colour target a pass draws into: the game's own colour picture at that storage, #271 RGBA8 over the
+        // 640 x 360 depth #270, was drawn over by the depth's texels at each depth pass's end in v28. Only a texture the game
+        // reads and never renders, the R16G16_UINT view of the depth)
+        if (x->first_render_frame) continue;
         t = x;
     }
     if (!t) return;
