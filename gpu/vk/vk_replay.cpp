@@ -78,7 +78,21 @@ namespace mkwvk {
 extern std::recursive_mutex menu_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
-bool cond_volatile(uint64_t addr, bool reading);   // (Longshot Trinity: below)
+/// (Longshot Trinity) whether the render condition at addr has read differently lately: its reading now, against the last one
+/// there; a change starts RX_VK_COND_WINDOW presents (240) in which its draws go by the GPU (cond_gpu_eval). RX_VK_COND_GPU=2: all
+bool cond_volatile(uint64_t addr, bool reading) {
+    if (cond_gpu_mode() >= 2) return true;
+    static const uint64_t window = getenv("RX_VK_COND_WINDOW") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_COND_WINDOW"))) : 240;
+    struct Seen {
+        bool last;
+        uint64_t changed_at;
+    };
+    static thread_local std::unordered_map<uint64_t, Seen> seen;
+    const uint64_t now = (uint64_t)std::max<int64_t>(presents_now, 0);
+    auto [it, fresh] = seen.try_emplace(addr, Seen{reading, 0});
+    if (!fresh && it->second.last != reading) it->second.last = reading, it->second.changed_at = now + 1;
+    return it->second.changed_at && now + 1 - it->second.changed_at < window;
+}
 /// (longshot) The last present confirmed *shown* by VK_KHR_present_wait, in microseconds from vkQueuePresentKHR to the
 /// frame reaching the screen: written by the presenter thread, taken by the frame trace. -1 when no present was waited
 /// for (no extension, or not FIFO), so a row says whether it has a presentation clock at all
@@ -3975,21 +3989,6 @@ void rb_diag_finish(RbDiag& d, uint64_t value) {
 }
 /// (longshot) RX_VK_READBACK_LATE (readback_late.h): whether a readback of that size, written by the newest submission or
 /// not, is read without its wait. Off unless the switch is set
-/// (Longshot Trinity) whether the render condition at addr has read differently lately: its reading now, against the last one
-/// there; a change starts RX_VK_COND_WINDOW presents (240) in which its draws go by the GPU (cond_gpu_eval). RX_VK_COND_GPU=2: all
-bool cond_volatile(uint64_t addr, bool reading) {
-    if (cond_gpu_mode() >= 2) return true;
-    static const uint64_t window = getenv("RX_VK_COND_WINDOW") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_COND_WINDOW"))) : 240;
-    struct Seen {
-        bool last;
-        uint64_t changed_at;
-    };
-    static thread_local std::unordered_map<uint64_t, Seen> seen;
-    const uint64_t now = (uint64_t)std::max<int64_t>(presents_now, 0);
-    auto [it, fresh] = seen.try_emplace(addr, Seen{reading, 0});
-    if (!fresh && it->second.last != reading) it->second.last = reading, it->second.changed_at = now + 1;
-    return it->second.changed_at && now + 1 - it->second.changed_at < window;
-}
 bool readback_late_wanted(uint64_t size, bool newest) {
     static const readback_late::Rules rules = [] {
         const char* e = getenv("RX_VK_READBACK_LATE");
