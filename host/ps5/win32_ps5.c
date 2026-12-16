@@ -887,14 +887,52 @@ int clock_gettime(clockid_t id, struct timespec *ts) {
    emulator installed has nowhere else to put it, and the player's longshot_env.txt takes no paths), else the copy an
    emulator there already keeps, so one 25 GB file serves both: EglantinePS5's folder (under the name its dump has),
    PS5_Lichii's, then the one that had before 2026-11-10 (when none is there, the first, for the message). */
+/* (Longshot Plus, as 0.3.5 had it) The game's package wherever a player put it: a .nup with OoT's title id in its head, in the
+   folders Plus and the emulators use. 0.3.6 took upstream's fixed paths alone, and a package in /data/longshotplus/roms or
+   /data/longshot/roms was not found: the game started on an empty romfs/ beside it, its heaps' sizes unread, and its
+   graphics heap's creation wrote to guest 0 */
+#include <dirent.h>
+static int ps5_is_oot_nup(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    static char hdr[16384];
+    const size_t got = fread(hdr, 1, sizeof hdr - 1, f);
+    fclose(f);
+    for (size_t i = 0; got >= 16 && i + 16 <= got; i++)
+        if (strncasecmp(hdr + i, "0400486024dec000", 16) == 0) return 1;
+    return 0;
+}
+static int ps5_find_any_nup_in_dir(const char *dir, char *out, size_t out_sz) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *name = de->d_name;
+        const size_t len = strlen(name);
+        if (name[0] == '.' || len <= 4 || strcasecmp(name + len - 4, ".nup")) continue;
+        const int n = snprintf(out, out_sz, "%s/%s", dir, name);
+        if (n > 0 && (size_t)n < out_sz && access(out, R_OK) == 0 && ps5_is_oot_nup(out)) {
+            closedir(d);
+            return 1;
+        }
+    }
+    closedir(d);
+    return 0;
+}
 const char *hos_ps5_nup(void) {
+    static char discovered[PATH_MAX];
+    static const char *const scan_dirs[] = {"/data/longshotplus/roms", "/data/homebrew/longshotplus/roms", "/data/longshot/roms",
+                                            "/data/homebrew/longshot/roms", "/data/longshot", "/data/eglantineps5/roms"};
     static const char *const places[] = {
-        "/data/longshot/oot.nup",
+        "/data/longshot/oot.nup", "/data/longshotplus/roms/oot.nup", "/data/longshot/roms/oot.nup",
         "/data/eglantineps5/roms/The Legend of Zelda Ocarina of Time [0400486024dec000][v131072].nup",
         "/data/eglantineps5/roms/oot.nup", "/data/lichii/roms/oot/oot.nup", "/data/prosperoeden/roms/oot/oot.nup"};
     const char *set = getenv("HOS_PS5_NUP");
     if (set && *set) return set;
-    for (size_t i = 0; i < sizeof places / sizeof *places; i++)
+    if (access(places[0], R_OK) == 0) return places[0];
+    for (size_t i = 0; i < sizeof scan_dirs / sizeof *scan_dirs; i++)
+        if (ps5_find_any_nup_in_dir(scan_dirs[i], discovered, sizeof discovered)) return discovered;
+    for (size_t i = 1; i < sizeof places / sizeof *places; i++)
         if (access(places[i], R_OK) == 0) return places[i];
     return places[0];
 }
