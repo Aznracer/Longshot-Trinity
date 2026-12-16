@@ -820,6 +820,7 @@ void sync_gpu_wrote_mode(int mode) {
 }
 }  // namespace
 uint64_t gpu_wrote_into(const Texture& tex);
+bool drawn_keep_on();   // (below)
 void texture_memory_refused() { memory_refused.store(true, std::memory_order_relaxed); }
 void helper_thread_start() {
 #ifndef _WIN32
@@ -5150,6 +5151,19 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
+    // (Longshot Trinity) an image the GPU drew, its storage since written by another GPU buffer (memory shared with it) and
+    // nothing by the CPU: kept as drawn. Its guest memory never got the drawn texels, so the whole upload put what was there over
+    // them: in Hyrule Field a 640x360 image (the clouds) went blank for a frame about once a second, the sky flashing as the
+    // camera turned. The game draws it again itself. RX_VK_DRAWN_KEEP=0: uploaded whole again, as before (on the PS5; =1 elsewhere)
+    if (gpu_dirty && tex->gpu_written && tex->uploaded && !tex->image_empty && drawn_keep_on() && !texture_dirty(*tex, since, dirty)) {
+        tex->gpu_wrote_seen = gpu_dirty;
+        static int logged;
+        if (logged++ < 40)
+            logf("vk: texture #%u %#llx %ux%u NVN %#x the GPU drew: a GPU buffer wrote its storage (submission %llu), the CPU "
+                 "nothing: kept as drawn (RX_VK_DRAWN_KEEP=0: uploaded again)", tex->id, (unsigned long long)tex->gpu, tex->width,
+                 tex->height, tex->nvn_format, (unsigned long long)gpu_dirty);
+        return tex;
+    }
     if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
@@ -6927,6 +6941,17 @@ uint64_t st_dead_swept, st_dead_swept_bytes;   // (let go by dead_targets_sweep 
 // too. The game's 4096 x 4096 R32F view of its D32F shadow target (64 MB) was uploaded once at the start and never used again; a
 // texture whose memory the game handed to a target since goes the same way. Measured: it goes 60 presents after its last use and is
 // never made again. On unless =0
+bool drawn_keep_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DRAWN_KEEP");
+#ifdef __PROSPERO__
+        return !(e && env_value_off(e));
+#else
+        return e && !env_value_off(e);
+#endif
+    }();
+    return on;
+}
 bool stale_alias_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_STALE_ALIAS");
