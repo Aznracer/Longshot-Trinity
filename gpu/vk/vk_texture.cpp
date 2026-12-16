@@ -6928,11 +6928,25 @@ uint64_t st_dead_swept, st_dead_swept_bytes;   // (let go by dead_targets_sweep 
 // texture whose memory the game handed to a target since goes the same way. Measured: it goes 60 presents after its last use and is
 // never made again. On unless =0
 bool stale_alias_on() {
-    static const bool on = [] { const char* e = getenv("RX_VK_STALE_ALIAS"); return !(e && env_value_off(e)); }();
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_STALE_ALIAS");
+#ifdef __PROSPERO__
+        return e && !env_value_off(e);   // (PS5: off without =1: the sky flashed in Kokiri as textures went and came back, Trinity v22)
+#else
+        return !(e && env_value_off(e));
+#endif
+    }();
     return on;
 }
 bool target_layers_over_on() {
-    static const bool on = [] { const char* e = getenv("RX_VK_TARGET_LAYERS_OVER"); return !(e && env_value_off(e)); }();
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_TARGET_LAYERS_OVER");
+#ifdef __PROSPERO__
+        return e && !env_value_off(e);   // (PS5: off without =1: the sky flashed in Kokiri as textures went and came back, Trinity v22)
+#else
+        return !(e && env_value_off(e));
+#endif
+    }();
     return on;
 }
 void dead_targets_sweep(uint64_t completed) {
