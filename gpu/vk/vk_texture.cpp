@@ -820,7 +820,7 @@ void sync_gpu_wrote_mode(int mode) {
 }
 }  // namespace
 uint64_t gpu_wrote_into(const Texture& tex);
-bool drawn_keep_on();   // (below)
+int drawn_keep_mode();   // (below)
 void texture_memory_refused() { memory_refused.store(true, std::memory_order_relaxed); }
 void helper_thread_start() {
 #ifndef _WIN32
@@ -5155,7 +5155,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     // nothing by the CPU: kept as drawn. Its guest memory never got the drawn texels, so the whole upload put what was there over
     // them: in Hyrule Field a 640x360 image (the clouds) went blank for a frame about once a second, the sky flashing as the
     // camera turned. The game draws it again itself. RX_VK_DRAWN_KEEP=0: uploaded whole again, as before (on the PS5; =1 elsewhere)
-    if (gpu_dirty && tex->gpu_written && tex->uploaded && !tex->image_empty && drawn_keep_on() && !texture_dirty(*tex, since, dirty)) {
+    // (v25: and whatever its memory says was written since: the 640x360 image's pages came back written, 842 KB in a range, by
+    // that buffer's own write-back, and the upload still blanked the clouds. RX_VK_DRAWN_KEEP=1: only where nothing was written)
+    if (gpu_dirty && tex->gpu_written && tex->uploaded && !tex->image_empty && drawn_keep_mode() &&
+        (drawn_keep_mode() >= 2 || !texture_dirty(*tex, since, dirty))) {
         tex->gpu_wrote_seen = gpu_dirty;
         static int logged;
         if (logged++ < 40)
@@ -6941,16 +6944,17 @@ uint64_t st_dead_swept, st_dead_swept_bytes;   // (let go by dead_targets_sweep 
 // too. The game's 4096 x 4096 R32F view of its D32F shadow target (64 MB) was uploaded once at the start and never used again; a
 // texture whose memory the game handed to a target since goes the same way. Measured: it goes 60 presents after its last use and is
 // never made again. On unless =0
-bool drawn_keep_on() {
-    static const bool on = [] {
+int drawn_keep_mode() {
+    static const int mode = [] {
         const char* e = getenv("RX_VK_DRAWN_KEEP");
+        if (e && *e) return env_value_off(e) ? 0 : std::max(1, atoi(e));
 #ifdef __PROSPERO__
-        return !(e && env_value_off(e));
+        return 2;
 #else
-        return e && !env_value_off(e);
+        return 0;
 #endif
     }();
-    return on;
+    return mode;
 }
 bool stale_alias_on() {
     static const bool on = [] {
