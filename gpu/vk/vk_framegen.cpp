@@ -1974,7 +1974,7 @@ void hud_let_go(bool idle) {
 /// (Longshot Trinity, diagnostic) What frame interpolation's own images hold (its frames, lumas, flows, the sets it shows, the
 /// scaling and HDR passes'), and the HUD's copies, for vma_log_pools: the room 4K output needs. MihawkGen's own images
 /// (made through the same allocator) are not in these: they stay in "the rest"
-void framegen_memory(uint64_t* fg_bytes, uint64_t* hud_bytes) {
+void fg_memory_local(uint64_t* fg_bytes, uint64_t* hud_bytes) {
     auto size = [](const Img& i) -> uint64_t {
         if (!i.alloc) return 0;
         VmaAllocationInfo inf{};
@@ -2147,6 +2147,7 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
 } // namespace
 
 bool framegen_hud_wanted() { return hud_wanted(); }
+void framegen_memory(uint64_t* fg_bytes, uint64_t* hud_bytes) { fg_memory_local(fg_bytes, hud_bytes); }
 
 void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
     if (!picture || level || !picture->image || picture->samples != VK_SAMPLE_COUNT_1_BIT || picture->levels != 1 ||
