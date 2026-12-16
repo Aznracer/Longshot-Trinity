@@ -7416,8 +7416,28 @@ void texture_frame(uint64_t completed) {
              verify_dim().second, checked, changed, missed);
     }
     static const bool no_evict = env_on("RX_VK_NO_EVICT");   // (an experiment: nothing evicted)
+    // (Longshot Trinity) an area left behind: 120 presents after a new area is entered (vk_draw.cpp pipe_areas: a load's black
+    // frames, then the new area's textures), one pass lets go of every texture not used since 60 presents before it was told,
+    // within the budget or over it and past the slide's cap, by the rules every eviction keeps (what the GPU drew and the game
+    // still has stays). Without it, the area behind stayed in memory until the budget pressed, and a load into a bigger area
+    // met it there. The game's textures come back from its own memory when it draws them again. RX_VK_AREA_RELEASE=0: off;
+    // on by default on the PS5, where memory is short
+    const uint64_t area_from = [&]() -> uint64_t {
+#ifdef __PROSPERO__
+        static const bool on = [] { const char* e = getenv("RX_VK_AREA_RELEASE"); return !e || atoi(e) != 0; }();
+#else
+        static const bool on = [] { const char* e = getenv("RX_VK_AREA_RELEASE"); return e && atoi(e) != 0; }();
+#endif
+        static uint64_t done = 0;
+        const uint64_t at = area_entered_frame();
+        if (!on || !at || at == done || frame_no < at + 120) return 0;
+        done = at;
+        logf("vk: an area entered at frame %llu: the textures not used since frame %llu let go (RX_VK_AREA_RELEASE; %llu MB "
+             "held)", (unsigned long long)at, (unsigned long long)(at > 60 ? at - 60 : 1), (unsigned long long)(total_bytes >> 20));
+        return at > 60 ? at - 60 : 1;
+    }();
     // (longshot) under the budget, every 600 presents: the render targets drawn over since (below), unused for 120
-    const bool sweep = total_bytes <= budget;
+    const bool sweep = !area_from && total_bytes <= budget;
     // (longshot-amd) and every 60 presents for the render targets drawn over by one at another start (below): OoT makes a frame's
     // transient targets (768 x 432 RGBA16F, 1536 x 864) in a scratch heap whose offsets shift with what came before them in the
     // frame, so turning the camera made new ones each frame ~1.2 MB from the last, each a new image. Left for the 600-present
@@ -7597,7 +7617,7 @@ void texture_frame(uint64_t completed) {
         }
     }
 #endif
-    const uint64_t need_unused = sweep ? std::max<uint64_t>(120, min_unused) : slide_unused;
+    const uint64_t need_unused = area_from ? frame_no - area_from : sweep ? std::max<uint64_t>(120, min_unused) : slide_unused;
     const uint64_t need_dead = std::min(need_unused, dead_min_unused);
     static uint64_t n_dead, b_dead, dead_logged_at;
     // (longshot) the textures to go are chosen first and destroyed after; the write-backs among them go to the GPU in a few
@@ -7622,7 +7642,7 @@ void texture_frame(uint64_t completed) {
     for (auto& [last, tex] : order) {
         // (total_bytes can have drifted below the textures' sum (destroy_later clamps it): the chosen ones' bytes past it mean the
         // budget is met, not a wrapped difference that never is)
-        if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))
+        if (!area_from && !sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))
             break;
         if (frame_no - last < need_dead) continue;   // (SIEVE orders young unvisited textures before older visited victims)
         const bool shifted = drawn_over_shifted(tex);
@@ -7694,7 +7714,7 @@ void texture_frame(uint64_t completed) {
         // (a texture the GPU drew that still holds the game's content goes into the game's memory first: made again later, it is
         // uploaded from there with what the GPU drew. Evicted without it, it comes back empty or stale: a terrain chunk dark, a
         // tiled pattern over the Deku Tree's planks and Hyrule Field's path)
-        if (slide_cap && !by_hold && !overwritten && !obsolete) {   // (PS5, Oberon's TH1: a live one past the pass's cap waits)
+        if (slide_cap && !area_from && !by_hold && !overwritten && !obsolete) {   // (PS5, Oberon's TH1: a live one past the pass's cap waits)
             if (evict_slide::cap_full(slide_live_n, slide_live_b, slide_cap_n, slide_cap_b)) continue;
             slide_live_n++, slide_live_b += tex->bytes + tex->pad;
         }

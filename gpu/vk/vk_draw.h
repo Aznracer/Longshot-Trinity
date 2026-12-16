@@ -90,7 +90,10 @@ void mesh_conv_stats(int64_t out[7]);
 /// indirect: the workgroup counts' GPU address (x, y, z unused)
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect);
 void draw_stats(int64_t* draws, int64_t* skipped, int64_t* dispatches, int64_t* pipelines);
-void pipeline_area_present();   // (grapnel, PR1: each present, from vk_replay.cpp log_frame_stats; vk_draw.cpp)
+void pipeline_area_present();
+/// (Longshot Trinity) the texture frame at which the last area was entered (pipe_areas.h), 0 none yet: vk_texture.cpp lets go
+/// of the textures the area left behind (RX_VK_AREA_RELEASE)
+uint64_t area_entered_frame();   // (grapnel, PR1: each present, from vk_replay.cpp log_frame_stats; vk_draw.cpp)
 void pipeline_sweep();   // (grapnel, PR1: the new area's sweep, on the replay thread at its next pipeline lookup; vk_draw.cpp)
 void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms);
 void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);

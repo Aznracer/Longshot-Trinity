@@ -3968,6 +3968,12 @@ bool readback_late_wanted(uint64_t size, bool newest) {
         if (!e || !*e) {   // (unset: the culling camera block on every PC, and on a handheld the newest submission's too)
             r.sizes = readback_late::default_sizes();
             r.newest = dev.policy.readback_late_newest;   // (device_policy.h)
+#ifdef __PROSPERO__
+            // (Longshot Trinity) and Hyrule Field's culling tables and the PS5's third range: on the console the game's threads
+            // waited ~2.5 ms at nearly every read of each (RX_VK_LOG_READBACK_RANGES=1); read a frame late, no wait and nothing
+            // seen to change in play (+2-3% where the game's threads were the bottleneck). RX_VK_READBACK_LATE=<rules>: replaced
+            for (const uint64_t s : {0x9b040ull, 0x8b040ull, 0x1b580ull}) r.sizes.push_back(s);
+#endif
         }
         if (r.any())
             logf("vk: readbacks read without their wait: %s%s (newest %d, %d sizes)", e && *e ? "RX_VK_READBACK_LATE=" : "",

@@ -14871,10 +14871,13 @@ void pipeline_sweep() {
 }
 /// (grapnel, PR1) Each present (vk_replay.cpp log_frame_stats): the area count (pr_area) and the let-go pipelines the GPU is
 /// done with destroyed
+std::atomic<uint64_t> area_entered_at{0};   // (Longshot Trinity: area_entered_frame)
+uint64_t area_entered_frame() { return area_entered_at.load(std::memory_order_acquire); }
 void pipeline_area_present() {
     if (!pr_keep()) return;
     static pipe_areas::AreaDetector areas;
     if (areas.present(st_draws, (int64_t)texture_made())) {
+        area_entered_at.store(texture_frame_no(), std::memory_order_release);
         const uint32_t g = pr_area.fetch_add(1, std::memory_order_acq_rel) + 1;
         pr_sweep_req.store(true, std::memory_order_release);
         logf("vk: area %u entered (RX_VK_PIPE_AREAS)", g);
