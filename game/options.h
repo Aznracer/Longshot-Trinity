@@ -30,6 +30,10 @@ enum { HOS_OPT_CHEAT_INVINCIBLE = 62 };
 /* (HOS_OPT_CHEAT_MAGIC, 66: the Debug tab's Infinite magic, game/oot_tools.c oot_infinite_magic: 1 while it and the tools
    are on. For the run, never saved.) */
 enum { HOS_OPT_CHEAT_MAGIC = 66 };
+/* (HOS_OPT_CHEAT_ITEMS, 67, and HOS_OPT_CHEAT_RUPEES, 68: the Debug tab's Infinite items and Infinite rupees,
+   game/oot_tools.c oot_infinite_items: 1 while the row and the tools are on. For the run, never saved.) */
+enum { HOS_OPT_CHEAT_ITEMS = 67 };
+enum { HOS_OPT_CHEAT_RUPEES = 68 };
 /* (HOS_OPT_SHADOW_RES, 56: Graphics' Shadow resolution, game/oot_shadow.c: the sun's cascades as drawn, its Auto resolved
    (gpu/vk/vk_menu.cpp menu_shadow_res), 0 the game's 1600, 1 2200, 2 3072, read each frame. The existing option callback:
    no new member.) */

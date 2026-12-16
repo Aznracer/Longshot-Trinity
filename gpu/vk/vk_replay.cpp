@@ -9077,6 +9077,8 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_DAMAGE_TAKEN) return menu_damage_taken();
         if (id == HOS_OPT_CHEAT_INVINCIBLE) return menu_invincible();   // (Longshot #3255)
         if (id == HOS_OPT_CHEAT_MAGIC) return menu_infinite_magic();   // (Longshot Trinity)
+        if (id == HOS_OPT_CHEAT_ITEMS) return menu_infinite_items();
+        if (id == HOS_OPT_CHEAT_RUPEES) return menu_infinite_rupees();
         if (id == HOS_OPT_FPS_CAP) return opts.fps_cap;
         if (id == HOS_OPT_HOLD_TOGGLE) return opts.hold_toggle;
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;

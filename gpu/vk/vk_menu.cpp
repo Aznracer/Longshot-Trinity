@@ -914,7 +914,8 @@ std::mutex options_save_mu;
 /// and menu_tick brings back one past the end
 bool row_shown(int i) {
     const int* v = rows[i].value;
-    return ((rows[i].cheat < 0 && v != &opts.damage_taken && v != &opts.invincible && v != &opts.infinite_magic) || cheats_on()) &&
+    return ((rows[i].cheat < 0 && v != &opts.damage_taken && v != &opts.invincible && v != &opts.infinite_magic && v != &opts.infinite_items &&
+             v != &opts.infinite_rupees) || cheats_on()) &&
            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
            (v != &opts.framegen_by || opts.framegen != 0) &&
            // (#1633) a module's row: its own shown()
@@ -2203,8 +2204,8 @@ std::string restart_line(ui::Ctx& c, float px, float width) {
 struct DebugGroup { const char* title; int from, to; };   // (debug_tools_order[from, to))
 // (-1 is the saved Damage taken option, not a cheat action: beside Heart protection in Player; -2 Invincible and -3 Infinite
 // magic, for the run)
-constexpr int debug_tools_order[] = {0, -1, -2, -3, 1, 11, 9, 10, 8, 2, 3, 7, 4};
-constexpr DebugGroup debug_groups[] = {{"Player", 0, 8}, {"Travel", 8, 11}, {"Camera & world", 11, 13}};
+constexpr int debug_tools_order[] = {0, -1, -2, -3, -4, -5, 1, 11, 9, 10, 8, 2, 3, 7, 4};   // (-4, -5: Infinite items, rupees)
+constexpr DebugGroup debug_groups[] = {{"Player", 0, 10}, {"Travel", 10, 13}, {"Camera & world", 13, 15}};
 constexpr int kDebugGroups = sizeof debug_groups / sizeof debug_groups[0];
 constexpr int kDebugGeneralRows = 2;
 constexpr int kDebugTools = sizeof debug_tools_order / sizeof debug_tools_order[0];
@@ -2229,6 +2230,8 @@ int debug_rows(int* out, int* dev, int* dev_head) {
             if (debug_tools_order[t] == -1   ? r.value == &opts.damage_taken
                 : debug_tools_order[t] == -2 ? r.value == &opts.invincible
                 : debug_tools_order[t] == -3 ? r.value == &opts.infinite_magic
+                : debug_tools_order[t] == -4 ? r.value == &opts.infinite_items
+                : debug_tools_order[t] == -5 ? r.value == &opts.infinite_rupees
                                              : r.cheat == debug_tools_order[t])
                 out[n++] = k;
         }
@@ -4647,6 +4650,8 @@ int menu_transition_autosave() { return transition_autosave_enabled.load(std::me
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
 int menu_invincible() { return cheats_on() ? opts.invincible : 0; }   // (off while the tools are off; the row keeps its value)
 int menu_infinite_magic() { return cheats_on() ? opts.infinite_magic : 0; }
+int menu_infinite_items() { return cheats_on() ? opts.infinite_items : 0; }
+int menu_infinite_rupees() { return cheats_on() ? opts.infinite_rupees : 0; }
 int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }

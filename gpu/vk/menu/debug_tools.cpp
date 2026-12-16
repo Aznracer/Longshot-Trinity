@@ -59,7 +59,24 @@ MENU_MODULE(debug_tools) {
               .value = &opts.infinite_magic,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .unsaved = true}, menu::after("@Heart protection").order(26));
+              .unsaved = true}, menu::after("@Heart protection").order(26))
+        .row({.key = "infinite_items",
+              .label = "Infinite items",
+              .help = "Deku Sticks, Deku Nuts, Bombs, Bombchus, Deku Seeds, Arrows and Magic Beans never go down: one used comes "
+                      "straight back. For this run only. Debug tools Off turns it off.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.infinite_items,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true,
+              .unsaved = true}, menu::after("@Heart protection").order(27))
+        .row({.key = "infinite_rupees",
+              .label = "Infinite rupees",
+              .help = "Rupees never go down: what you spend comes straight back. For this run only. Debug tools Off turns it off.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.infinite_rupees,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true,
+              .unsaved = true}, menu::after("@Heart protection").order(28));
 }
 
 } // namespace mkwvk
