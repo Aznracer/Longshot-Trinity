@@ -798,6 +798,7 @@ bool lossless_there() {
 #endif
 
 // Only after the display jobs and device have drained (ensure_size), or before any frame used these images.
+void hud_let_go(bool idle);   // (below: the HUD's images, let go with the frames' when memory is short: release_when_off)
 void drop_size() {
 #ifdef LONGSHOT_LSFG
     lsfg_drop();
@@ -1585,6 +1586,7 @@ static void release_when_off() {
     }
     const uint32_t w = fg.w, h = fg.h;
     drop_size();
+    hud_let_go(true);   // (the GPU is idle: what drop_size retired goes now)
     fg.by = -1;
     logf("vk: frame interpolation: off, its images (%ux%u) let go", w, h);
 }
@@ -1638,6 +1640,7 @@ void framegen_idle(bool recorded) {
     const uint64_t mb = ((uint64_t)fg.w * fg.h * 4 * (2 + 3 * (uint64_t)fg.mult)) >> 20;   // (the RGBA8 frames; lumas and flows are small)
     logf("vk: frame interpolation off: its images (%ux%u, %dx) let go, about %llu MB", fg.w, fg.h, fg.mult, (unsigned long long)mb);
     drop_size();
+    hud_let_go(true);   // (and the HUD's, the GPU idle)
 }
 
 // Ultrawide's menus (the Insert menu's Ultrawide menus): which of game/oot_wide_sites.c's kept screens keep the whole picture, told
@@ -1952,6 +1955,20 @@ void hud_free_dead() {
         } else {
             i++;
         }
+    }
+}
+/// (Longshot Trinity) the HUD's images let go with the frames' (release_when_off): the copies, the HUD-less pictures and the layer, about
+/// 200 MiB at 2560x1440. They stayed when frame interpolation went off for the memory left. idle: the GPU is done with every
+/// one (release_when_off waited), so they go now; else after the GPU is past them (hud_free_dead)
+void hud_let_go(bool idle) {
+    std::lock_guard lk(hud.mu);
+    for (Img* i : {&hud.before[0], &hud.before[1], &hud.after[0], &hud.after[1], &hud.fit, &hud.layer, &hud.source, &hud.hudless,
+                   &hud.hudless_prev})
+        if (i->image) idle ? drop_img(*i) : hud_retire(*i);
+    hud.prev = false, hud.hudless_prev_ok = false, hud.hudless_prev_age = 2;
+    if (idle) {
+        for (auto& d : hud.dead) drop_img(d.img);
+        hud.dead.clear();
     }
 }
 bool hud_image(VkCommandBuffer cmd, Img& i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {

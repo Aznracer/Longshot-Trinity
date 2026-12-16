@@ -110,6 +110,20 @@ uint64_t ps5_tex_reserve() {   // (vk_vma.cpp asks too)
     static const uint64_t v = (uint64_t)(getenv("HOS_PS5_TEX_RESERVE_MB") ? atoi(getenv("HOS_PS5_TEX_RESERVE_MB")) : 1024) << 20;
     return v;
 }
+// (Longshot Trinity) what the renderer gives back of its own memory now: with less than HOS_PS5_GIVE_BACK_MB (512) of direct
+// memory free, the shortfall and 64 MiB more; 0 above it, or with HOS_PS5_GIVE_BACK_MB=0. Its blocks do not shrink when a
+// texture or a render target goes (the free space stays inside them, the driver's buffers still count it): running about
+// Kokiri the driver's buffers grew 600 MiB to 3473 and the title closed itself at the memory floor (191 MiB free)
+uint64_t ps5_give_back_want() {
+    static const uint64_t line = [] {
+        const char* e = getenv("HOS_PS5_GIVE_BACK_MB");
+        const uint64_t v = (uint64_t)(e && *e ? std::max(0, atoi(e)) : 512) << 20;
+        logf("vk: memory given back under %llu MiB free (HOS_PS5_GIVE_BACK_MB)%s", (unsigned long long)(v >> 20), v ? "" : ": off");
+        return v;
+    }();
+    const uint64_t room = line ? hos_ps5_direct_room() : 0;
+    return line && room < line ? line - room + (64ull << 20) : 0;
+}
 static std::atomic<uint64_t> ps5_pressed_n{0}, ps5_restored_n{0};
 // (tex_gov.h, RX_VK_TEX_GOV=1) the governor's state: the memory free is read at most every 100 ms and its fall is taken
 // over the last second (ten readings back: over 100 ms the game's own taking and giving back reads as 600 MiB/s)
@@ -6695,6 +6709,7 @@ struct Compact {
     uint64_t runs = 0, all_moved = 0, all_freed = 0;
     // (the driver's count over 90% of what it allows, texture_frame's look every 10 presents: vram_compact.h)
     bool pressed = false;
+    uint64_t give_back_at = 0;   // (PS5: the present from which a run for the memory left may start)
 } compact;
 const Texture* present_source = nullptr;   // (what the present shows this frame: do_present holds its image and view)
 void compact_step(uint64_t completed) {
@@ -6719,7 +6734,13 @@ void compact_step(uint64_t completed) {
         return;   // (the images the GPU is done with are freed now, before the next pass opens)
     }
     if (!image_compact_active()) {
+#ifdef __PROSPERO__
+        const bool give_back = ps5_give_back_want() != 0;   // (Longshot Trinity: direct memory short, a run every 30 presents)
+        if (frame_no < compact.next_check && !(give_back && frame_no >= compact.give_back_at)) return;
+        compact.give_back_at = frame_no + 30;
+#else
         if (frame_no < compact.next_check) return;
+#endif
         compact.next_check = frame_no + 120;
         static const char* compact_env = getenv("RX_VK_COMPACT_MB");
         uint64_t min_free = 128ull << 20;   // (Longshot #3259: was 512)
@@ -6731,6 +6752,9 @@ void compact_step(uint64_t completed) {
             if (vram_usage(&used_vram, &allowed_vram))
                 min_free = vram_compact::default_min_free(allowed_vram);
         }
+#ifdef __PROSPERO__
+        if (give_back) min_free = 16ull << 20;   // (whatever the blocks hold free goes back)
+#endif
         uint64_t block_bytes = 0, free_bytes = 0, kept = 0;   // (kept: the blocks made at the start, which no run gives back)
         if (!textures_pool_usage(&block_bytes, &free_bytes, &kept) ||
             vram_compact::returnable(block_bytes, free_bytes, kept) < vram_compact::run_from(min_free, compact.pressed))
@@ -7679,6 +7703,30 @@ void texture_frame(uint64_t completed) {
     // stays while a spare buffer or a pooled image can go in its place. Not off the 97% rule's: there the driver is about to
     // page, and space freed inside a block is not yet the driver's)
     const uint64_t given_back = asked.level ? account_ask(asked, used, allowed) : 0;
+#ifdef __PROSPERO__
+    // (Longshot Trinity) direct memory short: everything kept only to be used again goes back to the console, in the arbiter's
+    // order (the capture's spares, the idle staging arenas, the textures' blocks by a compaction, the render target pool), at the
+    // critical level whatever the driver's count says, a look every 30 presents; and compact_step runs for little free space
+    if (const uint64_t want = ps5_give_back_want()) {
+        static uint64_t at = 0, times = 0;
+        pool_pressure = 2, compact.pressed = true;
+        if (!at || frame_no - at >= 30) {
+            const bool entered = !at || frame_no - at > 60;
+            at = frame_no;
+            linux_entered_pressure = true;   // (every idle staging arena, at the next frame's look)
+            mem_account::Ask a;
+            a.ledger = mem_account::VRAM, a.want = want, a.level = 2, a.entered = entered;
+            const uint64_t gave = account_ask(a, used, allowed);
+            const uint64_t reaped = reap_now(UINT64_MAX, true) + reap_now(UINT64_MAX, false);
+            if (++times <= 20 || times % 50 == 0) {
+                logf("vk: memory short (%llu MiB free): %llu MiB asked back, %llu given now, %llu MiB of the reaper's queue freed "
+                     "(%llu times so far)", (unsigned long long)(hos_ps5_direct_room() >> 20), (unsigned long long)(want >> 20),
+                     (unsigned long long)(gave >> 20), (unsigned long long)(reaped >> 20), (unsigned long long)times);
+                if (entered) vma_log_heaps(), vma_log_image_blocks();
+            }
+        }
+    }
+#endif
     const uint64_t size_budget = budget;   // (the budget as a size, before the rules that take an excess off it: rule_target)
     ahead_budget_bytes = size_budget;      // (and what textures prepared ahead stay under: texture_ahead_run)
     if (known && pressure > allowed / 10 * 9) {
