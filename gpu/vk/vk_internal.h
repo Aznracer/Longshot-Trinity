@@ -626,6 +626,7 @@ uint64_t test_vram_bytes(uint64_t heap);
 /// gives no budget (VK_EXT_memory_budget): used is then the game's own allocations
 bool vram_usage_now(uint64_t* used, uint64_t* budget);
 void vma_log_heaps();
+void vma_log_pools();   // (Longshot Trinity: the memory by pool, every 600 presents with HOS_PS5_CPU=1 or RX_VK_TRINITY_MEM=1)
 void vma_log_image_blocks();   // (the image pools' blocks: what they hold, and their free ranges)
 PFN_vkGetInstanceProcAddr instance_proc();   // vk_main.cpp
 /// (longshot, the Insert menu's Bug report) The device the game runs on and its driver, as the issue form asks them: "NVIDIA

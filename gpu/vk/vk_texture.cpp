@@ -7539,6 +7539,10 @@ void retire_finish() {
 void texture_frame(uint64_t completed) {
     const TraceTimer timed{st_texture_frame_ns};   // (longshot: the frame trace's tex_frame_ms)
     trinity_trace::flush(frame_no);
+    {   // (Longshot Trinity: the memory by pool, every 600 presents: vk_vma.cpp)
+        static const bool mem_on = env_on("RX_VK_TRINITY_MEM") || env_on("HOS_PS5_CPU");
+        if (mem_on && frame_no % 600 == 300) vma_log_pools();
+    }
     burst_frame_close();
     upload_frame_report();
     frame_upload_ns.store(0, std::memory_order_relaxed);

@@ -843,6 +843,7 @@ SW(RX_VK_TIMELINE, diag, int, "off: no timeline lines", "Logs one frame's jobs e
 SW(RX_VK_TRACE_TEX, diag, string, "no tracing", "A list of <w>x<h> sizes: draws sampling textures of all those sizes are logged with their state.")
 SW(RX_VK_TRACY_DRAWS, diag, bool, "on in a LONGSHOT_TRACY build (no other build has the zones): each draw's Tracy zones are recorded", "=0 leaves the per-draw zones (draw, build_descriptors, bind_descriptors, program_for) out of a Tracy capture; the others stay.")
 SW(RX_VK_TRANSLATE_WAIT_MS, attempt, float, "off: shaders still translating are waited out", "Bounds, in ms a frame per recording thread, the wait for translating shaders before their draws are left out.")
+SW(RX_VK_TRINITY_MEM, diag, bool, "off unless HOS_PS5_CPU=1", "=1 logs the renderer's memory by pool every 600 presents: textures, render targets, other images, buffers.")
 SW(RX_VK_TRINITY_TRACE, diag, string, "unset: nothing traced", "<w>x<h>: a line a present for the textures of that size: which were drawn into, which were sampled, and what else happened to them (6000 lines).")
 SW(RX_VK_TS_GLOBAL, attempt, bool, "off: timestamps scaled from each frame's present", "=1 scales GPU timestamps from the first one read rather than from each present.")
 SW(RX_VK_TS_SCALE, tune, float, "0.1", "Scale of the GPU timestamp clock the game's dynamic resolution reads, counted from each present; 1 is the real clock.")

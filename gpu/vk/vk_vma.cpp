@@ -850,6 +850,39 @@ void vma_log_heaps() {
                       (unsigned long long)(b[h].usage >> 20), (unsigned long long)(b[h].budget >> 20));
     logf("%s", line);
 }
+/// (Longshot Trinity, diagnostic) Where the renderer's memory is, by pool: the textures' (and the small ones'), the render
+/// targets' pool, the other images' pool (frame interpolation's, the HUD copies, scratch), and the rest of the device heap
+/// (buffers, and images of their own: since Longshot #3259 an image over 8 MB in the images' pool gets memory of its own).
+/// Each: its blocks, what is in them, and the free space they hold. Every 600 presents with HOS_PS5_CPU=1 or
+/// RX_VK_TRINITY_MEM=1, so the room 4K output needs can be found
+void vma_log_pools() {
+    if (!vma) return;
+    auto one = [](VmaPool p, uint64_t& blocks, uint64_t& in) {
+        blocks = in = 0;
+        if (!p) return;
+        VmaStatistics st{};
+        vmaGetPoolStatistics(vma, p, &st);
+        blocks = st.blockBytes, in = st.allocationBytes;
+    };
+    uint64_t tb, ti, sb, si, gb, gi, ib, ii;
+    one(texture_pool, tb, ti);
+    one(texture_small_pool, sb, si);
+    one(target_image_pool, gb, gi);
+    one(image_pool, ib, ii);
+    VmaBudget b[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(vma, b);
+    uint64_t dev_blocks = 0, dev_in = 0;
+    for (uint32_t h = 0; h < dev.memory.memoryHeapCount; h++)
+        if (dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            dev_blocks += b[h].statistics.blockBytes, dev_in += b[h].statistics.allocationBytes;
+    const uint64_t pools_b = tb + sb + gb + ib, pools_i = ti + si + gi + ii;
+    const uint64_t rest_b = dev_blocks > pools_b ? dev_blocks - pools_b : 0, rest_i = dev_in > pools_i ? dev_in - pools_i : 0;
+    auto mb = [](uint64_t v) { return (unsigned long long)(v >> 20); };
+    logf("vk: memory by pool (MB, blocks/in them/free): textures %llu/%llu/%llu, small textures %llu/%llu/%llu, render targets "
+         "%llu/%llu/%llu, other images %llu/%llu/%llu, buffers and own-memory images %llu/%llu/%llu; in all %llu/%llu/%llu",
+         mb(tb), mb(ti), mb(tb - ti), mb(sb), mb(si), mb(sb - si), mb(gb), mb(gi), mb(gb - gi), mb(ib), mb(ii), mb(ib - ii), mb(rest_b),
+         mb(rest_i), mb(rest_b > rest_i ? rest_b - rest_i : 0), mb(dev_blocks), mb(dev_in), mb(dev_blocks > dev_in ? dev_blocks - dev_in : 0));
+}
 #ifdef __PROSPERO__
 /// (PS5) What the renderer may hold of the console's one memory pool, which the game's own memory, the runtime's heap and
 /// the program share: its own blocks now, plus the free direct memory in all less a reserve kept for the game (its
