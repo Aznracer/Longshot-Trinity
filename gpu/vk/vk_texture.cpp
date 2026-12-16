@@ -2692,19 +2692,46 @@ void add(uint32_t* ids, uint64_t* gpus, int& n, const Texture* t) {
     if (n < 6) ids[n] = t->id, gpus[n] = t->gpu, n++;
 }
 std::unordered_set<uint32_t> told;   // (each one's line, once: its address, format and state)
+int told_lines = 0;
 void tell(const Texture* t, const char* how) {
-    if (told.size() >= 400 || !told.insert(t->id).second) return;
+    if (told_lines >= 3000 || !told.insert(t->id).second) return;   // (v30: 3000 lines, not 400 textures: the later sets were left out)
+    told_lines++;
     logf("vk: trace #%u first %s at frame %llu: %#llx NVN %#x vk %d x%u levels %u size %llu%s%s%s", t->id, how,
          (unsigned long long)frame_no, (unsigned long long)t->gpu, t->nvn_format, (int)t->format, t->layers, t->levels,
          (unsigned long long)t->guest_size, t->gpu_written ? " drawn" : "", t->uploaded ? " uploaded" : "",
          t->released ? " finalized" : "");
+}
+// (v30) a sampled one's storage, and every texture a pass drew that overlaps it, of any size and format: which drew last and
+// when. Once a texture, and again every 120 presents while it is sampled (360 lines)
+void overlaps(const Texture* t) {
+    static int lines;
+    static std::unordered_map<uint32_t, uint64_t> last_told;
+    if (lines >= 360) return;
+    auto& at = last_told[t->id];
+    if (at && frame_no < at + 120) return;
+    at = frame_no;
+    const uint64_t lo = t->gpu, hi = t->gpu + std::max<uint64_t>(t->guest_size, 1);
+    char line[900];
+    int n = snprintf(line, sizeof line, "vk: trace #%u sampled at frame %llu (%#llx-%#llx, last drawn %llu): overlapped by", t->id,
+                     (unsigned long long)frame_no, (unsigned long long)lo, (unsigned long long)hi,
+                     (unsigned long long)(t->gpu_written ? t->last_written : 0));
+    int k = 0;
+    for (const Texture* r : rendered_targets) {
+        if (r == t || !r->guest_size || r->gpu >= hi || r->gpu + r->guest_size <= lo || n > 820) continue;
+        n += snprintf(line + n, sizeof line - n, " #%u %ux%ux%u NVN %#x vk %d at %#llx last drawn %llu;", r->id, r->width, r->height,
+                      r->layers, r->nvn_format, (int)r->format, (unsigned long long)r->gpu, (unsigned long long)r->last_written);
+        k++;
+    }
+    if (!k) snprintf(line + n, sizeof line - n, " nothing drawn");
+    lines++;
+    logf("%s", line);
 }
 void note(const Texture* t, char ev) {
     if (!match(t)) return;
     std::lock_guard lk(mu);
     switch (ev) {
     case 'w': add(cur.w_ids, cur.w_gpu, cur.nw, t), tell(t, "drawn"); break;
-    case 's': add(cur.s_ids, cur.s_gpu, cur.ns, t), tell(t, "sampled"); break;
+    case 's': add(cur.s_ids, cur.s_gpu, cur.ns, t), tell(t, "sampled"), overlaps(t); break;
     case 'm': cur.made++; break;
     case 'u': cur.up++; break;
     case 'k': cur.kept++; break;
