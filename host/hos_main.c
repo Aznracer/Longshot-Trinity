@@ -1567,6 +1567,11 @@ int main(int argc, char **argv) {
                whose pipelines the first start's preparation put in the driver's disk cache. Listed, they held ~290 MiB more of
                the driver's memory in a base console's Kokiri walk) */
             {"RX_VK_PRECOMPILE_COMPUTES", "learned"},
+            /* (compute pipelines two at a time: the console does not say what memory is available, and the PC's gate then ran
+               one at a time: a save loaded in Hyrule Field left its mesh fallback draws out for minutes, "its compute pipelines
+               are still compiling", nothing drawn. With no limit, warping across the map grew the title heap to 2.5 GB and the
+               memory floor closed it; two at a time played through) */
+            {"RX_VK_COMPUTE_AT_ONCE", "2"},
         };
         for (size_t i = 0; i < sizeof defaults / sizeof *defaults; i++) setenv(defaults[i][0], defaults[i][1], 0);
     }
