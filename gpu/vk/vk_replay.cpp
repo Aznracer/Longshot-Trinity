@@ -2287,7 +2287,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 // were sometimes a frame old (Hyrule Field's clouds left out for a frame, about once a second). The draws are
                 // made under it; clears and dispatches still go by this reading. RX_VK_COND_GPU=0: the CPU's reading only
                 cond_gpu_off(s);
-                if (!always && !r.snapped && cond_gpu_eval(cmd, s, r.addr, (int)r.mode))
+                // (v34: only where the CPU's reading says to leave the draws out, and then by the GPU's: a draw the reading lets
+                // through runs as it did, no pass ended, no dispatch. Every condition on the GPU took the base frame rate from 40 to
+                // under 30: a pass ended, two full barriers and a dispatch each, some hundred a frame. The clouds' flicker was a
+                // reading that left them out wrongly. RX_VK_COND_GPU=2: every condition on the GPU)
+                if (!always && !r.snapped && (!s.render_enabled || cond_gpu_mode() >= 2) && cond_gpu_eval(cmd, s, r.addr, (int)r.mode))
                     cond_state(s).cpu = s.render_enabled, s.render_enabled = true;
             }
             if (dump_on())

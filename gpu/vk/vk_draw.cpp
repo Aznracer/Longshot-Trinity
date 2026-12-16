@@ -8129,18 +8129,21 @@ struct CondGpu {
     uint64_t n = 0;
 } cond_gpu;
 constexpr uint32_t kCondSlots = 16384;   // (a slot a condition: some hundreds a frame, the ring comes round after many frames)
-bool cond_gpu_on() {
-    static const bool on = [] {
+}  // namespace
+int cond_gpu_mode() {   // (0 off, 1 the conditions the CPU's reading would leave out, 2 all)
+    static const int mode = [] {
         const char* e = getenv("RX_VK_COND_GPU");
-        if (e && *e) return !env_value_off(e);
+        if (e && *e) return env_value_off(e) ? 0 : std::max(1, atoi(e));
 #ifdef __PROSPERO__
-        return true;
+        return 1;
 #else
-        return false;
+        return 0;
 #endif
     }();
-    return on;
+    return mode;
 }
+namespace {
+bool cond_gpu_on() { return cond_gpu_mode() != 0; }
 bool cond_gpu_ready() {
     if (cond_gpu.tried) return cond_gpu.ok;
     cond_gpu.tried = true;

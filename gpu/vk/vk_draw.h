@@ -85,6 +85,7 @@ void cond_draw_end(VkCommandBuffer cmd, const NvnState& s);
 void cond_gpu_off(const NvnState& s);
 /// (clears and dispatches under a GPU condition: by the CPU's reading of it, as before)
 bool cond_cpu_ok(const NvnState& s);
+int cond_gpu_mode();   // (RX_VK_COND_GPU: 0 off, 1 (PS5 default) the conditions the CPU's reading leaves out, 2 all)
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
 /// (longshot) the occlusion queries draw() left unbegun since the last call, by why: the draw returned before drawing, its
 /// vertex input was not all bound, a mesh fallback's task batches (vk_replay.cpp's RX_VK_OCC_LOG line)
