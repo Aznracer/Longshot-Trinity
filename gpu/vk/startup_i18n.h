@@ -151,25 +151,25 @@ inline std::string translate(const std::string& in, const char* lang_code) {
     }
     if (in.find("preparing the game's graphics") != std::string::npos) {
         if (is_es())
-            return "PS5 Longshot Plus está preparando los gráficos del juego. Esto ocurre una sola vez tras instalar o actualizar.\n"
+            return "PS5 Longshot Trinity está preparando los gráficos del juego. Esto ocurre una sola vez tras instalar o actualizar.\n"
                    "Al hacerlo ahora, el juego no tendrá que detenerse a compilarlos mientras juegas, lo cual consume memoria\n"
                    "y puede cerrarlo en zonas grandes como la Ciudadela de Hyrule. El juego puede reiniciarse unas veces\n"
                    "para liberar memoria y continuará donde se quedó; al terminar, iniciará solo.\n"
                    "Puedes cerrarlo en cualquier momento: lo que ya esté listo se guarda.";
         if (is_pt())
-            return "O PS5 Longshot Plus está preparando os gráficos do jogo. Isso acontece uma única vez após instalar ou atualizar.\n"
+            return "O PS5 Longshot Trinity está preparando os gráficos do jogo. Isso acontece uma única vez após instalar ou atualizar.\n"
                    "Feito agora, o jogo não precisa parar para compilá-los enquanto você joga, o que consome memória\n"
                    "e pode fechá-lo em áreas grandes como a Cidade do Castelo. O jogo pode reiniciar algumas vezes\n"
                    "para liberar memória e continuará de onde parou; ao terminar, iniciará sozinho.\n"
                    "Você pode fechar a qualquer momento: o que já estiver pronto fica salvo.";
         if (is_fr())
-            return "PS5 Longshot Plus prépare les graphismes du jeu. Cela n'a lieu qu'une fois après une installation ou mise à jour.\n"
+            return "PS5 Longshot Trinity prépare les graphismes du jeu. Cela n'a lieu qu'une fois après une installation ou mise à jour.\n"
                    "Fait maintenant, le jeu n'aura pas à s'arrêter pour les compiler en cours de partie, ce qui utilise de la mémoire\n"
                    "et peut le fermer dans les grandes zones comme la Place du Marché. Le jeu peut redémarrer quelques fois\n"
                    "pour libérer de la mémoire et reprendra là où il s'était arrêté ; une fois terminé, il démarrera tout seul.\n"
                    "Vous pouvez le fermer à tout moment : ce qui est prêt est conservé.";
         std::string en = in;
-        if (en.rfind("Longshot ", 0) == 0) en = "PS5 Longshot Plus " + en.substr(9);
+        if (en.rfind("Longshot ", 0) == 0) en = "PS5 Longshot Trinity " + en.substr(9);
         return en;
     }
     return in;

@@ -615,6 +615,13 @@ struct RowTable {
     Row* end() const { return row_table().data() + row_table().size(); }
     size_t size() const { return row_table().size(); }
 };
+#ifdef __PROSPERO__
+constexpr const char* kBannerName = "Longshot Trinity";   // (the console build's name: the menu's banner)
+constexpr const char* kWordmarkText = "LONGSHOT TRINITY";     // (and the start-up screen's wordmark)
+#else
+constexpr const char* kBannerName = "Longshot";
+constexpr const char* kWordmarkText = "LONGSHOT";
+#endif
 RowTable rows;
 // ---- end of the rows as drawn ----
 const Row* pending = nullptr;   // (Restart or Quit: shows Confirm until its second press)
@@ -2688,7 +2695,7 @@ void draw_options(ui::Ctx& c) {
         float aspect = 1;
         ImTextureData* logo = ui::logo(&aspect);
         const auto width = [&](float p) {
-            return (logo ? p * 1.25f * aspect + 10 * s : 0) + ui::size_of(c.f.heading, p, "Longshot").x;
+            return (logo ? p * 1.25f * aspect + 10 * s : 0) + ui::size_of(c.f.heading, p, kBannerName).x;
         };
         const float fit = ui::fit_px(px, opts.menu_size == 3 ? px : 14 * s, 0.5f * s, room, width);
         if (fit > 0) {
@@ -2698,7 +2705,7 @@ void draw_options(ui::Ctx& c) {
                 c.d->AddImage(logo->GetTexRef(), ImVec2(lx, ty - lh * 0.5f), ImVec2(lx + lh * aspect, ty + lh * 0.5f));
                 lx += lh * aspect + 10 * s;
             }
-            ui::text_mid(c, c.f.heading, fit, lx, ty, ui::kBannerInk, "Longshot");
+            ui::text_mid(c, c.f.heading, fit, lx, ty, ui::kBannerInk, kBannerName);
         }
     }
     {   // (which build, at the banner's right, so a report can say it without opening the log: as players see it, version_text,
@@ -4068,7 +4075,7 @@ void draw_startup(ui::Ctx& c) {
         c.d->AddImageRounded(logo->GetTexRef(), ImVec2(cx - lh * aspect * 0.5f, top), ImVec2(cx + lh * aspect * 0.5f, top + lh),
                              ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, lh * 0.18f);
     float y = top + lh + 16 * s;
-    ui::spaced(c, c.f.heading, 42 * k, ImVec2(cx, y), ui::kWordmark, "LONGSHOT", 6 * k);
+    ui::spaced(c, c.f.heading, 42 * k, ImVec2(cx, y), ui::kWordmark, kWordmarkText, 6 * k);
     ui::text_centre(c, c.f.body, 14.5f * k, ImVec2(cx, y + 64 * k), ui::kDim, v.version.c_str());
     {   // (under it, as under the menu's version: a development run's name for what it tests, LONGSHOT_BUILD_NAME, so a
         // screenshot or a stream of the first start says which change it is)
