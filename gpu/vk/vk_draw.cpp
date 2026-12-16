@@ -124,6 +124,7 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
+#include "host_shaders/cond_eval_comp_spv.h"   // (Longshot Trinity: the render condition on the GPU)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -8109,6 +8110,114 @@ void clear_stats(int64_t* clears, int64_t* masked) {
 }
 void push_constants_disturbed() { bound().push_valid = false; }
 
+// ---- (Longshot Trinity) render conditions on the GPU ----
+// NVN's render condition compares two 64-bit values in the game's memory (mode 0: draw when equal, 1: when they differ). The
+// replay read them on the CPU when it met the condition, before the GPU had run the work that writes them, so a value the GPU
+// writes each frame was sometimes the frame before's: Hyrule Field's clouds were left out for one frame about once a second.
+// Here a one-thread dispatch compares them in order with that work and writes 1 or 0 into a slot of a ring, and the condition's
+// draws run under VK_EXT_conditional_rendering on that slot. RX_VK_COND_GPU=0: the CPU's reading, as before (on the PS5 by
+// default; elsewhere with =1)
+namespace {
+struct CondGpu {
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VmaAllocation mem = nullptr;
+    VkDeviceAddress addr = 0;
+    uint32_t next = 0;
+    bool tried = false, ok = false;
+    uint64_t n = 0;
+} cond_gpu;
+constexpr uint32_t kCondSlots = 16384;   // (a slot a condition: some hundreds a frame, the ring comes round after many frames)
+bool cond_gpu_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_COND_GPU");
+        if (e && *e) return !env_value_off(e);
+#ifdef __PROSPERO__
+        return true;
+#else
+        return false;
+#endif
+    }();
+    return on;
+}
+bool cond_gpu_ready() {
+    if (cond_gpu.tried) return cond_gpu.ok;
+    cond_gpu.tried = true;
+    if (!dev.conditional_rendering) {
+        logf("vk: render conditions on the GPU: the device has no VK_EXT_conditional_rendering: read on the CPU");
+        return false;
+    }
+    if (!create_device_buffer((uint64_t)kCondSlots * 4,
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT |
+                                  VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                              cond_gpu.buf, cond_gpu.mem)) {
+        logf("vk: render conditions on the GPU: no buffer for them: read on the CPU");
+        return false;
+    }
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = cond_gpu.buf;
+    cond_gpu.addr = vkGetBufferDeviceAddress(dev.device, &da);
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof(COND_EVAL_COMP_SPV);
+    mi.pCode = COND_EVAL_COMP_SPV;
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(dev.device, &mi, nullptr, &module) != VK_SUCCESS) return false;
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 20};
+    VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    li.pushConstantRangeCount = 1;
+    li.pPushConstantRanges = &pr;
+    if (vkCreatePipelineLayout(dev.device, &li, nullptr, &cond_gpu.layout) != VK_SUCCESS) {
+        vkDestroyShaderModule(dev.device, module, nullptr);
+        return false;
+    }
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
+    ci.layout = cond_gpu.layout;
+    const VkResult r = shared_compute_pipeline(&ci, &cond_gpu.pipe);
+    vkDestroyShaderModule(dev.device, module, nullptr);
+    cond_gpu.ok = r == VK_SUCCESS && cond_gpu.pipe && cond_gpu.addr;
+    logf("vk: render conditions on the GPU (RX_VK_COND_GPU): %s", cond_gpu.ok ? "on" : "its pipeline was not made: read on the CPU");
+    return cond_gpu.ok;
+}
+}  // namespace
+bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode) {
+    if (!cond_gpu_on() || !cond_gpu_ready()) return false;
+    const BufferRef r = gpu_buffer_bind(gpu_addr, 24, false);
+    if (!r.buffer) return false;
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    da.buffer = r.buffer;
+    const VkDeviceAddress base = vkGetBufferDeviceAddress(dev.device, &da);
+    if (!base) return false;
+    const uint64_t src = base + r.offset;
+    const uint32_t slot = cond_gpu.next++ % kCondSlots;
+    const uint64_t dst = cond_gpu.addr + (uint64_t)slot * 4;
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (render condition, before)");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cond_gpu.pipe);
+    const uint32_t pc[5] = {(uint32_t)src, (uint32_t)(src >> 32), (uint32_t)dst, (uint32_t)(dst >> 32), (uint32_t)mode};
+    vkCmdPushConstants(cmd, cond_gpu.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    vkCmdDispatch(cmd, 1, 1, 1);
+    full_barrier(cmd, "barrier (render condition, after)");
+    push_constants_disturbed();
+    s.cond_gpu = true;
+    s.cond_off = slot * 4;
+    if (++cond_gpu.n <= 3 || cond_gpu.n % 100000 == 0)
+        logf("vk: render condition at %#llx (mode %d) on the GPU, slot %u (%llu so far)", (unsigned long long)gpu_addr, mode, slot,
+             (unsigned long long)cond_gpu.n);
+    return true;
+}
+void cond_draw_begin(VkCommandBuffer cmd, const NvnState& s) {
+    if (!s.cond_gpu) return;
+    VkConditionalRenderingBeginInfoEXT b{VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT};
+    b.buffer = cond_gpu.buf;
+    b.offset = s.cond_off;
+    vkCmdBeginConditionalRenderingEXT(cmd, &b);
+}
+void cond_draw_end(VkCommandBuffer cmd, const NvnState& s) {
+    if (s.cond_gpu) vkCmdEndConditionalRenderingEXT(cmd);
+}
+
 namespace {
 } // namespace
 
@@ -10576,6 +10685,13 @@ static bool fallback_list_held(uint64_t list) {
     return false;
 }
 
+// (Longshot Trinity) a draw under the GPU's render condition, if one is set: cond_gpu_eval
+#define COND_DRAW(call) \
+    do { \
+        cond_draw_begin(cmd, s); \
+        call; \
+        cond_draw_end(cmd, s); \
+    } while (0)
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -11367,7 +11483,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (d.mesh) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
-            vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
+            COND_DRAW(vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand)));   // (its count: the records taken)
             st_mesh++;
             st_draws++, ps.draws++;
             return;
@@ -11432,9 +11548,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 const uint32_t conv_n = (uint32_t)std::clamp(d.max, 1, 4096);
                 occ.issue();
                 if (cnt && vkCmdDrawMeshTasksIndirectCountEXT)
-                    vkCmdDrawMeshTasksIndirectCountEXT(cmd, mesh_conv_buf, mesh_conv_off, cnt.buffer, cnt.offset, conv_n, 12);
+                    COND_DRAW(vkCmdDrawMeshTasksIndirectCountEXT(cmd, mesh_conv_buf, mesh_conv_off, cnt.buffer, cnt.offset, conv_n, 12));
                 else
-                    vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_conv_buf, mesh_conv_off, conv_n, 12);
+                    COND_DRAW(vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_conv_buf, mesh_conv_off, conv_n, 12));
                 mesh_conv_buf = VK_NULL_HANDLE;
                 st_mesh++;
                 st_draws++, ps.draws++;
@@ -11453,9 +11569,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
             occ.issue();
             if (cnt && vkCmdDrawMeshTasksIndirectCountEXT)
-                vkCmdDrawMeshTasksIndirectCountEXT(cmd, mesh_args.buffer, mesh_args.offset, cnt.buffer, cnt.offset, d.max, step);
+                COND_DRAW(vkCmdDrawMeshTasksIndirectCountEXT(cmd, mesh_args.buffer, mesh_args.offset, cnt.buffer, cnt.offset, d.max, step));
             else
-                vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_args.buffer, mesh_args.offset, (uint32_t)std::max(d.max, 1), step);
+                COND_DRAW(vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_args.buffer, mesh_args.offset, (uint32_t)std::max(d.max, 1), step));
         } else {
             if (mesh_args_ready()) {   // (a direct draw's first: in an entry of its own, or entry 0's 0)
                 uint32_t at = 0;
@@ -11468,8 +11584,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 cb.push_valid = false;
             }
             occ.issue();
-            vkCmdDrawMeshTasksEXT(cmd, (uint32_t)std::max(d.groups[0], 0), (uint32_t)std::max(d.groups[1], 1),
-                                  (uint32_t)std::max(d.groups[2], 1));
+            COND_DRAW(vkCmdDrawMeshTasksEXT(cmd, (uint32_t)std::max(d.groups[0], 0), (uint32_t)std::max(d.groups[1], 1),
+                                  (uint32_t)std::max(d.groups[2], 1)));
         }
         st_mesh++;
         st_draws++, ps.draws++;
@@ -11574,8 +11690,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();
-        vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
-                         (uint32_t)d.base_instance);
+        COND_DRAW(vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
+                         (uint32_t)d.base_instance));
         st_draws++, ps.draws++;
         return;
     }
@@ -11592,12 +11708,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             occ.issue();
-            if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
-            else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
+            if (cnt) COND_DRAW(vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride));
+            else COND_DRAW(vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride));
         } else {
             occ.issue();
-            if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
-            else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
+            if (cnt) COND_DRAW(vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride));
+            else COND_DRAW(vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride));
         }
     } else if (d.indexed) {
         const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
@@ -11623,12 +11739,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
-        vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex,
-                         (uint32_t)d.base_instance);
+        COND_DRAW(vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex,
+                         (uint32_t)d.base_instance));
     } else {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
-        vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
+        COND_DRAW(vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance));
     }
     st_draws++, ps.draws++;
 }

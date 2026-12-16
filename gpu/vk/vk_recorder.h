@@ -95,7 +95,8 @@ void logf(const char* fmt, ...);        // (vk_main.cpp)
     V(vkCmdSetDepthCompareOp) V(vkCmdSetStencilTestEnable) V(vkCmdSetRasterizerDiscardEnable) V(vkCmdSetPolygonModeEXT)             \
     V(vkCmdSetDepthClampEnableEXT) V(vkCmdSetAlphaToCoverageEnableEXT)                                                             \
     A(vkCmdSetColorBlendEnableEXT) A(vkCmdSetColorBlendEquationEXT) A(vkCmdSetColorWriteMaskEXT)                                   \
-    V(vkCmdWriteBufferMarkerAMD) A(vkCmdSetCheckpointNV) V(vkCmdWriteTimestamp2) V(vkCmdResetQueryPool) V(vkCmdCopyQueryPoolResults)
+    V(vkCmdWriteBufferMarkerAMD) A(vkCmdSetCheckpointNV) V(vkCmdWriteTimestamp2) V(vkCmdResetQueryPool) V(vkCmdCopyQueryPoolResults) \
+    A(vkCmdBeginConditionalRenderingEXT) V(vkCmdEndConditionalRenderingEXT)
 
 // (DEFER) The calls that drain the thread's held packets first (vk_work.h has a macro for each: the test checks the two lists agree,
 // and that every file making one of these calls includes vk_work.h or is on its list of known exceptions). K: a ::vkx function,
@@ -1770,6 +1771,17 @@ RX_REC_PACKER void pk_vkCmdResolveImage(VkCommandBuffer cb, VkImage src, VkImage
            [&] { ::vkx::vkCmdResolveImage(cb, src, sl, dst, dl, n, r); });
 }
 inline constexpr auto& rx_vkCmdResolveImage = Route<::vkx::vkCmdResolveImage, pk_vkCmdResolveImage>::call;
+
+// (Longshot Trinity) the render condition on the GPU's draws (vk_draw.cpp cond_gpu_eval): in order with them on the recorder thread
+RX_REC_PACKER void pk_vkCmdBeginConditionalRenderingEXT(VkCommandBuffer cb, const VkConditionalRenderingBeginInfoEXT* bi) {
+    if (bi->pNext) return fallback([&] { ::vkx::vkCmdBeginConditionalRenderingEXT(cb, bi); });
+    Enc e;
+    const VkConditionalRenderingBeginInfoEXT c = *bi;
+    e.emit(OP_vkCmdBeginConditionalRenderingEXT, [=] { ::vkx::vkCmdBeginConditionalRenderingEXT(cb, &c); },
+           [&] { ::vkx::vkCmdBeginConditionalRenderingEXT(cb, bi); });
+}
+inline constexpr auto& rx_vkCmdBeginConditionalRenderingEXT =
+    Route<::vkx::vkCmdBeginConditionalRenderingEXT, pk_vkCmdBeginConditionalRenderingEXT>::call;
 
 RX_REC_PACKER void pk_vkCmdClearColorImage(VkCommandBuffer cb, VkImage image, VkImageLayout layout, const VkClearColorValue* color, uint32_t n,
                                     const VkImageSubresourceRange* ranges) {

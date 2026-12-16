@@ -41,6 +41,10 @@ struct NvnState {
     bool restart = false;
     uint32_t restart_index = 0;
     bool depth_clamp = false, raster_discard = false, render_enabled = true;
+    // (Longshot Trinity) a render condition on the GPU (cond_gpu_eval, vk_draw.cpp): the draws run under VK_EXT_conditional_rendering
+    // on the predicate at cond_off; clears and dispatches go by the CPU's reading of it, cpu_cond, as before
+    bool cond_gpu = false, cpu_cond = true;
+    uint32_t cond_off = 0;
     int64_t copy_stride = 0;
     uint8_t cs_push[0x400]{};   // (longshot) compute push constants (PushComputeConstants), c0 from 0x10
     uint32_t cs_push_n = 0;

@@ -1,0 +1,15 @@
+#version 460
+// (Longshot Trinity) A render condition evaluated on the GPU, in order with the work that writes its values: NVN's
+// nvnCommandBufferSetRenderEnableConditional compares two 64-bit values, at addr and addr + 16; mode 0 draws when they are equal,
+// mode 1 when they differ. The result, 1 or 0, is what VK_EXT_conditional_rendering reads
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(push_constant) uniform Pc { uvec2 src; uvec2 dst; uint mode; } pc;
+void main() {
+    Words s = Words(pc.src);
+    const bool eq = s.w[0] == s.w[4] && s.w[1] == s.w[5];
+    Words d = Words(pc.dst);
+    d.w[0] = ((pc.mode == 0u) == eq) ? 1u : 0u;
+}

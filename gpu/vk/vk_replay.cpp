@@ -2267,6 +2267,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         case NOP_RASTER_DISCARD: s.raster_discard = payload<nvn_p_flag>(a, avail).value != 0; break;
         case NOP_RENDER_ENABLE:
             s.render_enabled = payload<nvn_p_flag>(a, avail).value != 0;
+            s.cond_gpu = false;
             if (dump_on()) logf("vk: dump-op %03d RENDER_ENABLE %d", dump_seq(), (int)s.render_enabled);
             break;
         case NOP_RENDER_COND: {   // (read on the CPU for now; VK_EXT_conditional_rendering later)
@@ -2282,6 +2283,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 const uint32_t at = cond_ring_at++ % (1 << 15);
                 cond_ring[at] = {presents_now, r.addr, x, y, (int)r.mode, s.render_enabled};
                 if (always) s.render_enabled = true;
+                // (Longshot Trinity) on the GPU, in order with the work that writes the two values: read here on the CPU they
+                // were sometimes a frame old (Hyrule Field's clouds left out for a frame, about once a second). The draws are
+                // made under it; clears and dispatches still go by this reading. RX_VK_COND_GPU=0: the CPU's reading only
+                s.cond_gpu = false;
+                if (!always && !r.snapped && cond_gpu_eval(cmd, s, r.addr, (int)r.mode)) s.cpu_cond = s.render_enabled, s.render_enabled = true;
             }
             if (dump_on())
                 logf("vk: dump-op %03d RENDER_COND mode %d at %#llx: %llu vs %llu: %s", dump_seq(), r.mode,
@@ -2319,13 +2325,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         // ---- work ----
         case NOP_CLEAR_COLOR:
-            if (s.render_enabled) {
+            if (s.render_enabled && (!s.cond_gpu || s.cpu_cond)) {
                 const auto c = payload<nvn_p_clear_color>(a, avail);
                 clear_color_target(cmd, s, c.index, c.rgba, (uint32_t)c.mask);
             }
             break;
         case NOP_CLEAR_DS:
-            if (s.render_enabled) {
+            if (s.render_enabled && (!s.cond_gpu || s.cpu_cond)) {
                 const auto c = payload<nvn_p_clear_ds>(a, avail);
                 clear_depth_stencil(cmd, s, c.depth, c.depth_mask != 0, (uint32_t)c.stencil, (uint32_t)c.stencil_mask);
             }
@@ -2391,12 +2397,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         case NOP_DISPATCH: {
             const auto d = payload<nvn_p_dispatch>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
+            if (s.render_enabled && (!s.cond_gpu || s.cpu_cond)) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
             const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, 1, 1, 1, d.addr);
+            if (s.render_enabled && (!s.cond_gpu || s.cpu_cond)) dispatch(cmd, s, 1, 1, 1, d.addr);
             break;
         }
         default: break;

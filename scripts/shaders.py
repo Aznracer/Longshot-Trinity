@@ -179,7 +179,7 @@ def crt(glslang_path=None, check=False):
 # ---- host: gpu/vk/host_shaders/*_comp_spv.h ----
 
 HOST_DIR = ROOT / "gpu/vk/host_shaders"
-HOST_SHADERS = ("astc_decoder", "bc3_from_texels", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d")
+HOST_SHADERS = ("astc_decoder", "bc3_from_texels", "bc7_encoder", "bc_encoder", "block_linear_unswizzle_2d", "cond_eval")
 # (longshot) A header built from another shader's source with a define: (its name, the source's name, the define). The texel
 # route's decoder (vk_texture.cpp, RX_VK_ASTC_BC_TEXELS): astc_decoder.comp storing into a buffer
 HOST_BUILT_AGAIN = (("astc_texels", "astc_decoder", "-DASTC_TO_TEXELS"), ("astc_bc", "astc_decoder", "-DASTC_TO_BC"))
