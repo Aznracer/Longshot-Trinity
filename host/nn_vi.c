@@ -145,8 +145,8 @@ static volatile int present_interval = 1;
    (realtime_step), so the game is not sped up. Uncapped is a cap of 1000 (FPS_UNCAPPED), the pacing's 1 ms: the frames
    come as fast as the PC makes them (a display that waits for its refresh, V-Sync On, still holds them to its rate).
    The row applies in play: fps_refresh reads it (HOS_OPT_FPS_CAP) at each present, and realtime_step gives the game back its
-   own limiter and step when the cap comes down. HOS_FPS_MAX=30 or <61-1000> goes over the row for a run, with any number (a 75 or
-   100 Hz screen) where the row has steps. Unset or 60: 60, as on the console */
+   own limiter and step when the cap comes down. HOS_FPS_MAX=30, <31-59> or <61-1000> goes over the row for a run, with any number
+   (a 75 or 100 Hz screen, 40 for a 120 Hz one) where the row has steps. Unset or 60: 60, as on the console */
 int hos_ini_option(const char *key, int otherwise);   /* (nn_applet.c) */
 int rx_option(int id, int otherwise);
 enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while a movie plays, issue #73, below) */
@@ -160,7 +160,12 @@ enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while
 static volatile uint64_t movie_seen_at;
 static const int64_t MOVIE_STALE_NS = 250000000LL;   /* (a quarter second: three 60 fps frames of grace) */
 static volatile int fps_now;   /* (the cap this present runs at, 0 before the first: fps_refresh) */
-static int fps_of(int want) { return want == 30 ? 30 : want > 60 ? (want > FPS_UNCAPPED ? FPS_UNCAPPED : want) : 60; }
+/* (Longshot Plus) and a cap between 30 and 60 (HOS_FPS_MAX=40): paced by the host at its period, the game's own limiter left at
+   its 60 and its step the frames' own time, as above 60. 40 is a third of a 120 Hz output's refresh: with frame generation
+   at 3x every one of the game's frames is shown three refreshes apart, evenly */
+static int fps_of(int want) {
+    return want == 30 ? 30 : want > 60 ? (want > FPS_UNCAPPED ? FPS_UNCAPPED : want) : want > 30 && want < 60 ? want : 60;
+}
 static void fps_refresh(void) {
     /* (the Insert menu's Frame rate cap, frame_rate_cap=: 0 the console's 60, then 90, 120, 144, 165, 240, 6 Uncapped, -1 the 30 FPS cap; a value
        this build does not know is 60. The options file's until the renderer answers, HOS_FPS_MAX over both) */
@@ -225,7 +230,7 @@ int hos_vi_native_interval(Ctx *c, int requested) {
     /* (longshot) 30 has its own display period; interval 2 would pace it to 15.
        It also keeps real time even when the saved Game speed is Per frame. */
     fps_refresh();
-    present_interval = fps_max() == 30 ? 1 : game_interval || !rx_option(0, 1) ? clamped : 1;
+    present_interval = fps_max() < 60 ? 1 : game_interval || !rx_option(0, 1) ? clamped : 1;   /* (30 to 59: their own period) */
     return requested;
 }
 /* (longshot) The window's textures as the console's display queue has them: each present is shown at its display
@@ -592,8 +597,11 @@ static void realtime_step(int64_t now) {
             if (*limit != raised) game_limit = *limit;
             *limit = raised = fps_max();
         } else if (raised && *limit == raised && fps_max() != raised) {
-            *limit = fps_max() != 60 ? fps_max() : game_limit;
-            raised = fps_max() != 60 ? fps_max() : 0;
+            /* (a cap between 30 and 60 leaves the limiter at the game's own: held at 40 the engine ran at 30, its limiter
+               counting the 60 Hz vsyncs; the host's pacing holds the 40) */
+            const int keep = fps_max() == 30 || fps_max() > 60;
+            *limit = keep ? fps_max() : game_limit;
+            raised = keep ? fps_max() : 0;
         }
     }
     /* (longshot) Per frame advances a 60th of game time per frame. 30 always uses wall time to avoid half speed;
