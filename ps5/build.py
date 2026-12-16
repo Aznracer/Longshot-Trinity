@@ -70,8 +70,8 @@ MKDIR = "-Dmkdir=hos_ps5_mkdir"
 
 
 def vk_lto():
-    """PS5_VK_LTO: thin (the default) or off"""
-    v = os.environ.get("PS5_VK_LTO", "thin").strip().lower()
+    """PS5_VK_LTO: off (the default) or thin"""
+    v = os.environ.get("PS5_VK_LTO", "off").strip().lower()   # (off by default: a ThinLTO title crashed at its start on a Pro)
     if v not in ("thin", "off", "0", ""):
         sys.exit("ps5/build.py: PS5_VK_LTO=%s: thin or off" % v)
     return v == "thin"
