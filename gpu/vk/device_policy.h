@@ -718,7 +718,13 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.fsr4_compact_builds = f.windows && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && f.driver_info &&
                             std::strstr(f.driver_info, "proprietary shader compiler");
     p.gpu_clock_peak = f.amd() && f.deck_apu();
+#ifdef __PROSPERO__
+    // (Longshot Trinity) the PS5's APU as the Deck's: the game's threads waited 3 ms a time for results the newest submission
+    // writes (399 of 3000 readbacks in Hyrule Field), read a frame late here as the handhelds read them
+    p.readback_late_newest = true;
+#else
     p.readback_late_newest = f.handheld();
+#endif
     p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
     p.bc_small_runs = f.radv() || f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY || f.amd_win();
