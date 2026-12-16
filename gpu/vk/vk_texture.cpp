@@ -2662,6 +2662,7 @@ void verify_report(const Texture& tex) {
 namespace trinity_trace {
 struct Frame {
     uint32_t w_ids[6] = {}, s_ids[6] = {};
+    uint64_t w_gpu[6] = {}, s_gpu[6] = {};
     int nw = 0, ns = 0, made = 0, up = 0, kept = 0, put_off = 0, evicted = 0, fin = 0, back = 0, other = 0;
 };
 std::mutex mu;
@@ -2685,17 +2686,25 @@ inline bool match(const Texture* t) {
     const Spec& s = spec();
     return s.w && t && t->width == s.w && t->height == s.h;
 }
-void add(uint32_t* ids, int& n, uint32_t id) {
+void add(uint32_t* ids, uint64_t* gpus, int& n, const Texture* t) {
     for (int i = 0; i < n; i++)
-        if (ids[i] == id) return;
-    if (n < 6) ids[n++] = id;
+        if (ids[i] == t->id) return;
+    if (n < 6) ids[n] = t->id, gpus[n] = t->gpu, n++;
+}
+std::unordered_set<uint32_t> told;   // (each one's line, once: its address, format and state)
+void tell(const Texture* t, const char* how) {
+    if (told.size() >= 400 || !told.insert(t->id).second) return;
+    logf("vk: trace #%u first %s at frame %llu: %#llx NVN %#x vk %d x%u levels %u size %llu%s%s%s", t->id, how,
+         (unsigned long long)frame_no, (unsigned long long)t->gpu, t->nvn_format, (int)t->format, t->layers, t->levels,
+         (unsigned long long)t->guest_size, t->gpu_written ? " drawn" : "", t->uploaded ? " uploaded" : "",
+         t->released ? " finalized" : "");
 }
 void note(const Texture* t, char ev) {
     if (!match(t)) return;
     std::lock_guard lk(mu);
     switch (ev) {
-    case 'w': add(cur.w_ids, cur.nw, t->id); break;
-    case 's': add(cur.s_ids, cur.ns, t->id); break;
+    case 'w': add(cur.w_ids, cur.w_gpu, cur.nw, t), tell(t, "drawn"); break;
+    case 's': add(cur.s_ids, cur.s_gpu, cur.ns, t), tell(t, "sampled"); break;
     case 'm': cur.made++; break;
     case 'u': cur.up++; break;
     case 'k': cur.kept++; break;
@@ -2729,17 +2738,23 @@ void flush(uint64_t frame) {
     if (lines >= 6000) return;
     lines++;
     bool stale = false;
+    char al[160] = "";
+    int ao = 0;
     for (int i = 0; i < f.ns; i++) {
         bool drawn = false;
-        for (int j = 0; j < f.nw; j++) drawn |= f.w_ids[j] == f.s_ids[i];
+        for (int j = 0; j < f.nw; j++) {
+            drawn |= f.w_ids[j] == f.s_ids[i];
+            if (f.w_ids[j] != f.s_ids[i] && f.w_gpu[j] == f.s_gpu[i] && ao < (int)sizeof al - 24)
+                ao += snprintf(al + ao, sizeof al - ao, " #%u over #%u's memory", f.s_ids[i], f.w_ids[j]);
+        }
         stale |= !drawn && f.nw > 0;
     }
     char w[96] = "", sm[96] = "";
     for (int i = 0, o = 0; i < f.nw; i++) o += snprintf(w + o, sizeof w - o, "%s#%u", i ? "," : "", f.w_ids[i]);
     for (int i = 0, o = 0; i < f.ns; i++) o += snprintf(sm + o, sizeof sm - o, "%s#%u", i ? "," : "", f.s_ids[i]);
     logf("vk: trace%s frame %llu: drawn %s, sampled %s; made %d, uploaded %d, kept %d, put off %d, evicted %d, finalized %d, "
-         "written back %d, other %d", stale ? " !" : "", (unsigned long long)frame, f.nw ? w : "-", f.ns ? sm : "-", f.made, f.up,
-         f.kept, f.put_off, f.evicted, f.fin, f.back, f.other);
+         "written back %d, other %d%s", stale ? " !" : "", (unsigned long long)frame, f.nw ? w : "-", f.ns ? sm : "-", f.made, f.up,
+         f.kept, f.put_off, f.evicted, f.fin, f.back, f.other, al);
 }
 }  // namespace trinity_trace
 /// (RX_VK_WATCH_TEX=addr[,addr...]: what happens to the textures over those GPU addresses, 600 lines)

@@ -5,6 +5,7 @@
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
 #include "vk_internal.h"
+#include "vk_framegen.h"
 #include <vk_mem_alloc.h>
 #include <algorithm>
 #include <atomic>
@@ -878,6 +879,11 @@ void vma_log_pools() {
     const uint64_t pools_b = tb + sb + gb + ib, pools_i = ti + si + gi + ii;
     const uint64_t rest_b = dev_blocks > pools_b ? dev_blocks - pools_b : 0, rest_i = dev_in > pools_i ? dev_in - pools_i : 0;
     auto mb = [](uint64_t v) { return (unsigned long long)(v >> 20); };
+    uint64_t fgb = 0, hudb = 0;
+    framegen_memory(&fgb, &hudb);
+    logf("vk: memory by pool: of the buffers and own-memory images, frame interpolation's images %llu MB, the HUD's copies %llu MB, "
+         "the rest (buffers, MihawkGen's own, other images) %llu MB", mb(fgb), mb(hudb),
+         mb(rest_i > fgb + hudb ? rest_i - fgb - hudb : 0));
     logf("vk: memory by pool (MB, blocks/in them/free): textures %llu/%llu/%llu, small textures %llu/%llu/%llu, render targets "
          "%llu/%llu/%llu, other images %llu/%llu/%llu, buffers and own-memory images %llu/%llu/%llu; in all %llu/%llu/%llu",
          mb(tb), mb(ti), mb(tb - ti), mb(sb), mb(si), mb(sb - si), mb(gb), mb(gi), mb(gb - gi), mb(ib), mb(ii), mb(ib - ii), mb(rest_b),

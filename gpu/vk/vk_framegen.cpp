@@ -1971,6 +1971,31 @@ void hud_let_go(bool idle) {
         hud.dead.clear();
     }
 }
+/// (Longshot Trinity, diagnostic) What frame interpolation's own images hold (its frames, lumas, flows, the sets it shows, the
+/// scaling and HDR passes'), and the HUD's copies, for vma_log_pools: the room 4K output needs. MihawkGen's own images
+/// (made through the same allocator) are not in these: they stay in "the rest"
+void framegen_memory(uint64_t* fg_bytes, uint64_t* hud_bytes) {
+    auto size = [](const Img& i) -> uint64_t {
+        if (!i.alloc) return 0;
+        VmaAllocationInfo inf{};
+        vmaGetAllocationInfo(vma, i.alloc, &inf);
+        return inf.size;
+    };
+    uint64_t f = 0, h = 0;
+    for (const Img& i : fg.frames) f += size(i);
+    for (const Img& i : fg.lumas) f += size(i);
+    for (const Img& i : fg.flows) f += size(i);
+    for (const OutSet& o : fg.sets)
+        for (const Img& i : o.frame) f += size(i);
+    f += size(scale.cropped) + size(scale.scaled) + size(scale.small) + size(hdr.out);
+    {
+        std::lock_guard lk(hud.mu);
+        for (const Img* i : {&hud.before[0], &hud.before[1], &hud.after[0], &hud.after[1], &hud.fit, &hud.layer, &hud.source,
+                             &hud.hudless, &hud.hudless_prev})
+            h += size(*i);
+    }
+    *fg_bytes = f, *hud_bytes = h;
+}
 bool hud_image(VkCommandBuffer cmd, Img& i, uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage) {
     if (i.image) return true;
     if (!make_img(i, w, h, f, usage)) return false;

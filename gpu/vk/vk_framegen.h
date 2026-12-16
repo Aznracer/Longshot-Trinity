@@ -61,6 +61,7 @@ struct Texture;
 void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level);
 /// (Longshot Trinity) Whether the HUD is copied before the game draws it: for FSR 3.1's made frames, or MihawkGen's
 bool framegen_hud_wanted();
+void framegen_memory(uint64_t* fg_bytes, uint64_t* hud_bytes);   // (Longshot Trinity: for vma_log_pools)
 /// After that recording's submit (value): the display thread shows its frames
 void framegen_queue(uint64_t value);
 /// The window's present of an image (GENERAL, w x h; crop as above or null), vk_replay.cpp: the display thread's
