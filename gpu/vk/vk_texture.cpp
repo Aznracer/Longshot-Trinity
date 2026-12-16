@@ -7218,9 +7218,22 @@ void dead_targets_sweep(uint64_t completed) {
 #endif
                                              ) << 20;
     static const uint64_t need_small = std::max<uint64_t>(need, getenv("RX_VK_DEAD_SMALL_UNUSED") ? (uint64_t)atoi(getenv("RX_VK_DEAD_SMALL_UNUSED")) : 240);
+    // (v32) and depth targets up to RX_VK_DEAD_DEPTH_MB (16 on the PS5: the 2560 x 1440 D32F is 14 MB): the game's occlusion
+    // tests decide whether the clouds are drawn (RX_VK_COND_ALWAYS=1 stopped their flicker), and a depth target let go and made
+    // again empty or old answered them wrongly for a frame. Kept 120 presents, every target held, the flicker nearly went
+    static const uint64_t depth_mb = (uint64_t)(getenv("RX_VK_DEAD_DEPTH_MB") ? atoi(getenv("RX_VK_DEAD_DEPTH_MB"))
+#ifdef __PROSPERO__
+                                                                             : 16
+#else
+                                                                             : 0
+#endif
+                                                ) << 20;
+    const auto kept_long = [&](const Texture* tex) {
+        return tex->guest_size <= small || (is_depth_format(tex->format) && tex->guest_size <= depth_mb);
+    };
     const auto candidate = [&](const Texture* tex) {
         return tex->gpu_written && tex->first_render_frame && tex->guest_size &&
-               dead_targets::candidate(frame_no, tex->last_frame, tex->guest_size <= small ? need_small : need, tex->last_value, completed,
+               dead_targets::candidate(frame_no, tex->last_frame, kept_long(tex) ? need_small : need, tex->last_value, completed,
                                        tex->levels == 1 && (tex->layers == 1 || target_layers_over_on()) &&
                                            tex->depth <= 1);
     };
