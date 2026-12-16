@@ -625,24 +625,39 @@ void neural_layout(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIma
 
 /// The n frames at t[k] between fg.frames[prev] and fg.frames[cur] into out[k] (set: which of fg.sets they are for); false
 /// when the network does not make them (off, no network, more than a set's slots), and nothing is recorded
-bool neural_frames(VkCommandBuffer cmd, int set, int prev, int cur, int n, const float* t, const VkImageView* out) {
+bool neural_frames(VkCommandBuffer cmd, int set, int prev, int cur, int n, const float* t, const VkImageView* out,
+                   const Img* from = nullptr, const Img* to = nullptr) {
     if (n < 1 || n > kNeuralASet || !neural_ready()) return false;
+    // (from, to: the two pictures to make them from, in place of fg.frames[prev] and [cur]: the HUD-less ones, mihawk_frames)
+    const Img& a_img = from ? *from : fg.frames[prev];
+    const Img& b_img = to ? *to : fg.frames[cur];
     // (the generator reads its inputs as sampled images in the read-only layout and writes the output in GENERAL: framegen.h)
-    for (int i : {prev, cur})
-        neural_layout(cmd, fg.frames[i].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    for (const Img* i : {&a_img, &b_img})
+        neural_layout(cmd, i->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (PS5_MihawkGen records into cmd directly, outside vk_work.h)
     for (int k = 0; k < n; k++) {
-        const VkImageView a = fg.frames[prev].view, b = fg.frames[cur].view;
+        const VkImageView a = a_img.view, b = b_img.view;
         const fg_frame_pair pair{a, b, a, b, b, t[k]};   // (the network reads the two colours only)
         fg_record_generate(neural.ctx, cmd, (uint32_t)(set * kNeuralASet + k), FG_METHOD_NEURAL, &pair, out[k]);
     }
     note_work();   // (the generator's dispatches are not counted: the barriers after them are not left out)
-    for (int i : {prev, cur})
-        neural_layout(cmd, fg.frames[i].image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    for (const Img* i : {&a_img, &b_img})
+        neural_layout(cmd, i->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     static uint64_t made = 0, calls = 0;
     made += (uint64_t)n;
     if (++calls % 600 == 0) logf("vk: MihawkGen: %llu frames made in the last 600 presents", (unsigned long long)made), made = 0;
     return true;
+}
+
+/// (Longshot Trinity) Whether MihawkGen's frames get the HUD held still (mihawk_frames): the network makes them from the
+/// pictures before the HUD, and this frame's HUD goes over them, as FSR 3.1's do. The network alone moved the hearts, the
+/// minimap and the item buttons with the scene: a ghost of each around it. RX_VK_MIHAWKGEN_HUD=0: as before
+bool mihawk_hud_wanted() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_MIHAWKGEN_HUD");
+        return !(e && *e && atoi(e) == 0);
+    }();
+    return on && fg_by::wants_network(fg.by, lossless_there());
 }
 #endif
 
@@ -1907,7 +1922,21 @@ struct HudState {
     std::vector<Dead> dead;   // (images replaced, freed once the GPU is past them)
     bool told = false;
     uint64_t marked = 0;                // (presents given to FSR 3.1 with the HUD marked: its 600-present line)
+    // (Longshot Trinity, mihawk_frames) the frame before's HUD-less picture, MihawkGen's first input; prev_ok: it is the
+    // frame before's (a present without the HUD's copy leaves it stale)
+    Img hudless_prev;
+    bool hudless_prev_ok = false;
+    int hudless_prev_age = 2;           // (presents since it was kept: hud_source counts, mihawk_frames uses it at 1 only)
+    uint64_t mihawk_held = 0;           // (presents whose MihawkGen frames had the HUD laid over them: its 600-present line)
 } hud;
+
+/// The HUD copied and marked at all: for FSR 3.1's frames, or MihawkGen's (mihawk_hud_wanted)
+bool hud_wanted() {
+#ifdef HOOKSHOT_MIHAWKGEN
+    if (mihawk_hud_wanted()) return true;
+#endif
+    return fsr3fi::frames_wanted();
+}
 
 void hud_retire(Img& i) {
     if (i.image) hud.dead.push_back({texture_frame_no(), vk_retirement_value(), i});
@@ -2009,12 +2038,13 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
     std::lock_guard lk(hud.mu);
     hud_free_dead();
     hud.ready = hud.layered = false;
+    hud.hudless_prev_age = std::min(hud.hudless_prev_age + 1, 2);
     const bool fresh = hud.fresh;
     hud.fresh = false;
     const int k = hud.k;
-    if (!fresh || hud.failed || !hud.picture || hud.pw != sw || hud.ph != sh || !fsr3fi::frames_wanted() ||
+    if (!fresh || hud.failed || !hud.picture || hud.pw != sw || hud.ph != sh || !hud_wanted() ||
         !texture_alive(hud.gpu, hud.tex, hud.picture))   // (the picture destroyed since, or moved: nothing to copy from)
-        return hud.prev = false;
+        return hud.hudless_prev_ok = false, hud.prev = false;
     if (!hud.init) {
         hud.init = true;
         const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -2035,6 +2065,7 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
     }
     if (hud.sw != w || hud.sh != h || hud.source_format != fg.color_format) {   // (the layer's fit is the crop's: started again)
         hud_retire(hud.source), hud_retire(hud.hudless), hud_retire(hud.fit), hud_retire(hud.layer);
+        hud_retire(hud.hudless_prev), hud.hudless_prev_ok = false;
         hud.sw = w, hud.sh = h, hud.source_format = fg.color_format, hud.prev = false;
     }
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -2073,11 +2104,13 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
 }
 } // namespace
 
+bool framegen_hud_wanted() { return hud_wanted(); }
+
 void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
     if (!picture || level || !picture->image || picture->samples != VK_SAMPLE_COUNT_1_BIT || picture->levels != 1 ||
         picture->layers != 1 || picture->type != VK_IMAGE_TYPE_2D ||
         (picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && picture->format != VK_FORMAT_R16G16B16A16_SFLOAT) ||
-        !framegen_on() || !fsr3fi::frames_wanted())
+        !framegen_on() || !hud_wanted())
         return;
     std::lock_guard lk(hud.mu);
     if (hud.failed) return;
@@ -2179,6 +2212,47 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     return count;
 }
 
+#ifdef HOOKSHOT_MIHAWKGEN
+/// (Longshot Trinity) MihawkGen's frames with the HUD held still: made from the frame before's and this frame's pictures before
+/// the HUD (hud.hudless_prev, hud.hudless), and this frame's HUD laid over each by how see-through it is
+/// (shaders/fg_hud_composite.comp, as fsr3fi_frames does), so nothing of the HUD moves with the scene. Without this present's
+/// HUD layer, or no HUD-less picture of the frame before (the first after a gap, a menu): neural_frames as before. Then this
+/// frame's HUD-less picture kept for the next. The same answer as neural_frames
+static bool mihawk_frames(VkCommandBuffer cmd, int set, int prev, int cur, int n, const float* t, const VkImageView* out, uint32_t uw,
+                   uint32_t uh, bool native_pq) {
+    const bool held = mihawk_hud_wanted() && hud.ready && hud.layered && hudless_wanted(native_pq) && hud.hudless.image;
+    const bool both = held && hud.hudless_prev_ok && hud.hudless_prev_age == 1 && hud.hudless_prev.image;
+    const bool made = both ? neural_frames(cmd, set, prev, cur, n, t, out, &hud.hudless_prev, &hud.hudless)
+                           : neural_frames(cmd, set, prev, cur, n, t, out);
+    if (made && both) {   // (this frame's HUD over each made frame's own scene)
+        full_barrier(cmd);
+        const int32_t pc[3] = {(int32_t)uw, (int32_t)uh, native_pq ? 1 : 0};
+        const Pipe& over = hud.layer_hdr ? hud.over_pipe : hud.over_pipe_rgba8;
+        for (int k = 0; k < n; k++)
+            pass(cmd, over, {{out[k], VK_NULL_HANDLE}, {fg.frames[cur].view, fg.nearest}, {hud.layer.view, fg.nearest}}, uw,
+                 uh, pc, sizeof pc);
+        if (hud.mihawk_held++ == 0)
+            logf("vk: MihawkGen: the HUD held still: its frames made from the pictures before the HUD, this frame's HUD laid over "
+                 "them (RX_VK_MIHAWKGEN_HUD=0: as before)");
+    }
+    // (this frame's HUD-less picture, the next present's first input)
+    hud.hudless_prev_ok = false;
+    if (held) {
+        const VkImageUsageFlags use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (hud_image(cmd, hud.hudless_prev, uw, uh, fg.color_format, use)) {
+            full_barrier(cmd);
+            const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                                {uw, uh, 1}};
+            vkCmdCopyImage(cmd, hud.hudless.image, VK_IMAGE_LAYOUT_GENERAL, hud.hudless_prev.image, VK_IMAGE_LAYOUT_GENERAL, 1,
+                           &c);
+            full_barrier(cmd);
+            hud.hudless_prev_ok = true, hud.hudless_prev_age = 0;
+        }
+    }
+    return made;
+}
+#endif
+
 bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], bool native_pq,
                      int64_t game_at, int64_t game_wait) {
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
@@ -2266,7 +2340,8 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                 neural_made = true, who = FgMaker::Lossless;
             } else
 #endif
-            if (neural_frames(cmd, (int)(set - fg.sets), prev, cur, made, nt, out)) neural_made = true, who = FgMaker::Mihawk;
+            if (mihawk_frames(cmd, (int)(set - fg.sets), prev, cur, made, nt, out, uw, uh, native_pq))
+                neural_made = true, who = FgMaker::Mihawk;
         }
 #endif
         // (longshot) AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): each made frame at its refresh's
@@ -2340,7 +2415,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         }
         else
 #endif
-        if (neural_frames(cmd, (int)(set - fg.sets), prev, cur, m - 1, nt, out))
+        if (mihawk_frames(cmd, (int)(set - fg.sets), prev, cur, m - 1, nt, out, uw, uh, native_pq))
             set->made = m - 1, neural_made = true, who = FgMaker::Mihawk;
     }
 #endif
