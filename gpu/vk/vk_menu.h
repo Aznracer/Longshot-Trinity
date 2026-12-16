@@ -132,6 +132,7 @@ struct Options {
                           // (host/nn_hid.c: HOS_OPT_WALK_SPEED, 50)
     int transition_autosave = 1;
     int damage_taken = 1; // 0 Half, 1 Normal, 2 Double, 3 Quadruple (game/oot_damage.c)
+    int infinite_magic = 0;   // (Longshot Trinity) the Debug tab's Infinite magic, for the run: never saved (game/oot_tools.c)
     int invincible = 0;   // (Longshot #3255, by way of Grapnel Shot) the Debug tab's Invincible, for the run: never saved (game/oot_tools.c)
     int input_replay_sync = 1;   // Drift correction (menu/input_recording.cpp): 0 Off, 1 every update, 2 every second, 3 every 5 s
     int camera_speed = 100;   // (longshot) the right stick's camera turn in percent of the game's, 50 to 400 (host/nn_vi.c, the hook sites camera.*Speed*: HOS_OPT_CAMERA_SPEED, 48)
@@ -250,6 +251,7 @@ int menu_memory_tier();
 int menu_shadow_res();   // (Shadow resolution, HOS_OPT_SHADOW_RES: the size drawn, Auto resolved)
 int menu_damage_taken();   // (Damage taken, HOS_OPT_DAMAGE_TAKEN: 1, Normal, while the tools are off)
 int menu_invincible();     // (Invincible, HOS_OPT_CHEAT_INVINCIBLE: 0 while the tools are off)
+int menu_infinite_magic(); // (Infinite magic, HOS_OPT_CHEAT_MAGIC: 0 while the tools are off)
 int menu_take_cheat_action();
 int menu_vibration_status_option();   // (longshot) what plays the controller used last (HOS_OPT_VIBRATION_STATUS)
 void menu_note_frame(bool game_frame, int shown = 1);   // (the frame rates the FPS counter shows)

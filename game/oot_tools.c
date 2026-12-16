@@ -969,6 +969,47 @@ static int oot_inv_set(Ctx *c, uint64_t life, int on) {
     return game_call(c, OOT_INV_SET, frame, 3, (const uint64_t[]){life, on ? 1 : 0, frame}, NULL);
 }
 
+/* (Longshot Trinity; build e0f3ccfa's addresses, upstream Longshot's game_core::magic and its locations) The Debug tab's
+   Infinite magic (HOS_OPT_CHEAT_MAGIC): the meter kept full through the game's own magic value. The pouch manager
+   (0x84e98e28) holds the player's save context at +0x3bc0; the game's getter (f_8019b3b0: the GameDataMgr, an output, the
+   context, the value's hash, 0) reads MP and MPMax into the output with bit 0 of its answer set, and its setter
+   (f_809d39e0: the GameDataMgr, the value, the context, the hash, 0) writes MP. Read every 4th update of Link, written only
+   when below the most; nothing before the meter is his (MPMax 0) */
+#define OOT_MAGIC_POUCH 0x84e98e28ULL
+#define OOT_MAGIC_CONTEXT 0x3bc0u
+#define OOT_MAGIC_GET 0x8019b3b0ULL
+#define OOT_MAGIC_SET 0x809d39e0ULL
+#define OOT_MAGIC_MP 0xcbca2f4du
+#define OOT_MAGIC_MP_MAX 0x39e8a20du
+
+static int oot_magic_value(Ctx *c, uint64_t mgr, uint64_t data, uint32_t hash, int *out) {
+    const uint64_t frame = (c->x[31] - 0x40) & ~0xfULL;
+    recomp_store32_sp(c, frame, 0);
+    uint64_t r = 0;
+    if (!game_call(c, OOT_MAGIC_GET, frame, 5, (const uint64_t[]){mgr, frame, data, hash, 0}, &r) || !(r & 1)) return 0;
+    *out = (int)(int32_t)recomp_load32(c, frame);
+    return 1;
+}
+
+static void oot_infinite_magic(Ctx *c) {
+    int rx_option(int id, int otherwise);
+    static unsigned updates;
+    static int said;
+    if (rx_option(HOS_OPT_CHEAT_MAGIC, 0) <= 0 || updates++ % 4) return;
+    if (!game_has(OOT_MAGIC_GET) || !game_has(OOT_MAGIC_SET)) {
+        if (!said++) hos_log("cheats: Infinite magic: the game's magic functions are not in this build");
+        return;
+    }
+    const uint64_t mgr = game_flags_mgr(), manager = recomp_load64(c, OOT_MAGIC_POUCH);
+    if (!mgr || !manager) return;
+    const uint64_t data = manager + OOT_MAGIC_CONTEXT;
+    int mp, most;
+    if (!oot_magic_value(c, mgr, data, OOT_MAGIC_MP_MAX, &most) || most <= 0 || most > 480) return;
+    if (!oot_magic_value(c, mgr, data, OOT_MAGIC_MP, &mp) || mp < 0 || mp >= most) return;
+    game_call(c, OOT_MAGIC_SET, 0, 5, (const uint64_t[]){mgr, (uint64_t)(uint32_t)most, data, OOT_MAGIC_MP, 0}, NULL);
+    if (said++ == 0) hos_log("cheats: Infinite magic: the meter filled (%d of %d)", mp, most);
+}
+
 static void oot_invincible(Ctx *c, uint64_t components) {
     int rx_option(int id, int otherwise);
     static int said;
@@ -1074,6 +1115,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_inventory_refresh(c, now);
     oot_player_speed(c, components);
     oot_invincible(c, components);   /* (Longshot #3255: the Debug tab's Invincible) */
+    oot_infinite_magic(c);   /* (the Debug tab's Infinite magic) */
     oot_map_refresh(c, now);
     if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
         oot_inventory_edit(c, action);

@@ -50,7 +50,16 @@ MENU_MODULE(debug_tools) {
               .value = &opts.invincible,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .unsaved = true}, menu::after("@Heart protection").order(25));
+              .unsaved = true}, menu::after("@Heart protection").order(25))
+        // (Longshot Trinity) the magic meter kept full, through the game's own magic value; for the run, never saved
+        .row({.key = "infinite_magic",
+              .label = "Infinite magic",
+              .help = "Keeps the magic meter full once Link has it. For this run only. Debug tools Off turns it off.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.infinite_magic,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true,
+              .unsaved = true}, menu::after("@Heart protection").order(26));
 }
 
 } // namespace mkwvk
