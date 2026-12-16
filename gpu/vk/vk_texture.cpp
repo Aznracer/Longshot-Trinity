@@ -7036,7 +7036,12 @@ uint64_t dead_every_presents() {
     return n;
 }
 uint64_t dead_min_unused_presents() {
+    #ifdef __PROSPERO__
+    // (Longshot Trinity: 8 on the PS5: at 1 the sky's cloud images, used every other present, could go between their uses)
+    static const uint64_t n = getenv("RX_VK_DEAD_MIN_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_DEAD_MIN_UNUSED"))) : 8;
+#else
     static const uint64_t n = getenv("RX_VK_DEAD_MIN_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_DEAD_MIN_UNUSED"))) : 1;
+#endif
     return n;
 }
 uint64_t st_dead_swept, st_dead_swept_bytes;   // (let go by dead_targets_sweep so far)
