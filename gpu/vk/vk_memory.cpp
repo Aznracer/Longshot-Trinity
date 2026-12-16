@@ -3591,7 +3591,15 @@ double st_ld_read_wait_ms;
 bool late_defer_on() {   // (readback_early.h's defer: where no pool has a mirror, as RX_VK_READBACK_EARLY unless given)
     static const bool on = [] {
         const char* e = getenv("RX_VK_LATE_DEFER");
+#ifdef __PROSPERO__
+        // (Longshot Trinity) on by default on the console, which has no mirrors: with the culling tables and the newest results
+        // read late (vk_replay.cpp readback_late_wanted) the game writes those pages again while their submission runs, and each
+        // of a frame's ~6 captures waited ~1.2-1.5 ms for them on the render thread ("memory sync" 7 ms a frame), as the Deck's
+        // did (17 ms there) before this. RX_VK_LATE_DEFER=0: the wait
+        const bool v = readback_early::defer(e, mirror_on(), true);
+#else
         const bool v = readback_early::defer(e, mirror_on(), readback_early_on());
+#endif
         logf("vk: late pages left to their reads %s", v ? (e ? "on (RX_VK_LATE_DEFER)" : "on, with the early reads (RX_VK_LATE_DEFER=0: off)")
              : mirror_on() ? "off: the pools have mirrors"
              : e ? "off (RX_VK_LATE_DEFER)" : "off, as the early reads (RX_VK_LATE_DEFER=1: on)");
