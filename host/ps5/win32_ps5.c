@@ -71,6 +71,9 @@ static uint8_t *unit_state;                   /* GUEST_UNITS bytes, made with th
 static uint8_t *unit_ahead;                   /* (HOS_PS5_ZERO_SCAN) 1: backed by hos_ps5_commit_now, not by a touch */
 static int64_t *unit_phys;                    /* a committed unit's direct memory (for its decommit) */
 static int64_t *free_units;                   /* direct memory of decommitted units, taken first by the next commits */
+static uint32_t *unit_pin;                    /* (v38 reclaim) backed for the GPU (all ones: for good) or a file read or write (until that second) */
+static uint8_t *unit_zero_seen;               /* (v38 reclaim) passes in a row that found the unit all zeros */
+static volatile uintptr_t reclaim_lo = UINTPTR_MAX, reclaim_hi;   /* (v38 reclaim) the run being given back now: read-only meanwhile */
 static size_t free_count, free_cap;
 static int window_reserved;
 static pthread_mutex_t window_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -84,6 +87,9 @@ static int reserve_window(void) {
     unit_state = calloc(GUEST_UNITS, 1);
     unit_phys = calloc(GUEST_UNITS, sizeof *unit_phys);
     if (!unit_state || !unit_phys) return 0;
+    unit_pin = calloc(GUEST_UNITS, sizeof *unit_pin);   /* (none: zero units are not given back, hos_ps5_reclaim_start) */
+    unit_zero_seen = calloc(GUEST_UNITS, 1);
+    if (!unit_pin || !unit_zero_seen) free(unit_pin), free(unit_zero_seen), unit_pin = NULL, unit_zero_seen = NULL;
     for (uintptr_t at = HOS_PS5_GUEST_LO; at < HOS_PS5_GUEST_HI; at += PIECE) {
         const int r = ps5_vrange_reserve_at((void *)at, PIECE);
         if (r) {
@@ -258,7 +264,10 @@ int hos_ps5_decommit(void *addr, size_t size) {
             if (!grown) { memset((void *)at, 0, n * UNIT); at += n * UNIT; continue; }   /* (no room to keep them: zeroed and kept) */
             free_units = grown, free_cap = cap;
         }
-        for (uint64_t k = 0; k < n; k++) __atomic_store_n(&unit_state[u + k], U_RESERVED, __ATOMIC_RELEASE);
+        for (uint64_t k = 0; k < n; k++) {
+            __atomic_store_n(&unit_state[u + k], U_RESERVED, __ATOMIC_RELEASE);
+            if (unit_pin) unit_pin[u + k] = 0, unit_zero_seen[u + k] = 0;
+        }
         void *place = (void *)at;
         if (sceKernelMunmap(place, n * UNIT) != 0 ||
             sceKernelReserveVirtualRange(&place, n * UNIT, PS5_KERNEL_MAP_FIXED, UNIT) != 0 || place != (void *)at) {
@@ -346,11 +355,17 @@ int hos_ps5_unit_backed(uintptr_t addr) {
     return __atomic_load_n(&unit_state[(addr - HOS_PS5_GUEST_LO) / UNIT], __ATOMIC_ACQUIRE) == U_COMMITTED;
 }
 
-/* Guest pages backed now, whatever their size (the lazy rule above is for the runtime's own commits) */
-int hos_ps5_commit_now(void *addr, size_t size) {
+static uint32_t secs_now(void) { return (uint32_t)(now_ms() / 1000.0) + 1; }
+/* Guest pages backed now, whatever their size (the lazy rule above is for the runtime's own commits). (v38) Pinned while the
+   kernel or the GPU may write them, so the zero units' reclaim (hos_ps5_reclaim_start) leaves them be: the renderer's pools
+   for good, a file's buffer for 30 s (hos_ps5_commit_io) */
+static int commit_pinned(void *addr, size_t size, uint32_t until) {
     const uintptr_t a = (uintptr_t)addr;
     if (!size || !in_window(a, a + size)) return 1;
     pthread_mutex_lock(&window_lock);
+    if (window_reserved && unit_pin)
+        for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
+            if (unit_pin[u] != UINT32_MAX && (until == UINT32_MAX || until > unit_pin[u])) unit_pin[u] = until;
     if (window_reserved && unit_ahead)   /* (HOS_PS5_ZERO_SCAN: the units backed here before the game touched them) */
         for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
             if (unit_state[u] != U_COMMITTED) unit_ahead[u] = 1;
@@ -358,6 +373,8 @@ int hos_ps5_commit_now(void *addr, size_t size) {
     pthread_mutex_unlock(&window_lock);
     return ok;
 }
+int hos_ps5_commit_now(void *addr, size_t size) { return commit_pinned(addr, size, UINT32_MAX); }
+int hos_ps5_commit_io(void *addr, size_t size) { return commit_pinned(addr, size, secs_now() + 30); }
 
 BOOL VirtualFree(void *addr, SIZE_T size, DWORD type) {
     const uintptr_t a = (uintptr_t)addr;
@@ -1387,7 +1404,9 @@ static void *memory_floor_watch(void *unused) {
     return NULL;
 }
 /* (host/hos_main.c: after longshot_env.txt is read, which may set the floor) */
+static void hos_ps5_reclaim_start(void);
 void hos_ps5_memory_floor_start(void) {
+    hos_ps5_reclaim_start();   /* (v38: the zero units' reclaim, before the floor's switch: on with the floor off too) */
     hos_ps5_trace_start();   /* (its own switch, HOS_PS5_TRACE; before the floor's: the trace is there with the floor off too) */
     if (!floor_bytes()) {
         fprintf(stderr, "[ps5] memory floor: off (HOS_PS5_MEM_FLOOR_MB=0)\n");
@@ -1424,6 +1443,157 @@ static uint64_t zero_units_now(uint64_t *ahead) {
     }
     *ahead *= UNIT;
     return zero * UNIT;
+}
+
+/* ---- (v38) zero units given back while the game runs ----------------------------------------------------------
+   The game frees memory inside its own heap and never unmaps it, so the units it once touched stay backed: a long run from
+   Hyrule Field into Kokiri Forest backed 6.5 GB, 1.5 GB of it nothing but zeros (HOS_PS5_ZERO_SCAN), and the title closed at
+   the memory floor. Every HOS_PS5_RECLAIM_SECS (10) the window is read; a unit all zeros on two passes in a row, not pinned for
+   the GPU or a file (commit_pinned), is made read-only, read again, and given back if still all zeros: unmapped and reserved
+   again, its memory kept for the next commits, as hos_ps5_decommit does. A write that meets one meanwhile waits in the signal
+   handler (hos_ps5_reclaim_fault) and is tried again, on the unit as it was or backed afresh (zeros either way).
+   HOS_PS5_RECLAIM=0: off */
+static int unit_all_zero(uint64_t k) {
+    const uint64_t *p = (const uint64_t *)(HOS_PS5_GUEST_LO + k * UNIT);
+    for (size_t i = 0; i < UNIT / 8; i++)
+        if (p[i]) return 0;
+    return 1;
+}
+enum { RECLAIM_RUN = 256 };
+/* window_lock held: [u0, u0 + n) committed, unpinned, all zeros on two passes, mapped with prot */
+static uint64_t reclaim_run(uint64_t u0, uint64_t n, uint32_t prot) {
+    if (free_count + n > free_cap) {
+        size_t cap = free_cap ? free_cap * 2 : 65536;
+        while (cap < free_count + n) cap *= 2;
+        int64_t *grown = realloc(free_units, cap * sizeof *grown);
+        if (!grown) return 0;
+        free_units = grown, free_cap = cap;
+    }
+    const uintptr_t lo = HOS_PS5_GUEST_LO + u0 * UNIT;
+    __atomic_store_n(&reclaim_hi, lo + n * UNIT, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&reclaim_lo, lo, __ATOMIC_SEQ_CST);
+    uint64_t given = 0;
+    if (sceKernelMprotect((void *)lo, n * UNIT, PS5_KERNEL_PROT_CPU_READ) == 0) {
+        uint8_t zero[RECLAIM_RUN];
+        for (uint64_t k = 0; k < n; k++) zero[k] = (uint8_t)unit_all_zero(u0 + k);   /* (read again: no write gets in now) */
+        for (uint64_t k = 0; k < n;) {
+            uint64_t e = k + 1;
+            while (e < n && zero[e] == zero[k]) e++;
+            void *at = (void *)(lo + k * UNIT), *place = at;
+            const uint64_t bytes = (e - k) * UNIT;
+            if (!zero[k]) {   /* (written since the last pass: as it was) */
+                sceKernelMprotect(at, bytes, (int)prot);
+                for (uint64_t j = k; j < e; j++) unit_zero_seen[u0 + j] = 0;
+                k = e;
+                continue;
+            }
+            for (uint64_t j = k; j < e; j++) __atomic_store_n(&unit_state[u0 + j], U_RESERVED, __ATOMIC_RELEASE);
+            if (sceKernelMunmap(at, bytes) != 0 ||
+                sceKernelReserveVirtualRange(&place, bytes, PS5_KERNEL_MAP_FIXED, UNIT) != 0 || place != at) {
+                hos_ps5_klog_now("[ps5] guest reclaim: %#llx+%#llx could not be reserved again", (unsigned long long)(uintptr_t)at,
+                                 (unsigned long long)bytes);
+                k = e;
+                continue;
+            }
+            for (uint64_t j = k; j < e; j++) free_units[free_count++] = unit_phys[u0 + j], unit_zero_seen[u0 + j] = 0;
+            committed_bytes -= bytes;
+            given += bytes;
+            k = e;
+        }
+    }
+    __atomic_store_n(&reclaim_lo, UINTPTR_MAX, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&reclaim_hi, 0, __ATOMIC_SEQ_CST);
+    return given;
+}
+static int reclaim_on;
+/* (win32_posix.c's signal handler, a protection fault in the window) 1: tried again. A write that met a run being given back
+   waits for it; the unit then is as it was (writable) or reserved, backed afresh here (all zeros it was, all zeros it is) */
+int hos_ps5_reclaim_fault(uintptr_t addr) {
+    if (!reclaim_on || !window_reserved || !in_window(addr, addr + 1)) return 0;
+    int waited = 0;
+    while (addr >= __atomic_load_n(&reclaim_lo, __ATOMIC_SEQ_CST) && addr < __atomic_load_n(&reclaim_hi, __ATOMIC_SEQ_CST))
+        waited = 1, sceKernelUsleep(20);
+    const uintptr_t at = addr & ~(uintptr_t)(UNIT - 1);
+    if (!hos_ps5_unit_backed(addr)) {   /* (given back between the fault and here) */
+        pthread_mutex_lock(&window_lock);
+        const int ok = commit_units_wait(at, at + UNIT);
+        pthread_mutex_unlock(&window_lock);
+        return ok;
+    }
+    void *start = NULL, *end = NULL;
+    uint32_t prot = 0;
+    if (sceKernelQueryMemoryProtection((void *)at, &start, &end, &prot) != 0) return 0;
+    if ((prot & (PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE)) != (PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE))
+        return 0;   /* (read-only for another reason: a watch's, its own handler's) */
+    static __thread uintptr_t last;
+    static __thread unsigned tries;
+    if (last == at && !waited) {
+        if (++tries > 64) return 0;   /* (writable and faulting still: not ours) */
+    } else last = at, tries = 0;
+    return 1;   /* (the run ended between the fault and the look: writable again) */
+}
+static void *reclaim_main(void *unused) {
+    (void)unused;
+    const char *e = getenv("HOS_PS5_RECLAIM_SECS");
+    const int secs = e && atoi(e) >= 2 ? atoi(e) : 10;
+    uint64_t all = 0, passes = 0;
+    for (;;) {
+        sceKernelUsleep((unsigned)secs * 1000000u);
+        if (!window_reserved) continue;
+        const double t0 = now_ms();
+        uint64_t given = 0, zero = 0, pinned = 0;
+        for (uint64_t u = 0; u < GUEST_UNITS; u += RECLAIM_RUN) {
+            pthread_mutex_lock(&window_lock);
+            const uint32_t now = secs_now();
+            uintptr_t prot_end = 0;
+            uint32_t prot = 0;
+            uint64_t run0 = 0, runn = 0;
+            uint32_t run_prot = 0;
+            for (uint64_t k = u; k < u + RECLAIM_RUN && k < GUEST_UNITS; k++) {
+                int take = 0;
+                if (unit_state[k] == U_COMMITTED) {
+                    const uintptr_t at = HOS_PS5_GUEST_LO + k * UNIT;
+                    if (at >= prot_end) {
+                        void *start = NULL, *end = NULL;
+                        if (sceKernelQueryMemoryProtection((void *)at, &start, &end, &prot) != 0) prot = 0, end = (void *)(at + UNIT);
+                        prot_end = (uintptr_t)end;
+                    }
+                    if ((prot & PS5_KERNEL_PROT_CPU_READ) && prot_end >= at + UNIT && unit_all_zero(k)) {
+                        zero += UNIT;
+                        if (unit_pin[k] == UINT32_MAX || unit_pin[k] > now) pinned += UNIT, unit_zero_seen[k] = 0;
+                        else {
+                            if (unit_zero_seen[k] < 2) unit_zero_seen[k]++;
+                            take = unit_zero_seen[k] >= 2 && (prot & PS5_KERNEL_PROT_CPU_WRITE);
+                        }
+                    } else unit_zero_seen[k] = 0;
+                }
+                if (take && runn && k == run0 + runn && prot == run_prot) { runn++; continue; }
+                if (runn) given += reclaim_run(run0, runn, run_prot), runn = 0;
+                if (take) run0 = k, runn = 1, run_prot = prot;
+            }
+            if (runn) given += reclaim_run(run0, runn, run_prot);
+            pthread_mutex_unlock(&window_lock);
+        }
+        all += given;
+        passes++;
+        if (given >= (16ULL << 20) || passes % 6 == 1)
+            fprintf(stderr, "[ps5] guest reclaim: %llu MiB of zero units given back in %.0f ms (%llu MiB in all); %llu MiB all zeros "
+                    "now, %llu MiB of it pinned for the GPU or a file; the window keeps %llu MiB for the next commits\n",
+                    (unsigned long long)(given >> 20), now_ms() - t0, (unsigned long long)(all >> 20),
+                    (unsigned long long)((zero - given) >> 20), (unsigned long long)(pinned >> 20),
+                    (unsigned long long)((uint64_t)free_count * UNIT >> 20));
+    }
+    return NULL;
+}
+static void hos_ps5_reclaim_start(void) {
+    const char *e = getenv("HOS_PS5_RECLAIM");
+    if ((e && !strcmp(e, "0")) || !unit_pin) {
+        fprintf(stderr, "[ps5] guest reclaim: off%s\n", unit_pin ? " (HOS_PS5_RECLAIM=0)" : " (no room for its tables)");
+        return;
+    }
+    reclaim_on = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, reclaim_main, NULL) == 0) pthread_detach(t);
 }
 
 /* ---- HOS_PS5_CPU=1: the whole process's CPU use every 5 s (every thread, the ones the sampler cannot see too) ---- */

@@ -1189,8 +1189,8 @@ HANDLE IO_INNER(CreateFileA)(LPCSTR name, DWORD access, DWORD share, void *attr,
 IO_STATIC BOOL IO_INNER(ReadFile)(HANDLE h, void *buf, DWORD n, DWORD *got, OVERLAPPED *ov) {
     if (got) *got = 0;
 #ifdef __PROSPERO__   /* (a guest buffer the game never touched may be only reserved: the kernel's write into it would fail) */
-    int hos_ps5_commit_now(void *addr, size_t size);
-    hos_ps5_commit_now(buf, n);
+    int hos_ps5_commit_io(void *addr, size_t size);   /* (pinned 30 s: the zero units' reclaim leaves it be meanwhile) */
+    hos_ps5_commit_io(buf, n);
 #endif
     if (!is(h, H_FILE)) { last_error = ERROR_INVALID_HANDLE; return FALSE; }
     const int fd = ((HFile *)h)->fd;
@@ -1221,8 +1221,8 @@ IO_STATIC BOOL IO_INNER(ReadFile)(HANDLE h, void *buf, DWORD n, DWORD *got, OVER
 IO_STATIC BOOL IO_INNER(WriteFile)(HANDLE h, const void *buf, DWORD n, DWORD *put, OVERLAPPED *ov) {
     if (put) *put = 0;
 #ifdef __PROSPERO__
-    int hos_ps5_commit_now(void *addr, size_t size);
-    hos_ps5_commit_now((void *)buf, n);
+    int hos_ps5_commit_io(void *addr, size_t size);
+    hos_ps5_commit_io((void *)buf, n);
 #endif
     if (!is(h, H_FILE)) { last_error = ERROR_INVALID_HANDLE; return FALSE; }
     const int fd = ((HFile *)h)->fd;
@@ -1628,8 +1628,10 @@ static void on_signal(int sig, siginfo_t *si, void *uctx) {
 #ifdef __PROSPERO__
     /* (a page-not-present fault on a guest unit another thread backed meanwhile: committed now, so the access is retried. Its
        own commit_on_touch would find the unit committed and take the fault for a crash) */
-    int hos_ps5_unit_backed(uintptr_t addr), hos_ps5_stack_fault(uintptr_t addr);
+    int hos_ps5_unit_backed(uintptr_t addr), hos_ps5_stack_fault(uintptr_t addr), hos_ps5_reclaim_fault(uintptr_t addr);
     if (sig == SIGSEGV && !(uc->uc_mcontext.mc_err & 1) && hos_ps5_unit_backed((uintptr_t)si->si_addr)) return;
+    /* (v38: a write to a zero unit being given back, read-only meanwhile: tried again once it is done, host/ps5/win32_ps5.c) */
+    if ((sig == SIGSEGV || sig == SIGBUS) && (uc->uc_mcontext.mc_err & 1) && hos_ps5_reclaim_fault((uintptr_t)si->si_addr)) return;
     /* (a stack growing into its reserved part: backed now, host/ps5/win32_ps5.c) */
     if (sig == SIGSEGV && !(uc->uc_mcontext.mc_err & 1) && hos_ps5_stack_fault((uintptr_t)si->si_addr)) return;
     if (fault_nested(sig, si, uc)) return;
