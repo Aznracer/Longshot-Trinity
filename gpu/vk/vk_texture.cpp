@@ -5034,10 +5034,21 @@ namespace {
 /// ones can be data (height maps, look-up tables) that a frame without would get wrong. RX_VK_UPLOAD_BUDGET_MS=<n>: the
 /// budget (40: only an area load's burst; at 8 the ground's streamed textures wait a frame in ordinary play and the ground
 /// flickers), 0: no deferral
+// (Longshot Trinity v46) the textures made again at their own size (texture_frame's restore pass), by their key: their first
+// upload is never put off. One in view went from its small image to the placeholder for a frame, a black flash panning the
+// sky in Kokiri Forest
+std::mutex restored_mu;
+std::unordered_set<uint64_t> restored_keys;
+bool restored_take(const Texture& tex) {
+    std::lock_guard lk(restored_mu);
+    if (restored_keys.empty()) return false;
+    return restored_keys.erase(evicted_key(tex.gpu, tex.width, tex.height, tex.nvn_format)) != 0;
+}
 bool upload_defer(const Texture& tex) {
     // Terrain materials (layer arrays > 1 or very large surfaces) must always upload synchronously
     // to prevent ground flickering. Only defer smaller single-layer NPC/character/prop textures.
     if (upload_never_put_off(tex)) return false;
+    if (restored_take(tex)) return false;
 
     // Limit NPC/prop ASTC upload stalls to 12 ms per frame to protect 60 fps frame pacing (16.6 ms target)
     static const int64_t budget_ns = (int64_t)(getenv("RX_VK_UPLOAD_BUDGET_MS") ? atof(getenv("RX_VK_UPLOAD_BUDGET_MS")) : 12.0) * 1000000;
@@ -8647,6 +8658,11 @@ void texture_frame(uint64_t completed) {
             if (std::any_of(evict.begin(), evict.end(), [&](const Evict& e) { return e.tex == tex; })) continue;
             evict.push_back({tex, false, false, false});
             n++, ps5_restored_n++, live += in_use;
+            {
+                std::lock_guard lk(restored_mu);
+                if (restored_keys.size() > 4096) restored_keys.clear();   // (a bound: the next look at each comes within frames)
+                restored_keys.insert(evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format));
+            }
         }
     }
     // (the governor at 128 or 32 and memory under its line: the decoded ASTC textures larger than that, the most recently
