@@ -685,6 +685,17 @@ int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, ui
 int sceKernelDlsym(int handle, const char *name, void **addr);
 int sceUserServiceInitialize(const void *params);
 int sceUserServiceGetInitialUser(int32_t *user_id);
+const char *sceKernelGetFsSandboxRandomWord(void);
+int sceSystemServiceGetRemoteplayStatus(void *a, void *b);
+/* (libSceSystemService's own Remote Play status, which the title has loaded already: logged, not acted on, until its value is
+   known in and out of a session. Its arguments are not documented: two zeroed buffers, which either form, (int *) or
+   (user, int *), only writes into) */
+static void remote_play_system_status(void) {
+    static uint64_t a[8], b[8];
+    const int r = sceSystemServiceGetRemoteplayStatus(a, b);
+    fprintf(stderr, "[ps5] remote play: the system service's status call %#x, buffers %#llx %#llx / %#llx %#llx\n", (unsigned)r,
+            (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)b[0], (unsigned long long)b[1]);
+}
 int hos_ps5_remote_play(void) {
     const char *e = getenv("HOS_PS5_REMOTE");
     if (e && *e) {
@@ -692,11 +703,29 @@ int hos_ps5_remote_play(void) {
         fprintf(stderr, "[ps5] remote play: %s (HOS_PS5_REMOTE=%s)\n", on ? "taken as connected" : "taken as not connected", e);
         return on;
     }
-    static const char *const paths[] = {"/system/common/lib/libSceRemoteplay.sprx", "/system/priv/lib/libSceRemoteplay.sprx"};
+    remote_play_system_status();
+    /* (a title sees the system's libraries under its sandbox's folder, /<the sandbox's word>/common/lib: /system/common/lib
+       answered 0x80020002, no such file, in v0.8.51) */
+    const char *word = sceKernelGetFsSandboxRandomWord();
+    char paths[5][128];
+    int n = 0;
+    if (word && *word) {
+        snprintf(paths[n++], sizeof paths[0], "/%s/common/lib/libSceRemoteplay.sprx", word);
+        snprintf(paths[n++], sizeof paths[0], "/%s/priv/lib/libSceRemoteplay.sprx", word);
+    }
+    snprintf(paths[n++], sizeof paths[0], "/system/common/lib/libSceRemoteplay.sprx");
+    snprintf(paths[n++], sizeof paths[0], "/system_ex/common_ex/lib/libSceRemoteplay.sprx");
+    snprintf(paths[n++], sizeof paths[0], "/system/priv/lib/libSceRemoteplay.sprx");
     int handle = -1;
-    for (size_t i = 0; i < sizeof paths / sizeof *paths && handle < 0; i++) handle = sceKernelLoadStartModule(paths[i], 0, NULL, 0, NULL, NULL);
+    char tried[512] = "";
+    for (int i = 0; i < n && handle < 0; i++) {
+        handle = sceKernelLoadStartModule(paths[i], 0, NULL, 0, NULL, NULL);
+        const size_t used = strlen(tried);
+        snprintf(tried + used, sizeof tried - used, "%s%s %#x", used ? ", " : "", paths[i], (unsigned)handle);
+    }
+    fprintf(stderr, "[ps5] remote play: its library: %s\n", tried);
     if (handle < 0) {
-        fprintf(stderr, "[ps5] remote play: its library did not load (%#x): taken as not connected\n", (unsigned)handle);
+        fprintf(stderr, "[ps5] remote play: its library did not load: taken as not connected\n");
         return 0;
     }
     int (*initialize)(void *, size_t) = NULL;
