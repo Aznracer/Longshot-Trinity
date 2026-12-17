@@ -23,7 +23,15 @@ SOURCE_EXT = (".c", ".cc", ".cpp", ".h", ".hpp", ".inc", ".inl", ".def", ".py", 
 
 
 def release(root=ROOT):
-    name = os.environ.get("LONGSHOT_VERSION", "").strip()
+    # (Longshot Trinity: the VERSION file at the root first, then LONGSHOT_VERSION: the console build's own numbering, v0.8.46 on,
+    # whatever name a build script gives its run)
+    name = ""
+    try:
+        with open(os.path.join(root, "VERSION"), encoding="utf-8") as f:
+            name = f.readline().strip()
+    except OSError:
+        pass
+    name = name or os.environ.get("LONGSHOT_VERSION", "").strip()
     if not name:
         for file in ("VERSION", "version.txt"):   # (version.txt: the release's tag, written into the builder's tools when it is packed)
             try:
