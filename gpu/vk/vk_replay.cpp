@@ -80,18 +80,21 @@ extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie netwo
 int64_t presents_now;   // (the presents so far, for SlowWatch)
 /// (Longshot Trinity) whether the render condition at addr has read differently lately: its reading now, against the last one
 /// there; a change starts RX_VK_COND_WINDOW presents (240) in which its draws go by the GPU (cond_gpu_eval). RX_VK_COND_GPU=2: all
-bool cond_volatile(uint64_t addr, bool reading) {
-    if (cond_gpu_mode() >= 2) return true;
-    static const uint64_t window = getenv("RX_VK_COND_WINDOW") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_COND_WINDOW"))) : 240;
+bool cond_wanted_on_gpu(uint64_t addr, bool reading) {
+    if (cond_gpu_mode() >= 2 || cond_differs(addr)) return true;
+    static const uint64_t window = getenv("RX_VK_COND_WINDOW") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_COND_WINDOW"))) : 2400;
     struct Seen {
         bool last;
         uint64_t changed_at;
+        uint32_t count;
     };
     static thread_local std::unordered_map<uint64_t, Seen> seen;
     const uint64_t now = (uint64_t)std::max<int64_t>(presents_now, 0);
-    auto [it, fresh] = seen.try_emplace(addr, Seen{reading, 0});
+    auto [it, fresh] = seen.try_emplace(addr, Seen{reading, 0, 0});
     if (!fresh && it->second.last != reading) it->second.last = reading, it->second.changed_at = now + 1;
-    return it->second.changed_at && now + 1 - it->second.changed_at < window;
+    if (it->second.changed_at && now + 1 - it->second.changed_at < window) return true;
+    static const uint32_t every = getenv("RX_VK_COND_SAMPLE") ? (uint32_t)std::max(1, atoi(getenv("RX_VK_COND_SAMPLE"))) : 16;
+    return ++it->second.count % every == 0;   // (one time in 16: compared, cond_gpu_eval)
 }
 /// (longshot) The last present confirmed *shown* by VK_KHR_present_wait, in microseconds from vkQueuePresentKHR to the
 /// frame reaching the screen: written by the presenter thread, taken by the frame trace. -1 when no present was waited
@@ -2307,8 +2310,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 // after each change. Every condition on the GPU (v33, RX_VK_COND_GPU=2) took the base frame rate from 40 to under
                 // 30: a pass ended, two full barriers and a dispatch each, some hundred a frame; only those the reading left out
                 // (v34) brought the flicker back: some draw that should not have run, run on a reading a frame old)
-                if (!always && !r.snapped && cond_gpu_mode() && cond_volatile(r.addr, s.render_enabled) &&
-                    cond_gpu_eval(cmd, s, r.addr, (int)r.mode))
+                // (v36: and every condition one time in 16 at its address, its GPU result read back and set against the CPU's
+                // reading: an address where they once differ goes by the GPU from then on. A reading that never changes can be
+                // wrong all the same: the clouds still blinked with the CPU's reading steady)
+                if (!always && !r.snapped && cond_gpu_mode() && cond_wanted_on_gpu(r.addr, s.render_enabled) &&
+                    cond_gpu_eval(cmd, s, r.addr, (int)r.mode, s.render_enabled, (uint64_t)std::max<int64_t>(presents_now, 0)))
                     cond_state(s).cpu = s.render_enabled, s.render_enabled = true;
             }
             if (dump_on())

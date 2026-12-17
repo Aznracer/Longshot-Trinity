@@ -8127,6 +8127,13 @@ struct CondGpu {
     uint32_t next = 0;
     bool tried = false, ok = false;
     uint64_t n = 0;
+    void* mapped = nullptr;   // (v36: host-visible, so the GPU's results are read back and set against the CPU's readings)
+    struct Meta {
+        uint64_t addr = 0, present = 0;
+        bool cpu = false;
+    } meta[16384];
+    std::unordered_set<uint64_t> differs;   // (the addresses whose GPU result once differed from the CPU's reading: always the GPU's)
+    uint64_t checked = 0, differed = 0;
 } cond_gpu;
 constexpr uint32_t kCondSlots = 16384;   // (a slot a condition: some hundreds a frame, the ring comes round after many frames)
 }  // namespace
@@ -8151,10 +8158,11 @@ bool cond_gpu_ready() {
         logf("vk: render conditions on the GPU: the device has no VK_EXT_conditional_rendering: read on the CPU");
         return false;
     }
-    if (!create_device_buffer((uint64_t)kCondSlots * 4,
-                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT |
-                                  VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                              cond_gpu.buf, cond_gpu.mem)) {
+    if (!create_buffer((uint64_t)kCondSlots * 4,
+                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT |
+                           VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                       true, cond_gpu.buf, cond_gpu.mem, &cond_gpu.mapped) ||
+        !cond_gpu.mapped) {
         logf("vk: render conditions on the GPU: no buffer for them: read on the CPU");
         return false;
     }
@@ -8188,8 +8196,25 @@ bool cond_gpu_ready() {
 thread_local std::unordered_map<const NvnState*, CondSt> cond_states;
 thread_local int cond_gpu_live = 0;   // (states with a GPU condition now: none, and a draw looks nothing up)
 CondSt& cond_state(const NvnState& s) { return cond_states[&s]; }
-bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode) {
+bool cond_differs(uint64_t addr) { return cond_gpu.ok && cond_gpu.differs.count(addr) != 0; }
+bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode, bool cpu_reading, uint64_t present) {
     if (!cond_gpu_on() || !cond_gpu_ready()) return false;
+    {   // (v36) a slot 256 evaluations back, whose GPU work is done (4 presents on): its result against the CPU's reading then
+        const uint32_t back = (cond_gpu.next + kCondSlots - 256) % kCondSlots;
+        CondGpu::Meta& m = cond_gpu.meta[back];
+        if (m.addr && m.present + 4 <= present) {
+            const bool gpu = ((const volatile uint32_t*)cond_gpu.mapped)[back] != 0;
+            cond_gpu.checked++;
+            if (gpu != m.cpu && cond_gpu.differs.insert(m.addr).second) {
+                cond_gpu.differed++;
+                if (cond_gpu.differed <= 40)
+                    logf("vk: render condition at %#llx: the GPU's result (%d) differed from the CPU's reading (%d): always on the GPU "
+                         "from now (%llu such, %llu compared)", (unsigned long long)m.addr, (int)gpu, (int)m.cpu,
+                         (unsigned long long)cond_gpu.differed, (unsigned long long)cond_gpu.checked);
+            }
+            m.addr = 0;
+        }
+    }
     const BufferRef r = gpu_buffer_bind(gpu_addr, 24, false);
     if (!r.buffer) return false;
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
@@ -8198,6 +8223,7 @@ bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode
     if (!base) return false;
     const uint64_t src = base + r.offset;
     const uint32_t slot = cond_gpu.next++ % kCondSlots;
+    cond_gpu.meta[slot] = {gpu_addr, present, cpu_reading};
     const uint64_t dst = cond_gpu.addr + (uint64_t)slot * 4;
     end_pass(cmd);
     full_barrier(cmd, "barrier (render condition, before)");

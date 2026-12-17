@@ -79,7 +79,9 @@ struct CondSt {
 };
 CondSt& cond_state(const NvnState& s);
 /// (Longshot Trinity) the render condition at gpu_addr evaluated on the GPU for the draws after it; false: not (read on the CPU)
-bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode);
+bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode, bool cpu_reading, uint64_t present);
+/// (v36) whether the condition at addr ever read differently on the GPU than on the CPU: then always the GPU's
+bool cond_differs(uint64_t addr);
 void cond_draw_begin(VkCommandBuffer cmd, const NvnState& s);
 void cond_draw_end(VkCommandBuffer cmd, const NvnState& s);
 void cond_gpu_off(const NvnState& s);
