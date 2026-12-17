@@ -8623,14 +8623,21 @@ void texture_frame(uint64_t completed) {
     const bool gov = ps5_gov_on();
     const uint32_t gov_cap = gov ? ps5_gov_cap() : 0;
     if (gov ? gov_cap != 32 && gov_cap != 128 : hos_ps5_direct_room() > ps5_tex_reserve() / 4 * 5) {
-        int n = 0;
+        int n = 0, live = 0;
+        // (Longshot Trinity v44) and one the GPU may still be reading, two a pass at most (RX_VK_TEX_RESTORE_LIVE, 2; 0: none, as
+        // before): a texture drawn every frame is always behind the GPU's completed value, so Kokiri Forest's road, in view the
+        // whole time, came back at its own size only once the camera turned off it for a few frames (about 30 s of panning).
+        // Its image waits in the dead list until the GPU is past it (destroy_later), as any evicted one's does
+        static const int live_max = getenv("RX_VK_TEX_RESTORE_LIVE") ? std::max(0, atoi(getenv("RX_VK_TEX_RESTORE_LIVE"))) : 2;
         for (auto it = order.rbegin(); it != order.rend() && n < (gov ? 6 : 2); ++it) {
             Texture* tex = it->second;
-            if (!tex->pressed || tex->gpu_written || tex->released || tex->last_value > completed) continue;
+            if (!tex->pressed || tex->gpu_written || tex->released) continue;
+            const bool in_use = tex->last_value > completed;
+            if (in_use && (live >= live_max || tex->retiring)) continue;
             if (gov && !tex_gov::larger(gov_cap, tex->pressed_cap)) continue;
             if (std::any_of(evict.begin(), evict.end(), [&](const Evict& e) { return e.tex == tex; })) continue;
             evict.push_back({tex, false, false, false});
-            n++, ps5_restored_n++;
+            n++, ps5_restored_n++, live += in_use;
         }
     }
     // (the governor at 128 or 32 and memory under its line: the decoded ASTC textures larger than that, the most recently

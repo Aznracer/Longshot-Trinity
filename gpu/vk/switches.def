@@ -847,6 +847,7 @@ SW(RX_VK_TEX_GOV_HIGH_MB, tune, int, "1000", "PS5: the free direct memory, in Mi
 SW(RX_VK_TEX_GOV_LOW_MB, tune, int, "700", "PS5: the free direct memory, in MiB, under which the textures' governor goes a level down.")
 SW(RX_VK_TEX_MAX_DIM, hw, int, "2048; 1024 on Minimum settings (or Custom with none, where Auto picks Minimum) when the driver allows 4.5 GB or less (or an iGPU with 16 GB RAM or less)", "Width above which a big decoded ASTC texture leaves out its top mip levels.")
 SW(RX_VK_TEX_MAX_MB, tune, int, "1536 MB", "Size in MB down to which any texture leaves out top mip levels, whatever its width.")
+SW(RX_VK_TEX_RESTORE_LIVE, tune, int, "2", "(PS5) How many textures made small for memory that the GPU may still be reading are made again at their own size each pass (0: only ones it is done with, as before).")
 SW(RX_VK_TEX_SKIP_MB, hw, int, "64 MB; 8 on Minimum settings (or Custom with none, where Auto picks Minimum) when the driver allows 4.5 GB or less (or an iGPU with 16 GB RAM or less)", "Size as RGBA8, in MB, from which a decoded ASTC texture wider than the max width loses top levels.")
 SW(RX_VK_TIMELINE, diag, int, "off: no timeline lines", "Logs one frame's jobs every 240 presents (hand-over, wait, duration, draws); 2 and up adds the late variant.")
 SW(RX_VK_TRACE_TEX, diag, string, "no tracing", "A list of <w>x<h> sizes: draws sampling textures of all those sizes are logged with their state.")
