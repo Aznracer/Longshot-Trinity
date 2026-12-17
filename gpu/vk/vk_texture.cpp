@@ -8642,7 +8642,14 @@ void texture_frame(uint64_t completed) {
     const uint32_t gov_cap = gov ? ps5_gov_cap() : 0;
     // (v0.8.47: with the governor, only while memory is above its high line: v0.8.46 made them again faster than the budget let
     // them go, 2.7 GB of textures, 246 MiB free in 4 MiB pieces as the menu opened, and the heap's next segment refused)
-    if (gov ? gov_cap != 32 && gov_cap != 128 && hos_ps5_direct_room() >= ps5_gov_high_b.load(std::memory_order_relaxed)
+    // (v0.8.48: from halfway between the governor's low and high lines (RX_VK_TEX_RESTORE_ABOVE_MB): late in a long session the
+    // free memory sat between 355 and 800 MiB, and above the high line alone Kokiri Forest's road waited 30 s again)
+    static const uint64_t restore_above = getenv("RX_VK_TEX_RESTORE_ABOVE_MB")
+                                              ? (uint64_t)atoll(getenv("RX_VK_TEX_RESTORE_ABOVE_MB")) << 20
+                                              : 0;
+    const uint64_t above = restore_above ? restore_above
+                                         : (ps5_gov_low() + std::max(ps5_gov_low(), ps5_gov_high_b.load(std::memory_order_relaxed))) / 2;
+    if (gov ? gov_cap != 32 && gov_cap != 128 && hos_ps5_direct_room() >= above
             : hos_ps5_direct_room() > ps5_tex_reserve() / 4 * 5) {
         int n = 0, live = 0;
         // (Longshot Trinity v44) and one the GPU may still be reading, two a pass at most (RX_VK_TEX_RESTORE_LIVE, 2; 0: none, as
