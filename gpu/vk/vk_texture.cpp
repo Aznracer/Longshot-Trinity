@@ -153,6 +153,11 @@ static uint32_t ps5_gov_cap() {
         l.up_ms = up && *up ? std::max(100ll, atoll(up)) : 1000;
         l.fall_div = fd && *fd ? (unsigned)std::max(1, atoi(fd)) : 8;
         l.full = full && *full ? (uint64_t)atoll(full) << 20 : l.high + (l.high - std::min(l.high, l.floor)) / 2;
+        // (v45: the fall taken 1 s ahead, not 2 (RX_VK_TEX_GOV_AHEAD_S): at 4K in Kokiri Forest ~650 MiB were free and the game's
+        // own taking and giving back read as 100 to 170 MiB/s, which two seconds ahead was the danger line: straight to 128, back
+        // up a second later, 50 times in a run, 2,800 textures made small and 1,273 made again)
+        const char* ah = getenv("RX_VK_TEX_GOV_AHEAD_S");
+        l.ahead_s = ah && *ah ? std::max(0ll, atoll(ah)) : 1;
         logf("vk: textures' governor (RX_VK_TEX_GOV): own size above %llu MiB free, back up from %llu (a level each %lld ms, "
              "straight to its own size from %llu), the floor at %llu",
              (unsigned long long)(l.low >> 20), (unsigned long long)(l.high >> 20), l.up_ms, (unsigned long long)(l.full >> 20),
@@ -8628,8 +8633,12 @@ void texture_frame(uint64_t completed) {
         // before): a texture drawn every frame is always behind the GPU's completed value, so Kokiri Forest's road, in view the
         // whole time, came back at its own size only once the camera turned off it for a few frames (about 30 s of panning).
         // Its image waits in the dead list until the GPU is past it (destroy_later), as any evicted one's does
-        static const int live_max = getenv("RX_VK_TEX_RESTORE_LIVE") ? std::max(0, atoi(getenv("RX_VK_TEX_RESTORE_LIVE"))) : 2;
-        for (auto it = order.rbegin(); it != order.rend() && n < (gov ? 6 : 2); ++it) {
+        static const int live_max = getenv("RX_VK_TEX_RESTORE_LIVE") ? std::max(0, atoi(getenv("RX_VK_TEX_RESTORE_LIVE"))) : 4;
+        // (v45: twelve a pass with the governor at its own size, six under a cap: 2,800 made small and 1,273 made again in a run.
+        // RX_VK_TEX_RESTORE_PASS=<n>: that many at its own size)
+        static const int at_full = getenv("RX_VK_TEX_RESTORE_PASS") ? std::max(1, atoi(getenv("RX_VK_TEX_RESTORE_PASS"))) : 12;
+        const int per_pass = gov ? (gov_cap == 0 ? at_full : 6) : 2;
+        for (auto it = order.rbegin(); it != order.rend() && n < per_pass; ++it) {
             Texture* tex = it->second;
             if (!tex->pressed || tex->gpu_written || tex->released) continue;
             const bool in_use = tex->last_value > completed;

@@ -31,11 +31,12 @@ struct Lines {
     long long up_ms = kUpMs;
     unsigned fall_div = 64;
     unsigned long long full = 0;
+    long long ahead_s = kAheadS;   // (v45: how far ahead the fall is taken; the PS5's own 1 s, vk_texture.cpp)
 };
 constexpr unsigned cap_of(unsigned level) { return level == 0 ? 0u : level == 1 ? 512u : level == 2 ? 256u : level == 3 ? 128u : 32u; }
 /// The governor's next state: room bytes free, falling by `fall` bytes a second (negative: coming back), at now_ms
 constexpr Gov step(Gov g, unsigned long long room, long long fall, long long now_ms, Lines l) {
-    const unsigned long long drop = fall > 0 ? (unsigned long long)fall * (unsigned long long)kAheadS : 0;
+    const unsigned long long drop = fall > 0 ? (unsigned long long)fall * (unsigned long long)l.ahead_s : 0;
     const unsigned long long ahead = room > drop ? room - drop : 0;   // (where it will be in kAheadS seconds)
     const unsigned long long span = l.low > l.floor ? l.low - l.floor : 0;
     const unsigned long long danger = l.floor + span / 2, last = l.floor + span / 4;
