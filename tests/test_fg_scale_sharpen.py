@@ -286,17 +286,24 @@ def main():
         cpp.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+        # (RX_VK_UPSCALE_SPLIT: mode's bit 8; the filter itself is the low byte, the right half the plain copy, unsharpened)
+        if "int filter_mode() { return pc.mode & 255; }" not in text or "bool split() { return (pc.mode & 256) != 0; }" not in text \
+                or re.search(r"pc\.mode(?! & 25[56])", text):
+            raise SystemExit("the filter is not read as mode's low byte everywhere (its bit 8 is the split)")
+        right = body[body.index("if (split() && g.x > d.x / 2)"):]
+        if right.index("textureLod(src, crop_uv(uv), 0.0)") > right.index("return;") or body.index("if (split() && g.x") > body.index("vec3 c = filtered(uv);"):
+            raise SystemExit("the split's right half is not the plain linear copy before the filter and sharpening")
         if "clamp(size / vec2(imageSize(dst)), vec2(1.0), vec2(kMaxStretch))" not in block(text, "vec3 filtered("):
             raise SystemExit("filtered() does not stretch its filter by the picture's pixels per window pixel")
         filt = "\n".join(re.search(r"const float %s = [^;]*;" % n, text).group(0).replace("const", "static const")
                          for n in ("PI", "kMaxStretch"))
-        filt += "".join("\nstatic " + block(text, f) for f in ("float lanczos2(", "float catmull(", "float tent(",
-                                                             "float kernel(", "float reach("))
+        filt += "".join("\nstatic " + block(text, f) for f in ("int filter_mode(", "float lanczos2(", "float catmull(",
+                                                             "float tent(", "float kernel(", "float reach("))
         cpp.write_text(SHIM + "using std::abs;\nusing std::sin;\nstatic struct { int mode; } pc;\n" + filt + FILTER,
                        encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-        if "if (pc.mode == 3 && all(lessThan(size, vec2(imageSize(dst))))) return easu(uv);" not in block(text, "vec3 filtered("):
+        if "if (filter_mode() == 3 && all(lessThan(size, vec2(imageSize(dst))))) return easu(uv);" not in block(text, "vec3 filtered("):
             raise SystemExit("filtered() does not take EASU for FSR 1 where the picture is scaled up")
         easu = "".join("\nstatic " + block(text, f) for f in ("float easu_luma(", "void easu_set(", "void easu_tap(",
                                                               "vec3 easu_mix("))

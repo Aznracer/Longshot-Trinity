@@ -19,6 +19,10 @@ const float kSteps = 255.0;
 // 1/8 for side 1's blur instead, into dst; side 1 then reads it as small)
 layout(binding = 2) uniform sampler2D small;
 layout(push_constant) uniform P { int mode; float sharp; float x0; float x1; int side; int crop_x; int crop_y; int crop_w; int crop_h; } pc;
+// (the filter: 0 linear, 1 Catmull-Rom, 2 Lanczos 2, 3 FSR 1; and mode's bit 8, RX_VK_UPSCALE_SPLIT: it and Sharpness on the left
+// half only, the plain linear copy on the right, a white line between)
+int filter_mode() { return pc.mode & 255; }
+bool split() { return (pc.mode & 256) != 0; }
 // Map crop-normalized UVs [0, 1] into full-texture UVs clamped strictly to the crop's texel centers so
 // bilinear sampling never bleeds across padding outside the crop rectangle.
 vec2 crop_uv(vec2 uv) {
@@ -43,8 +47,8 @@ float catmull(float x) {
 float tent(float x) { return max(1.0 - abs(x), 0.0); }
 // The filter's weight at d picture pixels, and how far it reaches (in picture pixels at stretch 1). Mode 3, FSR 1, is EASU
 // only where the picture is scaled up (easu below); shrinking or at its own size it is Lanczos
-float kernel(float d) { return pc.mode >= 2 ? lanczos2(d) : pc.mode == 1 ? catmull(d) : tent(d); }
-float reach() { return pc.mode == 0 ? 1.0 : 2.0; }
+float kernel(float d) { return filter_mode() >= 2 ? lanczos2(d) : filter_mode() == 1 ? catmull(d) : tent(d); }
+float reach() { return filter_mode() == 0 ? 1.0 : 2.0; }
 // Shrinking, the filter is stretched by the picture's pixels per window pixel: at the picture's own spacing its taps skip
 // most of the picture (4 x 4 of the 6 x 6 one window pixel's Lanczos needs at 3840 x 2160 to 2560 x 1440), and fine detail
 // came out as shimmer and moire, worse than the plain linear copy. shortcut: up to 4 (16 x 16 taps); a smaller window aliases
@@ -133,9 +137,9 @@ vec3 easu(vec2 uv) {
 vec3 filtered(vec2 uv) {
     const vec2 size = vec2(pc.crop_w, pc.crop_h);
     const vec2 s = clamp(size / vec2(imageSize(dst)), vec2(1.0), vec2(kMaxStretch));
-    if (pc.mode == 0 && s == vec2(1.0)) return textureLod(src, crop_uv(uv), 0.0).rgb;
+    if (filter_mode() == 0 && s == vec2(1.0)) return textureLod(src, crop_uv(uv), 0.0).rgb;
     // (FSR 1: EASU where the picture is the smaller on both sides; shrinking or at its own size, kernel()'s Lanczos)
-    if (pc.mode == 3 && all(lessThan(size, vec2(imageSize(dst))))) return easu(uv);
+    if (filter_mode() == 3 && all(lessThan(size, vec2(imageSize(dst))))) return easu(uv);
     const vec2 p = uv * size - 0.5;
     // (at stretch 1: the 4 x 4 around p for Catmull-Rom and Lanczos, as before)
     const ivec2 lo = ivec2(floor(p - reach() * s)) + 1, hi = ivec2(floor(p + reach() * s));
@@ -209,6 +213,14 @@ void main() {
             imageStore(dst, g, vec4(pc.side == 2 ? vec3(0.0) : side_fill(uv) + dither(g), 1.0));
             return;
         }
+    }
+    if (split() && abs(g.x - d.x / 2) <= 2) {   // (the line between the halves)
+        imageStore(dst, g, vec4(1.0));
+        return;
+    }
+    if (split() && g.x > d.x / 2) {   // (the right half: the plain linear copy, as with the filter Off and no sharpening)
+        imageStore(dst, g, vec4(textureLod(src, crop_uv(uv), 0.0).rgb, 1.0));
+        return;
     }
     vec3 c = filtered(uv);
     if (pc.sharp > 0.0) {

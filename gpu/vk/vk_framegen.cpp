@@ -1691,7 +1691,10 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     // (a picture larger than the window takes the pass even with the filter Off: the blit's linear filter reads 2 x 2 of the
     // picture whatever the shrink, and fine detail shimmered)
     const bool shrink = source.w > dw || source.h > dh;
-    const bool scaling = opts.upscale || opts.sharpness || wide.side || shrink;
+    // (RX_VK_UPSCALE_SPLIT=1: the filter and Sharpness on the screen's left half, the plain linear copy on its right, a line
+    // between: the two side by side, live as the rows change)
+    static const bool split = env_on("RX_VK_UPSCALE_SPLIT");
+    const bool scaling = opts.upscale || opts.sharpness || wide.side || shrink || split;
     const bool tube = crt_policy::enabled(opts.crt_filter, pq);
     if (!scaling && !tube) return VK_NULL_HANDLE;
     if (scaling && !init_scale()) return VK_NULL_HANDLE;
@@ -1767,7 +1770,7 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         to_general(cmd, scale.scaled.image);
     }
     struct { int mode; float sharp; float x0, x1; int side; int crop[4]; } pc{
-        opts.upscale, opts.sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
+        opts.upscale | (split && !wide.side ? 256 : 0), opts.sharpness / 100.0f, wide.x0, 1.0f - wide.x0, wide.side,
         {(int)source.x, (int)source.y, (int)source.w, (int)source.h}};
     if (wide.side == 1) {   // (the blurred sides: first the picture at 1/8, each pixel the mean of its 8 x 8, which they blur)
         // (the checked source rectangle, as the crop above: the picture src now holds)
