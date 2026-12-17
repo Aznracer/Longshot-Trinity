@@ -135,6 +135,7 @@ static uint64_t ps5_gov_low() {
     static const uint64_t v = (uint64_t)(getenv("RX_VK_TEX_GOV_LOW_MB") ? atoll(getenv("RX_VK_TEX_GOV_LOW_MB")) : 700) << 20;
     return v;
 }
+static std::atomic<uint64_t> ps5_gov_high_b{0};   // (v0.8.47: the governor's high line, for the restore pass)
 static uint32_t ps5_gov_cap() {
     static std::mutex mu;
     static tex_gov::Gov g;
@@ -146,6 +147,7 @@ static uint32_t ps5_gov_cap() {
         const char *hi = getenv("RX_VK_TEX_GOV_HIGH_MB"), *fl = getenv("HOS_PS5_MEM_FLOOR_MB");
         tex_gov::Lines l{ps5_gov_low(), (uint64_t)(hi ? atoll(hi) : 1000) << 20, (uint64_t)(fl && *fl ? atoll(fl) : 192) << 20};
         if (l.high < l.low) l.high = l.low;
+        ps5_gov_high_b.store(l.high, std::memory_order_relaxed);
         // (v42: back up a level a second, while it falls no faster than an eighth of the span, and straight to its own size
         // from half the span above the high line: RX_VK_TEX_GOV_UP_MS, RX_VK_TEX_GOV_FALL_DIV, RX_VK_TEX_GOV_FULL_MB (0: a
         // level at a time))
@@ -8638,7 +8640,10 @@ void texture_frame(uint64_t completed) {
     // (with the governor: once its cap is above the one a texture was made under, six a pass)
     const bool gov = ps5_gov_on();
     const uint32_t gov_cap = gov ? ps5_gov_cap() : 0;
-    if (gov ? gov_cap != 32 && gov_cap != 128 : hos_ps5_direct_room() > ps5_tex_reserve() / 4 * 5) {
+    // (v0.8.47: with the governor, only while memory is above its high line: v0.8.46 made them again faster than the budget let
+    // them go, 2.7 GB of textures, 246 MiB free in 4 MiB pieces as the menu opened, and the heap's next segment refused)
+    if (gov ? gov_cap != 32 && gov_cap != 128 && hos_ps5_direct_room() >= ps5_gov_high_b.load(std::memory_order_relaxed)
+            : hos_ps5_direct_room() > ps5_tex_reserve() / 4 * 5) {
         int n = 0, live = 0;
         // (Longshot Trinity v44) and one the GPU may still be reading, two a pass at most (RX_VK_TEX_RESTORE_LIVE, 2; 0: none, as
         // before): a texture drawn every frame is always behind the GPU's completed value, so Kokiri Forest's road, in view the
