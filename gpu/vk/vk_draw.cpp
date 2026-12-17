@@ -8132,7 +8132,8 @@ struct CondGpu {
         uint64_t addr = 0, present = 0;
         bool cpu = false;
     } meta[16384];
-    std::unordered_set<uint64_t> differs;   // (the addresses whose GPU result once differed from the CPU's reading: always the GPU's)
+    std::unordered_set<uint64_t> differs;   // (v37: the regions (addr >> shift) where a GPU result once differed from the CPU's reading)
+    bool pins_loaded = false;
     uint64_t checked = 0, differed = 0;
 } cond_gpu;
 constexpr uint32_t kCondSlots = 16384;   // (a slot a condition: some hundreds a frame, the ring comes round after many frames)
@@ -8196,7 +8197,44 @@ bool cond_gpu_ready() {
 thread_local std::unordered_map<const NvnState*, CondSt> cond_states;
 thread_local int cond_gpu_live = 0;   // (states with a GPU condition now: none, and a draw looks nothing up)
 CondSt& cond_state(const NvnState& s) { return cond_states[&s]; }
-bool cond_differs(uint64_t addr) { return cond_gpu.ok && cond_gpu.differs.count(addr) != 0; }
+// (v37) A catch pins the whole region around it (16 KB by default, RX_VK_COND_PIN_SHIFT): the game keeps its conditions side by side
+// (v36 caught ten 0x40d163b80 to 0x40d164320, one by one, and the clouds blinked while the rest waited their sample). The regions
+// are kept in longshot_cond_pins.txt with the other caches, so the next boot starts with them (RX_VK_COND_PINS=0: neither read nor
+// kept)
+uint32_t cond_pin_shift() {
+    static const uint32_t v = getenv("RX_VK_COND_PIN_SHIFT") ? (uint32_t)std::clamp(atoi(getenv("RX_VK_COND_PIN_SHIFT")), 0, 24) : 14;
+    return v;
+}
+bool cond_pins_kept() {
+    static const bool v = !(getenv("RX_VK_COND_PINS") && env_value_off(getenv("RX_VK_COND_PINS")));
+    return v;
+}
+void cond_pins_load() {
+    if (cond_gpu.pins_loaded) return;
+    cond_gpu.pins_loaded = true;
+    if (!cond_pins_kept()) return;
+    if (FILE* f = fopen(cache_path("longshot_cond_pins.txt").c_str(), "r")) {
+        unsigned long long region = 0;
+        unsigned shift = 0;
+        size_t n = 0;
+        while (fscanf(f, "%llx %u", &region, &shift) == 2)
+            if (shift == cond_pin_shift() && cond_gpu.differs.insert(region).second) n++;
+        fclose(f);
+        if (n) logf("vk: render conditions: %zu regions kept on the GPU from earlier runs (longshot_cond_pins.txt)", n);
+    }
+}
+void cond_pin_keep(uint64_t region) {
+    if (!cond_pins_kept()) return;
+    if (FILE* f = fopen(cache_path("longshot_cond_pins.txt").c_str(), "a")) {
+        fprintf(f, "%llx %u\n", (unsigned long long)region, cond_pin_shift());
+        fclose(f);
+    }
+}
+bool cond_differs(uint64_t addr) {
+    if (!cond_gpu.ok) return false;
+    cond_pins_load();
+    return cond_gpu.differs.count(addr >> cond_pin_shift()) != 0;
+}
 bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode, bool cpu_reading, uint64_t present) {
     if (!cond_gpu_on() || !cond_gpu_ready()) return false;
     {   // (v36) a slot 256 evaluations back, whose GPU work is done (4 presents on): its result against the CPU's reading then
@@ -8205,12 +8243,17 @@ bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode
         if (m.addr && m.present + 4 <= present) {
             const bool gpu = ((const volatile uint32_t*)cond_gpu.mapped)[back] != 0;
             cond_gpu.checked++;
-            if (gpu != m.cpu && cond_gpu.differs.insert(m.addr).second) {
+            cond_pins_load();
+            const uint64_t region = m.addr >> cond_pin_shift();
+            if (gpu != m.cpu && cond_gpu.differs.insert(region).second) {
                 cond_gpu.differed++;
+                cond_pin_keep(region);
                 if (cond_gpu.differed <= 40)
-                    logf("vk: render condition at %#llx: the GPU's result (%d) differed from the CPU's reading (%d): always on the GPU "
-                         "from now (%llu such, %llu compared)", (unsigned long long)m.addr, (int)gpu, (int)m.cpu,
-                         (unsigned long long)cond_gpu.differed, (unsigned long long)cond_gpu.checked);
+                    logf("vk: render condition at %#llx: the GPU's result (%d) differed from the CPU's reading (%d): its region "
+                         "%#llx to %#llx always on the GPU from now (%llu such, %llu compared)", (unsigned long long)m.addr, (int)gpu,
+                         (int)m.cpu, (unsigned long long)(region << cond_pin_shift()),
+                         (unsigned long long)((region + 1) << cond_pin_shift()), (unsigned long long)cond_gpu.differed,
+                         (unsigned long long)cond_gpu.checked);
             }
             m.addr = 0;
         }
