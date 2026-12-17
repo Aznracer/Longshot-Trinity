@@ -4600,11 +4600,7 @@ bool depth_twin_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_DEPTH_TWIN");
         if (e && *e) return !env_value_off(e);
-#ifdef __PROSPERO__
-        return true;
-#else
-        return false;
-#endif
+        return false;   // (v41: back to as it was: the clouds were the render conditions, vk_replay.cpp, and this held memory)
     }();
     return on;
 }
@@ -7135,7 +7131,8 @@ uint64_t dead_every_presents() {
 uint64_t dead_min_unused_presents() {
     #ifdef __PROSPERO__
     // (Longshot Trinity: 8 on the PS5: at 1 the sky's cloud images, used every other present, could go between their uses)
-    static const uint64_t n = getenv("RX_VK_DEAD_MIN_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_DEAD_MIN_UNUSED"))) : 8;
+    // (v41: back to as it was: the clouds were the render conditions, vk_replay.cpp, and this held memory)
+    static const uint64_t n = getenv("RX_VK_DEAD_MIN_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_DEAD_MIN_UNUSED"))) : 1;
 #else
     static const uint64_t n = getenv("RX_VK_DEAD_MIN_UNUSED") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_DEAD_MIN_UNUSED"))) : 1;
 #endif
@@ -7158,33 +7155,21 @@ int drawn_keep_mode() {
     static const int mode = [] {
         const char* e = getenv("RX_VK_DRAWN_KEEP");
         if (e && *e) return env_value_off(e) ? 0 : std::max(1, atoi(e));
-#ifdef __PROSPERO__
-        return 2;
-#else
-        return 0;
-#endif
+        return 0;   // (v41: back to as it was: the clouds were the render conditions, vk_replay.cpp, and this held memory)
     }();
     return mode;
 }
 bool stale_alias_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_STALE_ALIAS");
-#ifdef __PROSPERO__
-        return e && !env_value_off(e);   // (PS5: off without =1: the sky flashed in Kokiri as textures went and came back, Trinity v22)
-#else
-        return !(e && env_value_off(e));
-#endif
+        return !(e && env_value_off(e));   // (v41: back to as it was: the clouds were the render conditions, vk_replay.cpp, and this held memory)
     }();
     return on;
 }
 bool target_layers_over_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_TARGET_LAYERS_OVER");
-#ifdef __PROSPERO__
-        return e && !env_value_off(e);   // (PS5: off without =1: the sky flashed in Kokiri as textures went and came back, Trinity v22)
-#else
-        return !(e && env_value_off(e));
-#endif
+        return !(e && env_value_off(e));   // (v41: back to as it was: the clouds were the render conditions, vk_replay.cpp, and this held memory)
     }();
     return on;
 }
@@ -7211,22 +7196,14 @@ void dead_targets_sweep(uint64_t completed) {
     // over their storage, and when it came back to that storage the image was made again empty: no clouds for a frame, about once
     // a second. Kept, the same image is found again with its clouds. Only small ones: keeping every target 120 presents held 1 GB
     static const uint64_t small = (uint64_t)(getenv("RX_VK_DEAD_SMALL_MB") ? atoi(getenv("RX_VK_DEAD_SMALL_MB"))
-#ifdef __PROSPERO__
-                                                                           : 4
-#else
-                                                                           : 0
-#endif
+                                                                           : 0   // (v41: back to as it was: the clouds were the render conditions, vk_replay.cpp, and this held memory)
                                              ) << 20;
     static const uint64_t need_small = std::max<uint64_t>(need, getenv("RX_VK_DEAD_SMALL_UNUSED") ? (uint64_t)atoi(getenv("RX_VK_DEAD_SMALL_UNUSED")) : 240);
     // (v32) and depth targets up to RX_VK_DEAD_DEPTH_MB (16 on the PS5: the 2560 x 1440 D32F is 14 MB): the game's occlusion
     // tests decide whether the clouds are drawn (RX_VK_COND_ALWAYS=1 stopped their flicker), and a depth target let go and made
     // again empty or old answered them wrongly for a frame. Kept 120 presents, every target held, the flicker nearly went
     static const uint64_t depth_mb = (uint64_t)(getenv("RX_VK_DEAD_DEPTH_MB") ? atoi(getenv("RX_VK_DEAD_DEPTH_MB"))
-#ifdef __PROSPERO__
-                                                                             : 16
-#else
-                                                                             : 0
-#endif
+                                                                             : 0   // (v41: back to as it was: the clouds were the render conditions, vk_replay.cpp, and this held memory)
                                                 ) << 20;
     const auto kept_long = [&](const Texture* tex) {
         return tex->guest_size <= small || (is_depth_format(tex->format) && tex->guest_size <= depth_mb);
