@@ -691,6 +691,79 @@ static int env_line_allowed(const char *name, const char *value) {
     const int drive = ((value[0] | 0x20) >= 'a' && (value[0] | 0x20) <= 'z' && value[1] == ':');
     return !strpbrk(value, "/\\") && !drive && value[0] != '~' && strcmp(value, ".") && strcmp(value, "..");
 }
+/* The names the env files set (for the whole run: a second read sets them again, and longshot_env_remote.txt's go over
+   longshot_env.txt's), so they are not taken for the environment's. Names of up to 127 characters; a file with more names than
+   this has its later lines for the names past it taken as the environment's, logged as left out */
+static char from_file[256][128];
+static int from_file_n;
+/* One env file's NAME=VALUE lines into the environment. any: every line (HOS_ENV_FILE, a test run's file); else only the game's
+   switches and no paths (env_line_allowed). label: the file's name in the log */
+static void env_lines(FILE *f, const char *label, int any) {
+    /* The environment the game was started with wins over the file: a switch set for one launch (HOS_FULLSCREEN=0 in a
+       shell, a script's RX_VK_PACE=1) beats the same name saved in the file. The file's own later lines still replace its
+       earlier ones: the names it set are kept here (for the whole run: a second read sets them again), so they are not taken
+       for the environment's */
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char *s = line;
+        if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) s += 3;   /* (Notepad's BOM) */
+        while (*s == ' ' || *s == 9) s++;
+        size_t len = strlen(s);
+        while (len && (s[len - 1] == 10 || s[len - 1] == 13 || s[len - 1] == ' ' || s[len - 1] == 9)) s[--len] = 0;
+        if (!len || *s == '#' || !strchr(s, '=')) continue;
+        char *eq = strchr(s, '=');
+        *eq = 0;
+        /* a note after the value ("HOS_AUDIO=0  # mute"): cut at a '#' that follows a space or a tab, and the spaces
+           before it, so the note is not read as part of the value (where 0 once read as off, "0  # mute" would read
+           as on) */
+        for (char *v = eq + 1; *v; v++)
+            if (*v == '#' && v > eq + 1 && (v[-1] == ' ' || v[-1] == 9)) {
+                *v = 0;
+                while (v > eq + 1 && (v[-1] == ' ' || v[-1] == 9)) *--v = 0;
+                break;
+            }
+        if (!any && !env_line_allowed(s, eq + 1)) {
+            fprintf(stderr, "env: %s: %s left out (only the game's switches, and no paths, are taken from it)\n", label, s);
+            continue;
+        }
+        int ours = 0;
+        for (int i = 0; i < from_file_n && !ours; i++) ours = !strcmp(from_file[i], s);
+        if (!ours && getenv(s)) {
+            fprintf(stderr, "env: %s: %s left out (set in the environment, which goes first)\n", label, s);
+            continue;
+        }
+        if (!ours && from_file_n < (int)(sizeof from_file / sizeof *from_file) && strlen(s) < sizeof from_file[0])
+            strcpy(from_file[from_file_n++], s);
+#ifdef _WIN32
+        *eq = '=';
+        _putenv(s);
+#else
+        setenv(s, eq + 1, 1);
+#endif
+    }
+}
+#ifdef __PROSPERO__
+static int env_reads;   /* (load_longshot_env's passes: the first is load_longshot_env_early's, before main, which asks no Remote Play) */
+/* (PS5) longshot_env_remote.txt in the title folder: its lines go over longshot_env.txt's when a Remote Play session is connected
+   as the title starts (host/ps5/win32_ps5.c hos_ps5_remote_play: HOS_PS5_REMOTE=1 or 0 says so without asking). Without the file
+   nothing is asked and nothing loaded. At the end of load_longshot_env, not in its pass before main (load_longshot_env_early) */
+static void load_remote_env(void) {
+    int hos_ps5_remote_play(void);
+    const char *other = getenv("HOS_ENV_FILE");
+    FILE *test = fopen("/app0/hookshot_test_env.txt", "r");
+    if (test) fclose(test);
+    if ((other && *other) || test) return;   /* (a test run's file: that run's switches alone) */
+    FILE *f = fopen("/app0/longshot_env_remote.txt", "r");
+    if (!f) return;
+    if (hos_ps5_remote_play()) {
+        fprintf(stderr, "env: Remote Play: longshot_env_remote.txt's lines go over longshot_env.txt's\n");
+        env_lines(f, "longshot_env_remote.txt", 0);
+    } else {
+        fprintf(stderr, "env: no Remote Play: longshot_env_remote.txt left out\n");
+    }
+    fclose(f);
+}
+#endif
 static void load_longshot_env(void) {
     char path[HOS_PATH_CAP + 32];
     const char *other = getenv("HOS_ENV_FILE");
@@ -725,54 +798,13 @@ static void load_longshot_env(void) {
 #endif
     }
     if (!f) return;
-    /* The environment the game was started with wins over the file: a switch set for one launch (HOS_FULLSCREEN=0 in a
-       shell, a script's RX_VK_PACE=1) beats the same name saved in the file. The file's own later lines still replace its
-       earlier ones: the names it set are kept here (for the whole run: a second read sets them again), so they are not taken
-       for the environment's */
-    static char from_file[256][128];   /* (names of up to 127 characters; a file with more names than this has its later
-                                          lines for the names past it taken as the environment's, logged as left out) */
-    static int from_file_n;
-    char line[512];
-    while (fgets(line, sizeof line, f)) {
-        char *s = line;
-        if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) s += 3;   /* (Notepad's BOM) */
-        while (*s == ' ' || *s == 9) s++;
-        size_t len = strlen(s);
-        while (len && (s[len - 1] == 10 || s[len - 1] == 13 || s[len - 1] == ' ' || s[len - 1] == 9)) s[--len] = 0;
-        if (!len || *s == '#' || !strchr(s, '=')) continue;
-        char *eq = strchr(s, '=');
-        *eq = 0;
-        /* a note after the value ("HOS_AUDIO=0  # mute"): cut at a '#' that follows a space or a tab, and the spaces
-           before it, so the note is not read as part of the value (where 0 once read as off, "0  # mute" would read
-           as on) */
-        for (char *v = eq + 1; *v; v++)
-            if (*v == '#' && v > eq + 1 && (v[-1] == ' ' || v[-1] == 9)) {
-                *v = 0;
-                while (v > eq + 1 && (v[-1] == ' ' || v[-1] == 9)) *--v = 0;
-                break;
-            }
-        if (!(other && *other) && !env_line_allowed(s, eq + 1)) {
-            fprintf(stderr, "env: longshot_env.txt: %s left out (only the game's switches, and no paths, are taken from it)\n", s);
-            continue;
-        }
-        int ours = 0;
-        for (int i = 0; i < from_file_n && !ours; i++) ours = !strcmp(from_file[i], s);
-        if (!ours && getenv(s)) {
-            fprintf(stderr, "env: %s: %s left out (set in the environment, which goes first)\n",
-                    other && *other ? "HOS_ENV_FILE" : "longshot_env.txt", s);
-            continue;
-        }
-        if (!ours && from_file_n < (int)(sizeof from_file / sizeof *from_file) && strlen(s) < sizeof from_file[0])
-            strcpy(from_file[from_file_n++], s);
-#ifdef _WIN32
-        *eq = '=';
-        _putenv(s);
-#else
-        setenv(s, eq + 1, 1);
+    env_lines(f, other && *other ? "HOS_ENV_FILE" : "longshot_env.txt", other && *other);
+#ifdef __PROSPERO__
+    if (env_reads++ && !(other && *other)) load_remote_env();   /* (Remote Play connected: longshot_env_remote.txt over it) */
 #endif
-    }
     fclose(f);
 }
+
 
 /* Switches this build no longer reads, still set (in the environment or longshot_env.txt, as older issues told players):
    one log line each, naming what took its place, so a bug report shows the switch did nothing. Only the names of

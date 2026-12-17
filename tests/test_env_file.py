@@ -24,7 +24,8 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
     main_c = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    fn = block(main_c, "static int env_line_allowed(") + "\n" + block(main_c, "static void load_longshot_env(void) {")
+    fn = (block(main_c, "static int env_line_allowed(") + "\n" + "static char from_file[256][128];\nstatic int from_file_n;\n" +
+          block(main_c, "static void env_lines(") + "\n" + block(main_c, "static void load_longshot_env(void) {"))
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)

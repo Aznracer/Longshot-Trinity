@@ -677,6 +677,48 @@ uintptr_t hos_ps5_exe_base(void) {
     return (uintptr_t)__executable_start;
 }
 
+/* ---- Remote Play at the start: whether a Remote Play session (Sony's app, Chiaki) is connected as the title starts, so that
+   longshot_env_remote.txt's lines go over longshot_env.txt's (host/hos_main.c). The library is loaded here, by the kernel's
+   loader, not linked: a title that cannot load it still starts, as not connected. HOS_PS5_REMOTE=1 or 0 (longshot_env.txt) says
+   so without asking. Asked once, at the start: a session joined or left later changes nothing until the next start ---- */
+int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, uint32_t flags, const void *opt, int *res);
+int sceKernelDlsym(int handle, const char *name, void **addr);
+int sceUserServiceInitialize(const void *params);
+int sceUserServiceGetInitialUser(int32_t *user_id);
+int hos_ps5_remote_play(void) {
+    const char *e = getenv("HOS_PS5_REMOTE");
+    if (e && *e) {
+        const int on = e[0] == '1' || e[0] == 'y' || e[0] == 'Y' || !strcasecmp(e, "on") || !strcasecmp(e, "true");
+        fprintf(stderr, "[ps5] remote play: %s (HOS_PS5_REMOTE=%s)\n", on ? "taken as connected" : "taken as not connected", e);
+        return on;
+    }
+    static const char *const paths[] = {"/system/common/lib/libSceRemoteplay.sprx", "/system/priv/lib/libSceRemoteplay.sprx"};
+    int handle = -1;
+    for (size_t i = 0; i < sizeof paths / sizeof *paths && handle < 0; i++) handle = sceKernelLoadStartModule(paths[i], 0, NULL, 0, NULL, NULL);
+    if (handle < 0) {
+        fprintf(stderr, "[ps5] remote play: its library did not load (%#x): taken as not connected\n", (unsigned)handle);
+        return 0;
+    }
+    int (*initialize)(void *, size_t) = NULL;
+    int (*connection)(int32_t, int *) = NULL;
+    (void)sceKernelDlsym(handle, "sceRemoteplayInitialize", (void **)&initialize);
+    if (sceKernelDlsym(handle, "sceRemoteplayGetConnectionStatus", (void **)&connection) < 0 || !connection) {
+        fprintf(stderr, "[ps5] remote play: no sceRemoteplayGetConnectionStatus in its library: taken as not connected\n");
+        return 0;
+    }
+    static uint64_t work[4096];   /* (32 KB: the library's own work area; a game gives it 6 KB) */
+    const int ri = initialize ? initialize(work, sizeof work) : 0;
+    (void)sceUserServiceInitialize(NULL);
+    int32_t user = -1;
+    const int ru = sceUserServiceGetInitialUser(&user);
+    int status = -1;
+    const int rs = ru < 0 ? -1 : connection(user, &status);
+    const int on = rs >= 0 && status == 1;   /* (1: connected; 0: not) */
+    fprintf(stderr, "[ps5] remote play: %s (status %d for user %#x; initialize %#x, user %#x, status call %#x)\n",
+            on ? "connected" : "not connected", status, (unsigned)user, (unsigned)ri, (unsigned)ru, (unsigned)rs);
+    return on;
+}
+
 /* ---- the end: the shell closes the title (exit() and _exit are a crash report) ---- */
 void hos_ps5_mic_end(void);   /* (host/ps5/hos_sdl_ps5.c: the microphone's port closed, its thread ended; HOS_PS5_MIC=1) */
 void hos_ps5_exit(int code) {
