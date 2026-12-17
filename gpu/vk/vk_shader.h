@@ -55,6 +55,9 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
 /// A translated program variant: its stages, in descriptor order. The pipeline layout and pipelines made for it live
 /// in vk_pipeline.cpp (keyed by key).
 struct Program {
+    // (Longshot Trinity, from PC Longshot bda37021b) program_ubo_delta_safe's answer, worked out once (-1: not yet): it walked
+    // every stage's descriptor lists at each draw's descriptor build
+    mutable std::atomic<int8_t> ubo_delta_safe{-1};
     uint64_t key = 0;
     bool compute = false, failed = false;
     std::atomic<bool> ready{false};   // translated (graphics programs are translated on a worker: vk_jobs.h)

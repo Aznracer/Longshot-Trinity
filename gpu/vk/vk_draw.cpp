@@ -5518,7 +5518,9 @@ void tex_desc_memo_begin_recording() {
 VkSampler tex_desc_zero_sampler(bool is_depth) { return sampler_for(0, is_depth, false); }
 
 bool program_ubo_delta_safe(const Program& p) {
-    if (p.stages.size() > 8) return false;
+    // (Longshot Trinity, from PC Longshot bda37021b: worked out once a program, not at each draw)
+    const int8_t cached = p.ubo_delta_safe.load(std::memory_order_relaxed);
+    if (cached >= 0) return cached != 0;
     auto bad_tex = [](const auto& list) {
         for (const auto& d : list) {
             if (d.cbuf_index >= 3 || d.handle_program != ~0U) return true;
@@ -5527,21 +5529,27 @@ bool program_ubo_delta_safe(const Program& p) {
         }
         return false;
     };
-    for (const Stage& st : p.stages) {
-        if (st.nvn_stage == 5 || st.nvn_stage < 0 || st.nvn_stage >= 8) return false;
-        const Shader::Info& info = st.info;
-        if (info.native_global_bounds) return false;
-        for (const auto& d : info.storage_buffers_descriptors) {
-            if (d.is_written || d.cbuf_index >= 3 || (d.cbuf_index == 0 && d.cbuf_offset == 0xff0) ||
-                Shader::IsSimTurfStorage(d))
+    const auto work = [&]() -> bool {
+        if (p.stages.size() > 8) return false;
+        for (const Stage& st : p.stages) {
+            if (st.nvn_stage == 5 || st.nvn_stage < 0 || st.nvn_stage >= 8) return false;
+            const Shader::Info& info = st.info;
+            if (info.native_global_bounds) return false;
+            for (const auto& d : info.storage_buffers_descriptors) {
+                if (d.is_written || d.cbuf_index >= 3 || (d.cbuf_index == 0 && d.cbuf_offset == 0xff0) ||
+                    Shader::IsSimTurfStorage(d))
+                    return false;
+            }
+            if (bad_tex(info.texture_buffer_descriptors) || bad_tex(info.image_buffer_descriptors) ||
+                bad_tex(info.texture_descriptors))
                 return false;
+            if (!info.image_descriptors.empty()) return false;
         }
-        if (bad_tex(info.texture_buffer_descriptors) || bad_tex(info.image_buffer_descriptors) ||
-            bad_tex(info.texture_descriptors))
-            return false;
-        if (!info.image_descriptors.empty()) return false;
-    }
-    return true;
+        return true;
+    };
+    const bool ok = work();
+    p.ubo_delta_safe.store(ok ? 1 : 0, std::memory_order_relaxed);
+    return ok;
 }
 
 void build_descriptors(const NvnState& s, const Program& p) {

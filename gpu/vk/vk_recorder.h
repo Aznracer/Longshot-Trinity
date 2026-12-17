@@ -823,6 +823,32 @@ struct PodPushConstants { VkCommandBuffer cb; VkPipelineLayout layout; VkShaderS
 struct PodBindVertexBuffers2 { VkCommandBuffer cb; uint32_t first, n; uint8_t has_bufs, has_offs, has_sizes, has_strides; };
 struct PodCountArray { VkCommandBuffer cb; uint32_t n; uint8_t has_data; };
 struct PodFirstCountArray { VkCommandBuffer cb; uint32_t first, n; uint8_t has_data; };
+// (Longshot Trinity, from PC Longshot bda37021b) push descriptors as POD packets: the writes' fields and their arrays copied in
+// the packet, no closure and no allocation (build_descriptors' pushes were the slow kind at every draw)
+struct PodPushDescriptorSet { VkCommandBuffer cb; VkPipelineLayout layout; VkPipelineBindPoint bp; uint32_t set, n, ptr_mask; };
+struct PodWriteDesc { uint32_t dstBinding, dstArrayElement, descriptorCount; VkDescriptorType descriptorType; };
+struct PodPushDescriptorTemplate { VkCommandBuffer cb; VkDescriptorUpdateTemplate tpl; VkPipelineLayout layout; uint32_t set, size; };
+static_assert(sizeof(PodPushDescriptorSet) % 8 == 0 && sizeof(PodWriteDesc) % 8 == 0 && sizeof(PodPushDescriptorTemplate) % 8 == 0);
+
+/// Which of a write's three arrays the driver reads, by its type (the other two are ignored, and left null in the copy); 0: a type
+/// the packer does not know (inline uniform blocks, acceleration structures: their data is in pNext)
+inline int write_kind(VkDescriptorType t) {
+    switch (t) {
+    case VK_DESCRIPTOR_TYPE_SAMPLER:
+    case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+    case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+    case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: return 1;
+    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: return 2;
+    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: return 3;
+    default: return 0;
+    }
+}
+
 
 #ifndef RX_EXIT_DLL
 inline void dispatch_fast(const Packet* p) {
@@ -957,6 +983,38 @@ inline void dispatch_fast(const Packet* p) {
         const auto* h = reinterpret_cast<const PodFirstCountArray*>(p + 1);
         ::vkx::vkCmdSetColorWriteMaskEXT(h->cb, h->first, h->n,
                                          h->has_data ? reinterpret_cast<const VkColorComponentFlags*>(h + 1) : nullptr);
+        break;
+    }
+    case OP_vkCmdPushDescriptorSetKHR: {
+        const auto* h = reinterpret_cast<const PodPushDescriptorSet*>(p + 1);
+        const auto* wd = reinterpret_cast<const PodWriteDesc*>(h + 1);
+        const uint8_t* src = reinterpret_cast<const uint8_t*>(wd + h->n);
+        VkWriteDescriptorSet ws[32];
+        for (uint32_t i = 0; i < h->n; i++) {
+            ws[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, wd[i].dstBinding,
+                     wd[i].dstArrayElement, wd[i].descriptorCount, wd[i].descriptorType, nullptr, nullptr, nullptr};
+            if (!(h->ptr_mask & (1u << i))) continue;
+            switch (write_kind(wd[i].descriptorType)) {
+            case 1:
+                ws[i].pImageInfo = reinterpret_cast<const VkDescriptorImageInfo*>(src);
+                src += static_cast<size_t>(wd[i].descriptorCount) * sizeof(VkDescriptorImageInfo);
+                break;
+            case 2:
+                ws[i].pBufferInfo = reinterpret_cast<const VkDescriptorBufferInfo*>(src);
+                src += static_cast<size_t>(wd[i].descriptorCount) * sizeof(VkDescriptorBufferInfo);
+                break;
+            default:
+                ws[i].pTexelBufferView = reinterpret_cast<const VkBufferView*>(src);
+                src += static_cast<size_t>(wd[i].descriptorCount) * sizeof(VkBufferView);
+                break;
+            }
+        }
+        ::vkx::vkCmdPushDescriptorSetKHR(h->cb, h->bp, h->layout, h->set, h->n, ws);
+        break;
+    }
+    case OP_vkCmdPushDescriptorSetWithTemplateKHR: {
+        const auto* h = reinterpret_cast<const PodPushDescriptorTemplate*>(p + 1);
+        ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(h->cb, h->tpl, h->layout, h->set, static_cast<const void*>(h + 1));
         break;
     }
     default: recorder_fatal("unexpected fast_pod op");
@@ -1873,30 +1931,52 @@ RX_REC_PACKER void pk_vkCmdPushConstants(VkCommandBuffer cb, VkPipelineLayout la
 }
 inline constexpr auto& rx_vkCmdPushConstants = Route<::vkx::vkCmdPushConstants, pk_vkCmdPushConstants>::call;
 
-/// Which of a write's three arrays the driver reads, by its type (the other two are ignored, and left null in the copy); 0: a type
-/// the packer does not know (inline uniform blocks, acceleration structures: their data is in pNext)
-inline int write_kind(VkDescriptorType t) {
-    switch (t) {
-    case VK_DESCRIPTOR_TYPE_SAMPLER:
-    case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
-    case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-    case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: return 1;
-    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
-    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
-    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
-    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC: return 2;
-    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
-    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: return 3;
-    default: return 0;
-    }
-}
-
 RX_REC_PACKER void pk_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t set, uint32_t n,
                                          const VkWriteDescriptorSet* w) {
     for (uint32_t i = 0; i < n; i++)
         if (w[i].pNext || !write_kind(w[i].descriptorType))
             return fallback([&] { ::vkx::vkCmdPushDescriptorSetKHR(cb, bp, layout, set, n, w); });
+    if (n > 0 && n <= 32 && w) {   // (the POD packet: PodPushDescriptorSet, from PC Longshot bda37021b)
+        size_t data_bytes = 0;
+        uint32_t ptr_mask = 0;
+        bool pod_ok = true;
+        for (uint32_t i = 0; i < n; i++) {
+            if (w[i].sType != VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET || w[i].dstSet != VK_NULL_HANDLE || w[i].descriptorCount > 4096) {
+                pod_ok = false;
+                break;
+            }
+            const int k = write_kind(w[i].descriptorType);
+            const size_t elem = k == 1 ? sizeof(VkDescriptorImageInfo) : k == 2 ? sizeof(VkDescriptorBufferInfo) : sizeof(VkBufferView);
+            const bool has = k == 1 ? w[i].pImageInfo != nullptr : k == 2 ? w[i].pBufferInfo != nullptr : w[i].pTexelBufferView != nullptr;
+            if (has) ptr_mask |= 1u << i;
+            if (has && w[i].descriptorCount) data_bytes += static_cast<size_t>(w[i].descriptorCount) * elem;
+        }
+        if (pod_ok) {
+            const size_t hdr_bytes = sizeof(Packet) + sizeof(PodPushDescriptorSet) + static_cast<size_t>(n) * sizeof(PodWriteDesc);
+            const size_t need = (hdr_bytes + data_bytes + alignof(Packet) - 1) & ~(alignof(Packet) - 1);
+            Recorder* g = nullptr;
+            if (Packet* hdr = begin_fast(g, need)) {
+                auto* h = reinterpret_cast<PodPushDescriptorSet*>(hdr + 1);
+                *h = PodPushDescriptorSet{cb, layout, bp, set, n, ptr_mask};
+                auto* wd = reinterpret_cast<PodWriteDesc*>(h + 1);
+                uint8_t* dst = reinterpret_cast<uint8_t*>(wd + n);
+                for (uint32_t i = 0; i < n; i++) {
+                    wd[i] = PodWriteDesc{w[i].dstBinding, w[i].dstArrayElement, w[i].descriptorCount, w[i].descriptorType};
+                    if (!(ptr_mask & (1u << i)) || !w[i].descriptorCount) continue;
+                    const int k = write_kind(w[i].descriptorType);
+                    const void* from = k == 1 ? static_cast<const void*>(w[i].pImageInfo)
+                                     : k == 2 ? static_cast<const void*>(w[i].pBufferInfo)
+                                              : static_cast<const void*>(w[i].pTexelBufferView);
+                    const size_t bytes = static_cast<size_t>(w[i].descriptorCount) *
+                                         (k == 1 ? sizeof(VkDescriptorImageInfo) : k == 2 ? sizeof(VkDescriptorBufferInfo) : sizeof(VkBufferView));
+                    std::memcpy(dst, from, bytes);
+                    dst += bytes;
+                }
+                finish_fast(g, hdr, OP_vkCmdPushDescriptorSetKHR, need);
+                return;
+            }
+        }
+    }
     Enc e;
     VkWriteDescriptorSet* c = n ? e.alloc<VkWriteDescriptorSet>(n) : nullptr;
     for (uint32_t i = 0; c && i < n; i++) {   // (no memory: emit makes the direct call)
@@ -1921,6 +2001,10 @@ RX_REC_PACKER void pk_vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer cb, 
     g_template_bytes = 0;
     if (!data || !n)
         return fallback([&] { ::vkx::vkCmdPushDescriptorSetWithTemplateKHR(cb, tpl, layout, set, data); });
+    if (n <= (1u << 20) &&   // (the POD packet, from PC Longshot bda37021b)
+        try_fast_arr(OP_vkCmdPushDescriptorSetWithTemplateKHR, PodPushDescriptorTemplate{cb, tpl, layout, set, static_cast<uint32_t>(n)},
+                     static_cast<const uint8_t*>(data), static_cast<uint32_t>(n)))
+        return;
     Enc e;
     const void* c = e.dup_bytes(data, n);
     e.emit(OP_vkCmdPushDescriptorSetWithTemplateKHR,
