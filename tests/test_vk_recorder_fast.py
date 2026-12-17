@@ -118,6 +118,18 @@ F(vkCmdSetColorWriteMaskEXT, (VkCommandBuffer cb, uint32_t first, uint32_t n, co
 F(vkCmdSetLineWidth, (VkCommandBuffer cb, float w), handle(cb), put(w);)
 F(vkCmdFillBuffer, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkDeviceSize s, uint32_t d), handle(cb), handle(b), put(o), put(s), put(d);)
 F(vkCmdSetViewport, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport* v), handle(cb), put(first); each(v, n, [](const VkViewport& x) { L(x); });)
+F(vkCmdPushDescriptorSetKHR, (VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet* w),
+  handle(cb), put(bp), handle(l), put(set), put(n);
+  for (uint32_t i = 0; i < n; i++) {
+      put(w[i].dstBinding), put(w[i].dstArrayElement), put(w[i].descriptorCount), put(w[i].descriptorType);
+      for (uint32_t j = 0; j < w[i].descriptorCount; j++) {
+          if (w[i].pImageInfo) handle(w[i].pImageInfo[j].sampler), handle(w[i].pImageInfo[j].imageView), put(w[i].pImageInfo[j].imageLayout);
+          if (w[i].pBufferInfo) handle(w[i].pBufferInfo[j].buffer), put(w[i].pBufferInfo[j].offset), put(w[i].pBufferInfo[j].range);
+          if (w[i].pTexelBufferView) handle(w[i].pTexelBufferView[j]);
+      }
+  })
+F(vkCmdPushDescriptorSetWithTemplateKHR, (VkCommandBuffer cb, VkDescriptorUpdateTemplate t, VkPipelineLayout l, uint32_t set, const void* d),
+  handle(cb), handle(t), handle(l), put(set); raw(d, 24);)
 
 namespace vkx {
 #define RX_FAKE(fn) PFN_##fn fn = Stub<PFN_##fn>::call;
@@ -138,6 +150,7 @@ static void install_fakes() {
     SET_F(vkCmdSetRasterizerDiscardEnable) SET_F(vkCmdPushConstants) SET_F(vkCmdBindVertexBuffers2) SET_F(vkCmdSetViewportWithCount)
     SET_F(vkCmdSetScissorWithCount) SET_F(vkCmdSetColorBlendEnableEXT) SET_F(vkCmdSetColorWriteMaskEXT)
     SET_F(vkCmdSetLineWidth) SET_F(vkCmdFillBuffer) SET_F(vkCmdSetViewport)
+    SET_F(vkCmdPushDescriptorSetKHR) SET_F(vkCmdPushDescriptorSetWithTemplateKHR)
 #undef SET_F
 }
 
@@ -199,6 +212,26 @@ static void emit_all_fast_ops(uint32_t seed, bool do_poison) {
     vkCmdBindVertexBuffers2(cb, 2, 3, vbs, offs, nullptr, nullptr);
     vkCmdBindVertexBuffers2(cb, 0, 0, nullptr, nullptr, nullptr, nullptr);
     if (do_poison) poison(vbs, 16), poison(offs, 16), poison(szs, 16), poison(strs, 16);
+
+    // (Longshot Trinity) push descriptors as POD packets: each array kind, a write with no array, the template's bytes
+    VkDescriptorBufferInfo bi[3] = {{H<VkBuffer>(0xA00 + seed), 0, 256}, {H<VkBuffer>(0xA10 + seed), 256, 64}, {H<VkBuffer>(0xA20), 0, VK_WHOLE_SIZE}};
+    VkDescriptorImageInfo ii[2] = {{H<VkSampler>(0xC0), H<VkImageView>(0xD0 + seed), VK_IMAGE_LAYOUT_GENERAL},
+                                   {H<VkSampler>(0xC1), H<VkImageView>(0xD1), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkBufferView tv[1] = {H<VkBufferView>(0xE0 + seed)};
+    VkWriteDescriptorSet ws[5] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, bi, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ii, nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, nullptr, nullptr, tv},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 3, 1, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, bi + 1, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4, 0, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, nullptr, nullptr}};
+    vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, lay, 0, 5, ws);
+    vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, lay, 1, 1, ws + 3);
+    if (do_poison) poison(bi, 3), poison(ii, 2), poison(tv, 1), poison(ws, 5);
+    uint8_t td[24];
+    for (int i = 0; i < 24; i++) td[i] = (uint8_t)(i * 3 + seed);
+    rec::g_template_bytes = 24;
+    vkCmdPushDescriptorSetWithTemplateKHR(cb, H<VkDescriptorUpdateTemplate>(0xF0), lay, 1, td);
+    if (do_poison) poison(td, 24);
 
     VkViewport vps[16];
     VkRect2D scs[16];
