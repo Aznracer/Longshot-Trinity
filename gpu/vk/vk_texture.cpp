@@ -146,8 +146,17 @@ static uint32_t ps5_gov_cap() {
         const char *hi = getenv("RX_VK_TEX_GOV_HIGH_MB"), *fl = getenv("HOS_PS5_MEM_FLOOR_MB");
         tex_gov::Lines l{ps5_gov_low(), (uint64_t)(hi ? atoll(hi) : 1000) << 20, (uint64_t)(fl && *fl ? atoll(fl) : 192) << 20};
         if (l.high < l.low) l.high = l.low;
-        logf("vk: textures' governor (RX_VK_TEX_GOV): own size above %llu MiB free, back up from %llu, the floor at %llu",
-             (unsigned long long)(l.low >> 20), (unsigned long long)(l.high >> 20), (unsigned long long)(l.floor >> 20));
+        // (v42: back up a level a second, while it falls no faster than an eighth of the span, and straight to its own size
+        // from half the span above the high line: RX_VK_TEX_GOV_UP_MS, RX_VK_TEX_GOV_FALL_DIV, RX_VK_TEX_GOV_FULL_MB (0: a
+        // level at a time))
+        const char *up = getenv("RX_VK_TEX_GOV_UP_MS"), *fd = getenv("RX_VK_TEX_GOV_FALL_DIV"), *full = getenv("RX_VK_TEX_GOV_FULL_MB");
+        l.up_ms = up && *up ? std::max(100ll, atoll(up)) : 1000;
+        l.fall_div = fd && *fd ? (unsigned)std::max(1, atoi(fd)) : 8;
+        l.full = full && *full ? (uint64_t)atoll(full) << 20 : l.high + (l.high - std::min(l.high, l.floor)) / 2;
+        logf("vk: textures' governor (RX_VK_TEX_GOV): own size above %llu MiB free, back up from %llu (a level each %lld ms, "
+             "straight to its own size from %llu), the floor at %llu",
+             (unsigned long long)(l.low >> 20), (unsigned long long)(l.high >> 20), l.up_ms, (unsigned long long)(l.full >> 20),
+             (unsigned long long)(l.floor >> 20));
         return l;
     }();
     const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

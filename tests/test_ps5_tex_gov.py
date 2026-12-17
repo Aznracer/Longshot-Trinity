@@ -30,6 +30,10 @@ static_assert(step(Gov{4, 0}, 800 * M, 0, 2999, G).level == 4 && step(Gov{4, 0},
 static_assert(step(Gov{3, 0}, 999 * M, 0, 9000, G).level == 3 && step(Gov{3, 0}, 1000 * M, 0, 2999, G).level == 3, "back up only from the high line, after three seconds");
 static_assert(step(Gov{3, 0}, 1000 * M, 0, 3000, G).level == 2 && step(Gov{1, 0}, 1200 * M, 0, 3000, G).level == 0, "a level at a time");
 static_assert(step(Gov{2, 0}, 1200 * M, 50 * MS, 9000, G).level == 2, "not back up while it falls");
+constexpr Lines Q{500 * M, 800 * M, 192 * M, 1000, 8, 1104 * M};
+static_assert(step(Gov{3, 0}, 900 * M, 0, 999, Q).level == 3 && step(Gov{3, 0}, 900 * M, 0, 1000, Q).level == 2, "v42: a level each second");
+static_assert(step(Gov{3, 0}, 1200 * M, 30 * MS, 1000, Q).level == 0, "v42: from the full line straight to its own size, the game's churn let by");
+static_assert(step(Gov{2, 0}, 1200 * M, 60 * MS, 5000, Q).level == 2, "v42: not while it falls faster than an eighth of the span");
 static_assert(cap_of(0) == 0 && cap_of(1) == 512 && cap_of(2) == 256 && cap_of(3) == 128 && cap_of(4) == 32, "the levels' caps");
 static_assert(larger(256, 128) && larger(0, 512) && !larger(128, 128) && !larger(128, 256) && !larger(0, 0), "made again larger only above the cap it was made under");
 static_assert(smaller(128, 0, 4 * M, 1) && smaller(128, 512, 1 * M, 1) && smaller(32, 128, 80 * 1024, 1), "a larger one is made again under the cap");

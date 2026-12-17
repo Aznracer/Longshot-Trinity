@@ -21,8 +21,17 @@ struct Gov {
     unsigned level = 0;        // 0: its own size, 1: 512, 2: 256, 3: 128, 4: 32
     long long since_ms = 0;    // when the level last changed, or danger was last seen
 };
-struct Lines { unsigned long long low, high, floor; };
 constexpr long long kAheadS = 2, kDownMs = 300, kUpMs = 3000;
+// (Longshot Trinity v42) up_ms: how long between levels back up; fall_div: back up while it falls no faster than the span over
+// this; full: from this much free straight back to its own size (0: a level at a time). The PS5's own (vk_texture.cpp): 1 s,
+// an eighth, and half the span above the high line. Kokiri Forest's road took ~30 s to come back from 128 a level each 3 s,
+// the game's own taking and giving back reading as a fall over the span's 64th at most of the readings)
+struct Lines {
+    unsigned long long low, high, floor;
+    long long up_ms = kUpMs;
+    unsigned fall_div = 64;
+    unsigned long long full = 0;
+};
 constexpr unsigned cap_of(unsigned level) { return level == 0 ? 0u : level == 1 ? 512u : level == 2 ? 256u : level == 3 ? 128u : 32u; }
 /// The governor's next state: room bytes free, falling by `fall` bytes a second (negative: coming back), at now_ms
 constexpr Gov step(Gov g, unsigned long long room, long long fall, long long now_ms, Lines l) {
@@ -36,9 +45,10 @@ constexpr Gov step(Gov g, unsigned long long room, long long fall, long long now
         if (g.level < 3 && now_ms - g.since_ms >= kDownMs) return Gov{g.level + 1, now_ms};
         return g;
     }
-    if (g.level == 4 && now_ms - g.since_ms >= kUpMs) return Gov{3, now_ms};   // (out of the last quarter: 128 again)
-    if (g.level > 0 && g.level < 4 && room >= l.high && fall <= (long long)(span / 64) && now_ms - g.since_ms >= kUpMs)
-        return Gov{g.level - 1, now_ms};
+    if (g.level == 4 && now_ms - g.since_ms >= l.up_ms) return Gov{3, now_ms};   // (out of the last quarter: 128 again)
+    if (g.level > 0 && g.level < 4 && room >= l.high && fall <= (long long)(span / (l.fall_div ? l.fall_div : 64)) &&
+        now_ms - g.since_ms >= l.up_ms)
+        return Gov{l.full && room >= l.full ? 0u : g.level - 1, now_ms};
     return g;
 }
 /// Whether one made under the cap `made` is made again now that the cap is `now` (0: none)
