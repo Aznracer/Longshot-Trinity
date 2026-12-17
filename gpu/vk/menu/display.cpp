@@ -105,11 +105,12 @@ const char* hn_vsync(int v, int variant) {
 const char* tx_filter(int v) { return display_filter_needed() ? display_upscale_text(v) : "Not needed (window = output)"; }
 /// The Window scaling filter: its filter, or that none is needed at this window's size
 const char* hn_filter(int v, int variant) {
-    static const char* const t[] = {"The plain copy.", "Sharper.", "Sharper still; can ring on edges."};
+    static const char* const t[] = {"The plain copy.", "Sharper.", "Sharper still; can ring on edges.",
+                                    "AMD FSR 1: edges kept smooth and sharp as it scales up, without ringing."};
     static const char* const none = "The window is the Output resolution's size: nothing to scale. The choice is kept for "
                                     "another size.";
-    if (variant < 0) return display_filter_needed() ? t[std::clamp(v, 0, 2)] : none;
-    return variant == 0 ? t[std::clamp(v, 0, 2)] : variant == 1 ? none : nullptr;
+    if (variant < 0) return display_filter_needed() ? t[std::clamp(v, 0, 3)] : none;
+    return variant == 0 ? t[std::clamp(v, 0, 3)] : variant == 1 ? none : nullptr;
 }
 } // namespace
 
@@ -144,7 +145,7 @@ MENU_MODULE(display) {
               .label = "Window scaling filter",
               .help = "How the finished picture is scaled to the window, when its size differs from the Output resolution.",
               .value = &opts.upscale,
-              .lo = 0, .hi = 2,
+              .lo = 0, .hi = 3,
               .text = [](int v) { return std::string(tx_filter(v)); },
               .hint = hn_filter}, menu::after("fullscreen_monitor").order(20));
 }

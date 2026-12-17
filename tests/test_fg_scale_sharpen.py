@@ -9,7 +9,9 @@ fg_scale_pq_comp_spv.h, fg_scale.comp compiled with FG_SCALE_PQ (its destination
 Native HDR), whose destination and dither this checks too. And the scaling filters, the shader's own kernel() compiled as C++
 over its tap range: shrinking (the picture larger than the window), each stretched by the shrink, so detail finer than the
 window can show stays out (it aliased, worse than the plain linear copy, at the picture's own spacing); at stretch 1 the
-4 x 4 Catmull-Rom and Lanczos taps as before.
+4 x 4 Catmull-Rom and Lanczos taps as before. And FSR 1's EASU, the shader's own easu_mix() compiled as C++: a flat picture
+stays as it is, every output stays inside the 2 x 2 nearest (no ringing), and a hard edge scaled up stays steeper than the
+linear filter's.
 
 python -I -B tests/test_fg_scale_sharpen.py [--cxx g++] [--glslang glslangValidator] [--write]
 """
@@ -159,7 +161,7 @@ int main() {
     // (4K, 5K and 1440p pictures in 1440p and 1080p windows: 1.33 to 2.67 picture pixels a window pixel. At the picture's own
     // spacing these were 0.27 to 0.89 of the sine's swing; stretched, 0.02 to 0.27)
     const int sizes[][2] = {{3840, 2560}, {5120, 2560}, {2560, 1920}, {3840, 1920}, {5120, 1920}};
-    for (int mode : {0, 1, 2}) {
+    for (int mode : {0, 1, 2, 3}) {   // (3, FSR 1: Lanczos shrinking)
         pc.mode = mode;
         for (const auto& z : sizes) {
             const float a = shrink_alias(z[0], z[1]);
@@ -168,6 +170,68 @@ int main() {
         }
     }
     std::printf("PASS: shrinking, each filter is stretched and keeps detail finer than the window from aliasing\n");
+}
+'''
+
+
+# (just enough of GLSL's vec2 for easu_mix(), and its inout as C++ references)
+SHIM2 = r'''
+struct vec2 {
+    float x, y;
+    vec2(float a, float b) : x(a), y(b) {}
+};
+static vec2 operator-(vec2 a, vec2 b) { return {a.x - b.x, a.y - b.y}; }
+static vec2 operator*(vec2 a, vec2 b) { return {a.x * b.x, a.y * b.y}; }
+static vec3 operator*(vec3 a, float b) { return a * vec3(b); }
+static vec3& operator+=(vec3& a, vec3 b) { return a = a + b; }
+static float inversesqrt(float v) { return 1.0f / std::sqrt(v); }
+using std::abs;
+'''
+
+EASU = r'''
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
+static unsigned seed = 777;
+static float rnd() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0f; }
+static vec3 rnd3() { return {rnd(), rnd(), rnd()}; }
+static float ch(vec3 v, int i) { return i == 0 ? v.r : i == 1 ? v.g : v.b; }
+// a picture as a function of its pixel, read at the 12 taps around q
+template <class F> static vec3 at(F pic, int qx, int qy, float px, float py) {
+    vec3 t[12];
+    const int off[12][2] = {{0, -1}, {1, -1}, {-1, 0}, {0, 0}, {1, 0}, {2, 0}, {-1, 1}, {0, 1}, {1, 1}, {2, 1}, {0, 2}, {1, 2}};
+    for (int k = 0; k < 12; k++) t[k] = pic(qx + off[k][0], qy + off[k][1]);
+    return easu_mix(vec2(px, py), t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11]);
+}
+int main() {
+    // flat: as it is, anywhere between the pixels
+    for (float v : {0.0f, 0.37f, 1.0f})
+        for (float p : {0.0f, 0.25f, 0.5f, 0.9f}) {
+            const vec3 o = at([&](int, int) { return vec3(v); }, 0, 0, p, 1.0f - p);
+            CHECK(std::fabs(o.r - v) < 1e-5f && std::fabs(o.g - v) < 1e-5f && std::fabs(o.b - v) < 1e-5f);
+        }
+    // noise: inside the lightest and darkest of the 2 x 2 nearest, and finite
+    for (int i = 0; i < 200000; i++) {
+        vec3 t[12];
+        for (vec3& c : t) c = rnd3();
+        const float px = rnd(), py = rnd();
+        const vec3 o = easu_mix(vec2(px, py), t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11]);
+        for (int k = 0; k < 3; k++) {
+            const float lo = std::min({ch(t[3], k), ch(t[4], k), ch(t[7], k), ch(t[8], k)});
+            const float hi = std::max({ch(t[3], k), ch(t[4], k), ch(t[7], k), ch(t[8], k)});
+            CHECK(std::isfinite(ch(o, k)) && ch(o, k) >= lo - 1e-5f && ch(o, k) <= hi + 1e-5f);
+        }
+    }
+    // a hard upright edge (dark left of x = 1, light from it), read a quarter of the way across: nearer the dark side than the
+    // linear filter's 0.25, and three quarters across nearer the light: the edge kept steep
+    auto edge = [](int x, int) { return vec3(x >= 1 ? 0.9f : 0.1f); };
+    const float q1 = at(edge, 0, 0, 0.25f, 0.5f).r, q3 = at(edge, 0, 0, 0.75f, 0.5f).r;
+    const float lin1 = 0.1f + 0.8f * 0.25f, lin3 = 0.1f + 0.8f * 0.75f;
+    if (!(q1 < lin1 - 0.02f && q3 > lin3 + 0.02f)) std::fprintf(stderr, "edge: %.3f %.3f (linear %.3f %.3f)\n", q1, q3, lin1, lin3);
+    CHECK(q1 < lin1 - 0.02f && q3 > lin3 + 0.02f);
+    // a diagonal edge: the same, along its direction
+    auto diag = [](int x, int y) { return vec3(x + y >= 1 ? 0.9f : 0.1f); };
+    const float d0 = at(diag, 0, 0, 0.2f, 0.2f).r, d1 = at(diag, 0, 0, 0.8f, 0.8f).r;
+    CHECK(d0 < 0.5f && d1 > 0.5f);
+    std::printf("PASS: EASU keeps flat light flat, stays inside the 2 x 2 nearest, and keeps edges steeper than linear\n");
 }
 '''
 
@@ -230,6 +294,14 @@ def main():
                                                              "float kernel(", "float reach("))
         cpp.write_text(SHIM + "using std::abs;\nusing std::sin;\nstatic struct { int mode; } pc;\n" + filt + FILTER,
                        encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+        if "if (pc.mode == 3 && all(lessThan(size, vec2(imageSize(dst))))) return easu(uv);" not in block(text, "vec3 filtered("):
+            raise SystemExit("filtered() does not take EASU for FSR 1 where the picture is scaled up")
+        easu = "".join("\nstatic " + block(text, f) for f in ("float easu_luma(", "void easu_set(", "void easu_tap(",
+                                                              "vec3 easu_mix("))
+        easu = re.sub(r"inout (float|vec2|vec3) ", r"\1& ", easu)
+        cpp.write_text(SHIM + SHIM2 + easu + EASU, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
         glslang = shutil.which(a.glslang)

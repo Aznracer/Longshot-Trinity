@@ -183,7 +183,7 @@ bool filter_needed() {
                                         (unsigned)v & 0xffff);
 }
 const char* tx_upscale(int v) {
-    static const char* t[] = {"Off", "Catmull-Rom", "Lanczos"};
+    static const char* t[] = {"Off", "Catmull-Rom", "Lanczos", "FSR 1"};
     if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];   // (a setting past the row: the label, not the next bytes)
     return t[v];
 }
@@ -4457,6 +4457,8 @@ void menu_init() {
     if (const char* e = getenv("RX_VK_UPSCALE"))
         for (Row& r : rows)
             if (r.value == &opts.upscale) env_override(r.value, std::min(std::max(atoi(e), r.lo), r.hi));
+    // (the Sharpness row for this run, 0 to 100: RX_VK_SHARPNESS, as RX_VK_UPSCALE is the filter's)
+    if (const char* e = getenv("RX_VK_SHARPNESS"); e && *e) env_override(&opts.sharpness, std::min(std::max(atoi(e), 0), 100));
     if (const char* e = getenv("HOS_REALTIME_STEP")) env_override(&opts.realtime, !env_value_off(e));
     if (const char* e = getenv("HOS_DYNRES")) env_override(&opts.resolution, env_value_off(e) ? 1 : 0);
     if (const char* e = getenv("HOS_SKIP_OPENING"); e && menu_game_value(HOS_OPT_SKIP_OPENING))   // (the game's row)
