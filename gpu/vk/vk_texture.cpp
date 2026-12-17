@@ -136,6 +136,7 @@ static uint64_t ps5_gov_low() {
     return v;
 }
 static std::atomic<uint64_t> ps5_gov_high_b{0};   // (v0.8.47: the governor's high line, for the restore pass)
+static std::atomic<long long> ps5_gov_fall{0};      // (v0.8.49: the governor's last fall, bytes a second, for the restore pass)
 static uint32_t ps5_gov_cap() {
     static std::mutex mu;
     static tex_gov::Gov g;
@@ -176,6 +177,7 @@ static uint32_t ps5_gov_cap() {
         if (now > times[old]) fall = (long long)(((double)rooms[old] - (double)room) * 1000.0 / (double)(now - times[old]));
     }
     rooms[ring_n % 10] = room, times[ring_n % 10] = now, ring_n++, at_ms = now;
+    ps5_gov_fall.store(fall, std::memory_order_relaxed);
     const tex_gov::Gov was = g;
     g = tex_gov::step(g, room, fall, now, lines);
     if (g.level != was.level) {
@@ -8649,7 +8651,12 @@ void texture_frame(uint64_t completed) {
                                               : 0;
     const uint64_t above = restore_above ? restore_above
                                          : (ps5_gov_low() + std::max(ps5_gov_low(), ps5_gov_high_b.load(std::memory_order_relaxed))) / 2;
-    if (gov ? gov_cap != 32 && gov_cap != 128 && hos_ps5_direct_room() >= above
+    // (v0.8.49: and only while the free memory is not falling faster than 16 MiB/s (RX_VK_TEX_RESTORE_FALL_MB): opening the map
+    // in Kokiri Forest took textures from 2.5 to 3.0 GB in ten seconds, made again at their own size as the memory fell, and the
+    // title closed at the floor)
+    static const long long restore_fall = (long long)(getenv("RX_VK_TEX_RESTORE_FALL_MB") ? atoll(getenv("RX_VK_TEX_RESTORE_FALL_MB")) : 16) << 20;
+    if (gov ? gov_cap != 32 && gov_cap != 128 && hos_ps5_direct_room() >= above &&
+                  ps5_gov_fall.load(std::memory_order_relaxed) <= restore_fall
             : hos_ps5_direct_room() > ps5_tex_reserve() / 4 * 5) {
         int n = 0, live = 0;
         // (Longshot Trinity v44) and one the GPU may still be reading, two a pass at most (RX_VK_TEX_RESTORE_LIVE, 2; 0: none, as
