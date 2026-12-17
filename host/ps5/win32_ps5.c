@@ -71,8 +71,13 @@ static uint8_t *unit_state;                   /* GUEST_UNITS bytes, made with th
 static uint8_t *unit_ahead;                   /* (HOS_PS5_ZERO_SCAN) 1: backed by hos_ps5_commit_now, not by a touch */
 static int64_t *unit_phys;                    /* a committed unit's direct memory (for its decommit) */
 static int64_t *free_units;                   /* direct memory of decommitted units, taken first by the next commits */
-static uint32_t *unit_pin;                    /* (v38 reclaim) backed for the GPU (all ones: for good) or a file read or write (until that second) */
-static uint8_t *unit_zero_seen;               /* (v38 reclaim) passes in a row that found the unit all zeros */
+/* (v38 reclaim) backed for the GPU (all ones: for good) or a file read or write (until that second); passes in a row that
+   found the unit all zeros. Static (v39): there from the first commit on, whatever starts first (v38 made them with the window,
+   after the reclaim had looked for them, and it was off) */
+static uint32_t unit_pin_table[GUEST_UNITS];
+static uint8_t unit_zero_seen_table[GUEST_UNITS];
+static uint32_t *const unit_pin = unit_pin_table;
+static uint8_t *const unit_zero_seen = unit_zero_seen_table;
 static volatile uintptr_t reclaim_lo = UINTPTR_MAX, reclaim_hi;   /* (v38 reclaim) the run being given back now: read-only meanwhile */
 static size_t free_count, free_cap;
 static int window_reserved;
@@ -87,9 +92,6 @@ static int reserve_window(void) {
     unit_state = calloc(GUEST_UNITS, 1);
     unit_phys = calloc(GUEST_UNITS, sizeof *unit_phys);
     if (!unit_state || !unit_phys) return 0;
-    unit_pin = calloc(GUEST_UNITS, sizeof *unit_pin);   /* (none: zero units are not given back, hos_ps5_reclaim_start) */
-    unit_zero_seen = calloc(GUEST_UNITS, 1);
-    if (!unit_pin || !unit_zero_seen) free(unit_pin), free(unit_zero_seen), unit_pin = NULL, unit_zero_seen = NULL;
     for (uintptr_t at = HOS_PS5_GUEST_LO; at < HOS_PS5_GUEST_HI; at += PIECE) {
         const int r = ps5_vrange_reserve_at((void *)at, PIECE);
         if (r) {
@@ -266,7 +268,7 @@ int hos_ps5_decommit(void *addr, size_t size) {
         }
         for (uint64_t k = 0; k < n; k++) {
             __atomic_store_n(&unit_state[u + k], U_RESERVED, __ATOMIC_RELEASE);
-            if (unit_pin) unit_pin[u + k] = 0, unit_zero_seen[u + k] = 0;
+            unit_pin[u + k] = 0, unit_zero_seen[u + k] = 0;
         }
         void *place = (void *)at;
         if (sceKernelMunmap(place, n * UNIT) != 0 ||
@@ -363,7 +365,7 @@ static int commit_pinned(void *addr, size_t size, uint32_t until) {
     const uintptr_t a = (uintptr_t)addr;
     if (!size || !in_window(a, a + size)) return 1;
     pthread_mutex_lock(&window_lock);
-    if (window_reserved && unit_pin)
+    if (window_reserved)
         for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
             if (unit_pin[u] != UINT32_MAX && (until == UINT32_MAX || until > unit_pin[u])) unit_pin[u] = until;
     if (window_reserved && unit_ahead)   /* (HOS_PS5_ZERO_SCAN: the units backed here before the game touched them) */
@@ -1587,10 +1589,11 @@ static void *reclaim_main(void *unused) {
 }
 static void hos_ps5_reclaim_start(void) {
     const char *e = getenv("HOS_PS5_RECLAIM");
-    if ((e && !strcmp(e, "0")) || !unit_pin) {
-        fprintf(stderr, "[ps5] guest reclaim: off%s\n", unit_pin ? " (HOS_PS5_RECLAIM=0)" : " (no room for its tables)");
+    if (e && !strcmp(e, "0")) {
+        fprintf(stderr, "[ps5] guest reclaim: off (HOS_PS5_RECLAIM=0)\n");
         return;
     }
+    fprintf(stderr, "[ps5] guest reclaim: on, every %s s\n", getenv("HOS_PS5_RECLAIM_SECS") ? getenv("HOS_PS5_RECLAIM_SECS") : "10");
     reclaim_on = 1;
     pthread_t t;
     if (pthread_create(&t, NULL, reclaim_main, NULL) == 0) pthread_detach(t);
