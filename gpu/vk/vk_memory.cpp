@@ -73,6 +73,7 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 #ifdef __PROSPERO__
 extern "C" int hos_ps5_commit_now(void* addr, size_t size);   // (host/ps5/win32_ps5.c)
+extern "C" void hos_ps5_gpu_unpin(void* addr, size_t size);   // (host/ps5/win32_ps5.c, v40)
 #endif
 #include "ubo_ssbo_fast.h"
 
@@ -6059,6 +6060,9 @@ void reap_mirrors() {   // (pools_mu held)
         destroy_import_buffer(dead_imports.front().buffer);
         vkFreeMemory(dev.device, dead_imports.front().memory, nullptr);
         for (VkDeviceMemory m : dead_imports.front().pieces) vkFreeMemory(dev.device, m, nullptr);
+#ifdef __PROSPERO__   // (v40: its guest pages' pin goes with it, for the zero units' reclaim, host/ps5/win32_ps5.c)
+        hos_ps5_gpu_unpin(host->guest_base() + dead_imports.front().lo, (size_t)dead_imports.front().bytes);
+#endif
         st_retired_imports_freed++, st_retired_import_bytes_freed += dead_imports.front().bytes;
         dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);
         dead_imports.pop_front();

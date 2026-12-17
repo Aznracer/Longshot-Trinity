@@ -77,6 +77,9 @@ static int64_t *free_units;                   /* direct memory of decommitted un
 static uint32_t unit_pin_table[GUEST_UNITS];
 static uint8_t unit_zero_seen_table[GUEST_UNITS];
 static uint32_t *const unit_pin = unit_pin_table;
+/* (v40) the renderer's pools over the unit: counted, so a pool's pin goes when the renderer frees its import
+   (hos_ps5_gpu_unpin); v39 pinned them for good, and 700 MiB of zeros stayed in pools long given back */
+static uint16_t unit_gpu_refs[GUEST_UNITS];
 static uint8_t *const unit_zero_seen = unit_zero_seen_table;
 static volatile uintptr_t reclaim_lo = UINTPTR_MAX, reclaim_hi;   /* (v38 reclaim) the run being given back now: read-only meanwhile */
 static size_t free_count, free_cap;
@@ -268,7 +271,7 @@ int hos_ps5_decommit(void *addr, size_t size) {
         }
         for (uint64_t k = 0; k < n; k++) {
             __atomic_store_n(&unit_state[u + k], U_RESERVED, __ATOMIC_RELEASE);
-            unit_pin[u + k] = 0, unit_zero_seen[u + k] = 0;
+            unit_pin[u + k] = 0, unit_zero_seen[u + k] = 0;   /* (a pool's pins are its own: unit_gpu_refs stays) */
         }
         void *place = (void *)at;
         if (sceKernelMunmap(place, n * UNIT) != 0 ||
@@ -366,8 +369,11 @@ static int commit_pinned(void *addr, size_t size, uint32_t until) {
     if (!size || !in_window(a, a + size)) return 1;
     pthread_mutex_lock(&window_lock);
     if (window_reserved)
-        for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
-            if (unit_pin[u] != UINT32_MAX && (until == UINT32_MAX || until > unit_pin[u])) unit_pin[u] = until;
+        for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++) {
+            if (until == UINT32_MAX) {   /* (a pool's: counted, until the renderer frees it) */
+                if (unit_gpu_refs[u] != UINT16_MAX) unit_gpu_refs[u]++;
+            } else if (until > unit_pin[u]) unit_pin[u] = until;
+        }
     if (window_reserved && unit_ahead)   /* (HOS_PS5_ZERO_SCAN: the units backed here before the game touched them) */
         for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
             if (unit_state[u] != U_COMMITTED) unit_ahead[u] = 1;
@@ -377,6 +383,16 @@ static int commit_pinned(void *addr, size_t size, uint32_t until) {
 }
 int hos_ps5_commit_now(void *addr, size_t size) { return commit_pinned(addr, size, UINT32_MAX); }
 int hos_ps5_commit_io(void *addr, size_t size) { return commit_pinned(addr, size, secs_now() + 30); }
+/* (v40, vk_memory.cpp reap_mirrors) a pool's import freed, the GPU past it: its pin on [addr, addr + size) goes. A count at its
+   ceiling stays (more pools than it counts: pinned for good, as before) */
+void hos_ps5_gpu_unpin(void *addr, size_t size) {
+    const uintptr_t a = (uintptr_t)addr;
+    if (!size || !in_window(a, a + size)) return;
+    pthread_mutex_lock(&window_lock);
+    for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
+        if (unit_gpu_refs[u] && unit_gpu_refs[u] != UINT16_MAX) unit_gpu_refs[u]--;
+    pthread_mutex_unlock(&window_lock);
+}
 
 BOOL VirtualFree(void *addr, SIZE_T size, DWORD type) {
     const uintptr_t a = (uintptr_t)addr;
@@ -1543,7 +1559,7 @@ static void *reclaim_main(void *unused) {
         sceKernelUsleep((unsigned)secs * 1000000u);
         if (!window_reserved) continue;
         const double t0 = now_ms();
-        uint64_t given = 0, zero = 0, pinned = 0;
+        uint64_t given = 0, zero = 0, pinned = 0, filed = 0;
         for (uint64_t u = 0; u < GUEST_UNITS; u += RECLAIM_RUN) {
             pthread_mutex_lock(&window_lock);
             const uint32_t now = secs_now();
@@ -1562,7 +1578,8 @@ static void *reclaim_main(void *unused) {
                     }
                     if ((prot & PS5_KERNEL_PROT_CPU_READ) && prot_end >= at + UNIT && unit_all_zero(k)) {
                         zero += UNIT;
-                        if (unit_pin[k] == UINT32_MAX || unit_pin[k] > now) pinned += UNIT, unit_zero_seen[k] = 0;
+                        if (unit_gpu_refs[k]) pinned += UNIT, unit_zero_seen[k] = 0;
+                        else if (unit_pin[k] > now) filed += UNIT, unit_zero_seen[k] = 0;
                         else {
                             if (unit_zero_seen[k] < 2) unit_zero_seen[k]++;
                             take = unit_zero_seen[k] >= 2 && (prot & PS5_KERNEL_PROT_CPU_WRITE);
@@ -1580,9 +1597,10 @@ static void *reclaim_main(void *unused) {
         passes++;
         if (given >= (16ULL << 20) || passes % 6 == 1)
             fprintf(stderr, "[ps5] guest reclaim: %llu MiB of zero units given back in %.0f ms (%llu MiB in all); %llu MiB all zeros "
-                    "now, %llu MiB of it pinned for the GPU or a file; the window keeps %llu MiB for the next commits\n",
+                    "now, %llu MiB of it in the renderer's live pools, %llu MiB in a file's buffer; the window keeps %llu MiB for the next "
+                    "commits\n",
                     (unsigned long long)(given >> 20), now_ms() - t0, (unsigned long long)(all >> 20),
-                    (unsigned long long)((zero - given) >> 20), (unsigned long long)(pinned >> 20),
+                    (unsigned long long)((zero - given) >> 20), (unsigned long long)(pinned >> 20), (unsigned long long)(filed >> 20),
                     (unsigned long long)((uint64_t)free_count * UNIT >> 20));
     }
     return NULL;
