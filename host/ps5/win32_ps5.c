@@ -678,24 +678,13 @@ uintptr_t hos_ps5_exe_base(void) {
 }
 
 /* ---- Remote Play at the start: whether a Remote Play session (Sony's app, Chiaki) is connected as the title starts, so that
-   longshot_env_remote.txt's lines go over longshot_env.txt's (host/hos_main.c). The library is loaded here, by the kernel's
-   loader, not linked: a title that cannot load it still starts, as not connected. HOS_PS5_REMOTE=1 or 0 (longshot_env.txt) says
-   so without asking. Asked once, at the start: a session joined or left later changes nothing until the next start ---- */
-int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, uint32_t flags, const void *opt, int *res);
-int sceKernelDlsym(int handle, const char *name, void **addr);
-int sceUserServiceInitialize(const void *params);
-int sceUserServiceGetInitialUser(int32_t *user_id);
-const char *sceKernelGetFsSandboxRandomWord(void);
+   longshot_env_remote.txt's lines go over longshot_env.txt's (host/hos_main.c). Asked of libSceSystemService, which the title has
+   loaded already: sceSystemServiceGetRemoteplayStatus wrote 1 into its first buffer in a session and 0 on the TV (v0.8.52, the
+   PS5 Pro on 13.60). (libSceRemoteplay itself loads from the sandbox's /<word>/common/lib, but sceKernelDlsym finds none of its
+   functions by name.) Its arguments are not documented: two zeroed buffers, which either form, (int *) or (user, int *), only
+   writes into. HOS_PS5_REMOTE=1 or 0 (longshot_env.txt) says so without asking. Asked once, at the start: a session joined or
+   left later changes nothing until the next start ---- */
 int sceSystemServiceGetRemoteplayStatus(void *a, void *b);
-/* (libSceSystemService's own Remote Play status, which the title has loaded already: logged, not acted on, until its value is
-   known in and out of a session. Its arguments are not documented: two zeroed buffers, which either form, (int *) or
-   (user, int *), only writes into) */
-static void remote_play_system_status(void) {
-    static uint64_t a[8], b[8];
-    const int r = sceSystemServiceGetRemoteplayStatus(a, b);
-    fprintf(stderr, "[ps5] remote play: the system service's status call %#x, buffers %#llx %#llx / %#llx %#llx\n", (unsigned)r,
-            (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)b[0], (unsigned long long)b[1]);
-}
 int hos_ps5_remote_play(void) {
     const char *e = getenv("HOS_PS5_REMOTE");
     if (e && *e) {
@@ -703,48 +692,12 @@ int hos_ps5_remote_play(void) {
         fprintf(stderr, "[ps5] remote play: %s (HOS_PS5_REMOTE=%s)\n", on ? "taken as connected" : "taken as not connected", e);
         return on;
     }
-    remote_play_system_status();
-    /* (a title sees the system's libraries under its sandbox's folder, /<the sandbox's word>/common/lib: /system/common/lib
-       answered 0x80020002, no such file, in v0.8.51) */
-    const char *word = sceKernelGetFsSandboxRandomWord();
-    char paths[5][128];
-    int n = 0;
-    if (word && *word) {
-        snprintf(paths[n++], sizeof paths[0], "/%s/common/lib/libSceRemoteplay.sprx", word);
-        snprintf(paths[n++], sizeof paths[0], "/%s/priv/lib/libSceRemoteplay.sprx", word);
-    }
-    snprintf(paths[n++], sizeof paths[0], "/system/common/lib/libSceRemoteplay.sprx");
-    snprintf(paths[n++], sizeof paths[0], "/system_ex/common_ex/lib/libSceRemoteplay.sprx");
-    snprintf(paths[n++], sizeof paths[0], "/system/priv/lib/libSceRemoteplay.sprx");
-    int handle = -1;
-    char tried[512] = "";
-    for (int i = 0; i < n && handle < 0; i++) {
-        handle = sceKernelLoadStartModule(paths[i], 0, NULL, 0, NULL, NULL);
-        const size_t used = strlen(tried);
-        snprintf(tried + used, sizeof tried - used, "%s%s %#x", used ? ", " : "", paths[i], (unsigned)handle);
-    }
-    fprintf(stderr, "[ps5] remote play: its library: %s\n", tried);
-    if (handle < 0) {
-        fprintf(stderr, "[ps5] remote play: its library did not load: taken as not connected\n");
-        return 0;
-    }
-    int (*initialize)(void *, size_t) = NULL;
-    int (*connection)(int32_t, int *) = NULL;
-    (void)sceKernelDlsym(handle, "sceRemoteplayInitialize", (void **)&initialize);
-    if (sceKernelDlsym(handle, "sceRemoteplayGetConnectionStatus", (void **)&connection) < 0 || !connection) {
-        fprintf(stderr, "[ps5] remote play: no sceRemoteplayGetConnectionStatus in its library: taken as not connected\n");
-        return 0;
-    }
-    static uint64_t work[4096];   /* (32 KB: the library's own work area; a game gives it 6 KB) */
-    const int ri = initialize ? initialize(work, sizeof work) : 0;
-    (void)sceUserServiceInitialize(NULL);
-    int32_t user = -1;
-    const int ru = sceUserServiceGetInitialUser(&user);
-    int status = -1;
-    const int rs = ru < 0 ? -1 : connection(user, &status);
-    const int on = rs >= 0 && status == 1;   /* (1: connected; 0: not) */
-    fprintf(stderr, "[ps5] remote play: %s (status %d for user %#x; initialize %#x, user %#x, status call %#x)\n",
-            on ? "connected" : "not connected", status, (unsigned)user, (unsigned)ri, (unsigned)ru, (unsigned)rs);
+    static uint64_t a[8], b[8];
+    const int r = sceSystemServiceGetRemoteplayStatus(a, b);
+    const int on = r == 0 && (uint32_t)a[0] == 1;
+    fprintf(stderr, "[ps5] remote play: %s (the system service's status call %#x, buffers %#llx %#llx / %#llx %#llx)\n",
+            on ? "connected" : "not connected", (unsigned)r, (unsigned long long)a[0], (unsigned long long)a[1],
+            (unsigned long long)b[0], (unsigned long long)b[1]);
     return on;
 }
 
