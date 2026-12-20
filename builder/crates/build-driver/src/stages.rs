@@ -575,12 +575,9 @@ mod tests {
         }
         let marks = lift::whole::Slim { marks: true, ..lift::whole::Slim::default() };
         assert_eq!(slim(Some("marks")).unwrap(), marks);
-        assert_eq!(slim(Some("marks, slow,sync,summaries")).unwrap(), lift::whole::Slim::ON);
-        assert_eq!(
-            slim(Some("mark_calls")).unwrap(),
-            slim(Some("marks,mark_calls")).unwrap(),
-            "the same code, one key"
-        );
+        assert_eq!(slim(Some("marks, slow,sync,summaries,loop_polls")).unwrap(), lift::whole::Slim::ON);
+        // (Longshot 4.2, #4240: mark_calls is gone, it measured slower; a list naming it is refused, as any unknown part)
+        assert!(slim(Some("mark_calls")).is_err());
         let e = slim(Some("marks,snyc")).unwrap_err().to_string();
         assert!(e.contains("\"snyc\""), "{e}");
     }

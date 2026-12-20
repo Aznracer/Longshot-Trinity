@@ -1,7 +1,7 @@
 //! The passes on functions lowered from assembled instructions (none from the game).
 
 use super::*;
-use mir::{BinOp, Function, Loc, Op, Term, Type};
+use mir::{BinOp, BlockId, Dest, Edge, Function, Loc, Op, Space, Term, Type, Value};
 
 const PC: u64 = 0x8000_0000;
 const STR_X1_X0: u32 = 0xf900_0001; // str x1, [x0]
@@ -49,7 +49,7 @@ fn stores_through_one_register_share_a_mark_over_their_span() {
     let st = share_marks(&mut f);
     f.verify().unwrap();
     assert_eq!(marks(&f), [16], "{f}");
-    assert_eq!(st, MarkStats { stores: 2, groups: 1, grouped: 2 });
+    assert_eq!(st, MarkStats { stores: 2, groups: 1, grouped: 2, sunk: 0 });
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn a_pair_s_store_shares_its_mark_with_the_others() {
     let st = share_marks(&mut f);
     f.verify().unwrap();
     assert_eq!(marks(&f), [32], "{f}");
-    assert_eq!(st, MarkStats { stores: 2, groups: 1, grouped: 2 });
+    assert_eq!(st, MarkStats { stores: 2, groups: 1, grouped: 2, sunk: 0 });
     // (an ordered store before the pair keeps its own mark, the pair alone keeps its own)
     let mut f = lowered(&[Some(STLR_X1_X0), Some(STP_X1_X2_X0_16)]);
     share_marks(&mut f);
@@ -194,13 +194,326 @@ fn a_signed_condition_of_a_compare_in_its_block_is_the_operands_compared() {
     simplify(&mut f);
     f.verify().unwrap();
     assert_eq!(count(&f, |op| matches!(op, Op::Cmp(mir::Pred::Sge, ..))), 0, "{f}");
-    // (the identity itself, for every pair of 8-bit operands: N == V of a - b is a >= b, signed)
+    // (the identity itself, for every pair of 8-bit operands: N == V of a - b is a >= b, signed; of a + k, a >= -k
+    // but for the smallest k)
     for a in i8::MIN..=i8::MAX {
         for b in i8::MIN..=i8::MAX {
             let r = a.wrapping_sub(b);
             let (n, v) = (r < 0, (a ^ r) & (!b ^ r) < 0);
             assert_eq!(n == v, a >= b, "{a} - {b}");
+            let r = a.wrapping_add(b);
+            let (n, v) = (r < 0, (a ^ r) & (b ^ r) < 0);
+            if b != i8::MIN {
+                assert_eq!(n == v, a >= -b, "{a} + {b}");
+            }
         }
+    }
+}
+
+#[test]
+fn a_signed_condition_of_a_cmn_of_a_constant_is_the_operand_compared_with_its_negation() {
+    const CMN_X0_1: u32 = 0xb100_041f; // cmn x0, #1 (cmp x0, #-1)
+    const CMN_W0_1: u32 = 0x3100_041f; // cmn w0, #1
+    const CMN_X0_X1: u32 = 0xab01_001f; // cmn x0, x1
+    const CSET_X2_GE: u32 = 0x9a9f_b7e2; // cset x2, ge
+    const CSET_X2_LT: u32 = 0x9a9f_a7e2; // cset x2, lt
+    for (cmn, ty) in [(CMN_X0_1, mir::Type::I64), (CMN_W0_1, mir::Type::I32)] {
+        for cset in [CSET_X2_GE, CSET_X2_LT] {
+            let mut f = lowered(&[Some(cmn), Some(cset)]);
+            simplify(&mut f);
+            f.verify().unwrap();
+            let minus_one = |v: mir::Value| f.inst(v).op == Op::Const { ty, value: ty.mask() };
+            let sge = count(&f, |op| matches!(*op, Op::Cmp(mir::Pred::Sge, _, k) if minus_one(k)));
+            assert_eq!(sge, 1, "{f}");
+        }
+    }
+    // (a register's negation may wrap: its GE stays the flags' formula)
+    let mut f = lowered(&[Some(CMN_X0_X1), Some(CSET_X2_GE)]);
+    simplify(&mut f);
+    f.verify().unwrap();
+    assert_eq!(count(&f, |op| matches!(op, Op::Cmp(mir::Pred::Sge, ..))), 0, "{f}");
+}
+
+#[test]
+fn polls_stay_on_the_edges_of_cycles_alone() {
+    // b0 -> b1 -> b2 -> b1 (a loop), b1 -> b3 -> b1 too (a second way round), b2 -> b4 -> b2 polled but b4 also only
+    // reached from b2 and back: a cycle; b0 -> b5 -> b0's successor b1 polled (a cold block after the code, back to it:
+    // no way round); b6 polls itself
+    let mut f = Function::new(PC);
+    let b: Vec<_> = std::iter::once(f.start).chain((1..7).map(|i| f.add_block(PC + 4 * i))).collect();
+    let e = |t: usize, poll: bool| Edge::new(Dest::Block(b[t]), poll);
+    let c = f.push(b[0], Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(b[0], Term::Branch { cond: c, then: e(1, false), otherwise: e(5, false) });
+    let c = f.push(b[1], Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(b[1], Term::Branch { cond: c, then: e(2, false), otherwise: e(3, false) });
+    let c = f.push(b[2], Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(b[2], Term::Branch { cond: c, then: e(1, true), otherwise: e(4, false) });
+    f.terminate(b[3], Term::Jump(e(1, true)));
+    let c = f.push(b[4], Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(b[4], Term::Branch { cond: c, then: e(2, true), otherwise: e(6, false) });
+    f.terminate(b[5], Term::Jump(e(1, true)));
+    let c = f.push(b[6], Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(b[6], Term::Branch { cond: c, then: e(6, true), otherwise: Edge::new(Dest::BadTarget(0), false) });
+    f.verify().unwrap();
+    polls_on_cycles(&mut f);
+    let polled = |f: &Function| {
+        let mut p: Vec<(usize, usize)> = f
+            .blocks()
+            .flat_map(|(from, blk)| {
+                blk.term.as_ref().unwrap().edges().into_iter().filter_map(move |e| match e.to {
+                    Dest::Block(t) if e.poll => Some((from.0 as usize, t.0 as usize)),
+                    _ => None,
+                })
+            })
+            .collect();
+        p.sort();
+        p
+    };
+    assert_eq!(polled(&f), [(2, 1), (3, 1), (4, 2), (6, 6)], "{f}");
+}
+
+/// A walk through `f`, taking way `ways[i]` out of its `i`th block: the marks it made, and each store whose bytes no mark
+/// after it covers before the state leaves (a call, an edge that polls, the way out) or the walk is back at its block.
+fn walked(f: &Function, ways: &[usize]) -> (usize, Vec<(u64, u64, BlockId)>) {
+    let mut regs: Vec<u64> = (0..31).map(|r| r * 0x10_0000).collect();
+    let mut values = std::collections::HashMap::new();
+    let (mut b, mut loads, mut made) = (f.start, 0, 0);
+    let mut open: Vec<(u64, u64, BlockId)> = Vec::new();
+    let mut missed = Vec::new();
+    for way in ways {
+        missed.extend(open.extract_if(.., |s| s.2 == b));
+        for &v in &f.block(b).insts {
+            let value = match f.inst(v).op {
+                Op::Get(Loc::X(r)) => regs[usize::from(r)],
+                Op::Get(_) => 0,
+                Op::Set(Loc::X(r), x) => {
+                    regs[usize::from(r)] = values[&x];
+                    0
+                }
+                Op::Const { value, .. } => value as u64,
+                Op::Bin(BinOp::Add, x, y) => values[&x].wrapping_add(values[&y]),
+                Op::Bin(BinOp::USubSat, x, y) => values[&x].saturating_sub(values[&y]),
+                Op::Load { .. } => {
+                    loads += 1;
+                    0x1_0000_0000 + loads * 0x10_0000
+                }
+                Op::Store { addr, .. } => {
+                    open.push((values[&addr], values[&addr] + 8, b));
+                    0
+                }
+                Op::Mark { addr, bytes } => {
+                    let (lo, hi) = (values[&addr], values[&addr] + u64::from(bytes));
+                    assert!(hi - lo <= 4096, "{f}");
+                    open.retain(|s| s.0 < lo || s.1 > hi);
+                    made += 1;
+                    0
+                }
+                Op::Call { .. } => {
+                    missed.append(&mut open);
+                    0
+                }
+                ref op => unreachable!("{op:?}"),
+            };
+            values.insert(v, value);
+        }
+        // (a jump table's last way is out: an address it does not hold)
+        let term = f.block(b).term.as_ref().unwrap();
+        let edges = term.edges();
+        let ways = edges.len() + usize::from(!matches!(term, Term::Jump(_) | Term::Branch { .. }));
+        let Some(e) = edges.get(way % ways) else {
+            missed.append(&mut open);
+            break;
+        };
+        if e.poll {
+            missed.append(&mut open);
+        }
+        let Dest::Block(to) = e.to else { unreachable!() };
+        b = to;
+    }
+    (made, missed)
+}
+
+#[test]
+fn a_wider_mark_starts_at_no_address_below_guest_memory() {
+    // (one way stores at x0-8, the other does not, both go on to a store at x0: with x0 = 0 the wider mark starts at 0,
+    // not at -8, which is no address of guest memory, the bitmap's index of it past its end)
+    let mut f = Function::new(PC);
+    let [low, join] = [4, 8].map(|k| f.add_block(PC + k));
+    let edge = |b: BlockId| Edge::new(Dest::Block(b), false);
+    let cond = f.push(f.start, Op::Get(Loc::Flag(mir::Flag::Z)));
+    f.terminate(f.start, Term::Branch { cond, then: edge(low), otherwise: edge(join) });
+    for (b, k) in [(low, -8i64), (join, 0)] {
+        let base = f.push(b, Op::Get(Loc::X(0)));
+        let k = f.push(b, Op::Const { ty: Type::I64, value: u128::from(k as u64) });
+        let addr = f.push(b, Op::Bin(BinOp::Add, base, k));
+        f.push(b, Op::Store { addr, value: k, space: Space::Guest, order: None });
+        f.push(b, Op::Mark { addr, bytes: 8 });
+    }
+    f.terminate(low, Term::Jump(edge(join)));
+    f.terminate(join, Term::Return);
+    assert_eq!(share_marks(&mut f).sunk, 1, "{f}");
+    f.verify().unwrap();
+    let marks: Vec<(Value, u32)> = f
+        .blocks()
+        .flat_map(|(_, b)| b.insts.clone())
+        .filter_map(|v| if let Op::Mark { addr, bytes } = f.inst(v).op { Some((addr, bytes)) } else { None })
+        .collect();
+    let [(addr, 16)] = marks[..] else { panic!("one mark of 16 bytes: {f}") };
+    let constant =
+        |v: Value| if let Op::Const { value, .. } = f.inst(v).op { value as u64 as i64 } else { panic!("{f}") };
+    // (the mark's address for a value of x0)
+    let start = |x0: u64| {
+        let Op::Bin(BinOp::USubSat, stored, less) = f.inst(addr).op else { panic!("{f}") };
+        let Op::Bin(BinOp::Add, base, k) = f.inst(stored).op else { panic!("{f}") };
+        assert!(matches!(f.inst(base).op, Op::Get(Loc::X(0))), "{f}");
+        x0.wrapping_add_signed(constant(k)).saturating_sub(constant(less) as u64)
+    };
+    assert_eq!((start(0x1000), start(8), start(4), start(0)), (0xff8, 0, 0, 0));
+}
+
+#[test]
+fn marks_move_past_branches_to_one_made_anyway() {
+    let mut seed = 7u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let (mut sunk, mut fewer) = (0, 0);
+    for round in 0..3000 {
+        let mut f = Function::new(PC);
+        let n = 2 + random(7);
+        let b: Vec<_> = std::iter::once(f.start).chain((1..n).map(|i| f.add_block(PC + 4 * i as u64))).collect();
+        for (i, &at) in b.iter().enumerate() {
+            for _ in 0..random(4) {
+                let reg = Loc::X(random(2) as u8);
+                match random(8) {
+                    0 => _ = f.push(at, Op::Call { target: PC + 0x1000 }),
+                    1 => {
+                        let addr = f.push(at, Op::Get(reg));
+                        let next = f.push(at, Op::Load { ty: Type::I64, addr, order: None });
+                        f.push(at, Op::Set(reg, next));
+                    }
+                    _ => {
+                        let base = f.push(at, Op::Get(reg));
+                        let k = f.push(at, Op::Const { ty: Type::I64, value: [0, 8, 64, 2000, 4080, 5000][random(6)] });
+                        let addr = f.push(at, Op::Bin(BinOp::Add, base, k));
+                        f.push(at, Op::Store { addr, value: k, space: Space::Guest, order: None });
+                        f.push(at, Op::Mark { addr, bytes: 8 });
+                    }
+                }
+            }
+            // (mostly ahead, sometimes back; without polls not to itself: a mark that stays the same round such a loop
+            // is made after it)
+            let mut to = || {
+                let t = if random(6) == 0 { random(n) } else { (i + 1 + random(2)).min(n - 1) };
+                let t = if t == i && round % 2 == 1 { (i + 1) % n } else { t };
+                // (and some that close no loop poll, as a jump to a lower address does)
+                Edge::new(Dest::Block(b[t]), round % 4 == 3 && random(4) == 0)
+            };
+            let (then, otherwise) = (to(), to());
+            let term = match random(5) {
+                _ if i == n - 1 => Term::Return,
+                0 | 1 => Term::Jump(then),
+                2 if i % 3 == 0 => {
+                    let value = f.push(at, Op::Get(Loc::X(9)));
+                    Term::Switch { value, cases: vec![(PC, then), (PC + 4, otherwise)] }
+                }
+                _ => {
+                    let cond = f.push(at, Op::Get(Loc::Flag(mir::Flag::Z)));
+                    Term::Branch { cond, then, otherwise }
+                }
+            };
+            f.terminate(at, term);
+        }
+        if round % 2 == 0 {
+            polls_on_cycles(&mut f);
+        }
+        let before = f.clone();
+        let stats = share_marks(&mut f);
+        f.verify().unwrap();
+        sunk += stats.sunk;
+        for _ in 0..40 {
+            let ways: Vec<usize> = (0..12).map(|_| random(6)).collect();
+            let ((was, none), (is, missed)) = (walked(&before, &ways), walked(&f, &ways));
+            assert_eq!((none, missed), (vec![], vec![]), "{ways:?}\n{before}\n{f}");
+            assert!(is <= was, "{is} marks for {was}: {ways:?}\n{before}\n{f}");
+            fewer += usize::from(is < was);
+        }
+    }
+    assert!(sunk > 1000 && fewer > 10000, "{sunk} {fewer}");
+}
+
+#[test]
+fn every_cycle_polls_and_a_jump_back_inside_a_loop_does_not() {
+    let polled = |succs: &[Vec<usize>]| {
+        let mut f = Function::new(PC);
+        let b: Vec<_> =
+            std::iter::once(f.start).chain((1..succs.len()).map(|i| f.add_block(PC + 4 * i as u64))).collect();
+        for (from, to) in succs.iter().enumerate() {
+            // (as the lifter has them: each edge back polls)
+            let e = |t: usize| Edge::new(Dest::Block(b[t]), t <= from);
+            let cond = f.push(b[from], Op::Get(Loc::Flag(mir::Flag::Z)));
+            f.terminate(
+                b[from],
+                match to[..] {
+                    [] => Term::Return,
+                    [t] => Term::Jump(e(t)),
+                    _ => Term::Branch { cond, then: e(to[0]), otherwise: e(to[1]) },
+                },
+            );
+        }
+        polls_on_cycles(&mut f);
+        f.verify().unwrap();
+        let edges =
+            |(from, blk): (mir::BlockId, &mir::Block)| {
+                let edges = blk.term.as_ref().unwrap().edges().into_iter();
+                edges
+                    .map(|e| {
+                        if let Dest::Block(t) = e.to { (from.0 as usize, t.0 as usize, e.poll) } else { unreachable!() }
+                    })
+                    .collect::<Vec<_>>()
+            };
+        f.blocks().flat_map(edges).filter(|e| e.2).map(|e| (e.0, e.1)).collect::<Vec<_>>()
+    };
+    // (b1 to b3 a loop, b5 its cold block, placed after it, which goes back into its middle; and one entered twice)
+    assert_eq!(polled(&[vec![1], vec![2, 5], vec![3], vec![1, 4], vec![], vec![2]]), [(3, 1)]);
+    assert_eq!(polled(&[vec![1, 2], vec![2], vec![1]]).len(), 1);
+    // (any graph: with the edges that poll taken out no way comes round, and each of them is on a way round)
+    let mut seed = 1u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for _ in 0..500 {
+        let n = 1 + random(9);
+        let succs: Vec<Vec<usize>> = (0..n).map(|_| (0..random(3)).map(|_| random(n)).collect()).collect();
+        let polls = polled(&succs);
+        let reaches = |from: usize, to: usize, all: bool| {
+            let (mut met, mut work) = (vec![false; n], vec![from]);
+            while let Some(b) = work.pop() {
+                for &s in succs[b].iter().filter(|&&s| all || !polls.contains(&(b, s))) {
+                    if !std::mem::replace(&mut met[s], true) {
+                        work.push(s);
+                    }
+                }
+            }
+            met[to]
+        };
+        assert!((0..n).all(|b| !reaches(b, b, false)), "{succs:?}: {polls:?}");
+        assert!(polls.iter().all(|&(from, to)| from == to || reaches(to, from, true)), "{succs:?}: {polls:?}");
+    }
+}
+
+#[test]
+fn a_tail_call_polls_when_it_goes_to_an_entry_at_or_below_the_functions_own() {
+    // (functions that tail-call each other round: one of the calls goes down, so every round polls)
+    for (to, want) in [(PC - 4, true), (PC, true), (PC + 4, false)] {
+        let mut f = Function::new(PC);
+        f.terminate(f.start, Term::Jump(Edge::new(Dest::Tail(to), false)));
+        polls_on_cycles(&mut f);
+        f.verify().unwrap();
+        let poll = f.blocks().next().unwrap().1.term.as_ref().unwrap().edges()[0].poll;
+        assert_eq!(poll, want, "{f}");
     }
 }
 
@@ -531,4 +844,293 @@ fn polled_self_loop_keeps_its_mark_in_loop_body() {
     f.verify().unwrap();
     assert_eq!(marks(&f), [8], "polled loop must keep its mark before the back-edge poll: {f}");
     assert_eq!(f.block_count(), 2, "polled loop should not create an exit trampoline: {f}");
+}
+
+#[test]
+fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
+    // (#1507: what an ordered access lowers to (sem's each_memory_ordering_class_lowers_with_its_ordering) must reach
+    // the writer: the passes the lift runs (share_marks, then simplify) drop a dead plain load, as the control below
+    // shows, but never an ordered one, even one whose value goes nowhere (into XZR) or at SP, nor an atomic, an
+    // exclusive or a barrier, nor weaken or reorder one)
+    // (an ordered access, atomic, exclusive or barrier, as text; empty for any other op)
+    fn ordered_one(op: &Op) -> String {
+        match op {
+            Op::Load { ty, order: Some(o), .. } => format!("load {ty:?} {o:?}"),
+            Op::Store { order: Some(o), .. } => format!("store {o:?}"),
+            Op::AtomicRmw { op, order, .. } => format!("rmw {op:?} {order:?}"),
+            Op::CmpXchg { .. } => "cmpxchg".to_string(),
+            Op::Fence => "fence".to_string(),
+            Op::Ldxr { bytes, .. } => format!("ldxr {bytes}"),
+            Op::Stxr { bytes, .. } => format!("stxr {bytes}"),
+            Op::Ldxp { bytes, .. } => format!("ldxp {bytes}"),
+            Op::Stxp { bytes, .. } => format!("stxp {bytes}"),
+            _ => String::new(),
+        }
+    }
+    fn ordered(f: &Function) -> Vec<String> {
+        f.blocks()
+            .flat_map(|(_, b)| b.insts.iter().map(|&v| ordered_one(&f.inst(v).op)))
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+    let words = [
+        (0xc8df_fc3f, "ldar xzr, [x1]"),
+        (0x88df_fc3f, "ldar wzr, [x1]"),
+        (0x08df_7c3f, "ldlarb wzr, [x1]"),
+        (0xc8df_ffe0, "ldar x0, [sp]"),
+        (0xf8bf_c03f, "ldapr xzr, [x1]"),
+        (0xc89f_fc3f, "stlr xzr, [x1]"),
+        (0xc89f_ffe0, "stlr x0, [sp]"),
+        (0xf8e2_003f, "ldaddal x2, xzr, [x1]"),
+        (0xb822_103f, "ldclr w2, wzr, [x1]"),
+        (0xf8e2_803f, "swpal x2, xzr, [x1]"),
+        (0xc8e2_fc3f, "casal x2, xzr, [x1]"),
+        (0xc8ff_fc23, "casal xzr, x3, [x1]"),
+        (0xc85f_fc3f, "ldaxr xzr, [x1]"),
+        (0xc85f_7c3f, "ldxr xzr, [x1]"),
+        (0xc803_fc3f, "stlxr w3, xzr, [x1]"),
+        (0xc81f_fc22, "stlxr wzr, x2, [x1]"),
+        (0xc823_1424, "stxp w3, x4, x5, [x1]"),
+        (0xc83f_1424, "stxp wzr, x4, x5, [x1]"),
+        (0xc87f_883f, "ldaxp xzr, x2, [x1]"),
+        (0xd503_39bf, "dmb ishld"),
+        (0xd503_3bbf, "dmb ish"),
+        (0xd503_3f9f, "dsb sy"),
+        (0xd503_3fdf, "isb sy"),
+    ];
+    for (w, name) in words {
+        assert_eq!(a64::decode(w).expect("a word that decodes").to_string(), name);
+    }
+    // each on its own, and all in one function (their order kept)
+    let all: Vec<Option<u32>> = words.iter().map(|&(w, _)| Some(w)).collect();
+    for (name, words) in words.iter().map(|&(w, name)| (name, vec![Some(w)])).chain([("all", all)]) {
+        let mut f = lowered(&words);
+        let before = ordered(&f);
+        assert!(!before.is_empty(), "{name}");
+        share_marks(&mut f);
+        simplify(&mut f);
+        f.verify().unwrap();
+        assert_eq!(ordered(&f), before, "{name}:\n{f}");
+    }
+    // an ordered access kept when its result is overwritten after it (dead as a value, not as an access)
+    for (words, name) in [
+        ([0xc87f_883f, 0xd280_0002], "ldaxp xzr, x2, [x1]; mov x2, #0"),
+        ([0xc85f_fc22, 0xd280_0002], "ldaxr x2, [x1]; mov x2, #0"),
+        ([0xc8df_fc22, 0xd280_0002], "ldar x2, [x1]; mov x2, #0"),
+        ([0xf8e2_0023, 0xd280_0003], "ldaddal x2, x3, [x1]; mov x3, #0"),
+        ([0xf8ff_0023, 0xd280_0003], "ldaddal xzr, x3, [x1]; mov x3, #0"),
+    ] {
+        let printed: Vec<String> = words.iter().map(|w| a64::decode(*w).expect("a word").to_string()).collect();
+        assert_eq!(printed.join("; "), name);
+        let mut f = lowered(&words.map(Some));
+        let before = ordered(&f);
+        share_marks(&mut f);
+        simplify(&mut f);
+        f.verify().unwrap();
+        assert_eq!(ordered(&f), before, "{name}:\n{f}");
+    }
+    // a plain store's mark before the next barrier or ordered access (the pass shares marks only up to one)
+    let words = [
+        0xf900_0001,
+        0xf900_1004,
+        0xd503_3fbf,
+        0xf900_0402,
+        0xc89f_fc23,
+        0xf900_0805,
+        0xc8df_fc26,
+        0xf900_0c07,
+        0xf8bf_c026,
+        0xf900_1408,
+        0xc85f_fc22,
+        0xf900_1809,
+        0xf8e2_003f,
+        0xf900_1c0a,
+        0xc8e2_fc23,
+        0xf900_200b,
+        0xc823_9424,
+        0xf900_240c,
+        0xc803_fc22,
+        0xf900_280d,
+        0xc87f_9424,
+        0xf900_2c0e,
+    ];
+    let names = [
+        "str x1, [x0, #0]",
+        "str x4, [x0, #32]",
+        "dmb sy",
+        "str x2, [x0, #8]",
+        "stlr x3, [x1]",
+        "str x5, [x0, #16]",
+        "ldar x6, [x1]",
+        "str x7, [x0, #24]",
+        "ldapr x6, [x1]",
+        "str x8, [x0, #40]",
+        "ldaxr x2, [x1]",
+        "str x9, [x0, #48]",
+        "ldaddal x2, xzr, [x1]",
+        "str x10, [x0, #56]",
+        "casal x2, x3, [x1]",
+        "str x11, [x0, #64]",
+        "stlxp w3, x4, x5, [x1]",
+        "str x12, [x0, #72]",
+        "stlxr w3, x2, [x1]",
+        "str x13, [x0, #80]",
+        "ldaxp x4, x5, [x1]",
+        "str x14, [x0, #88]",
+    ];
+    for (w, name) in words.iter().zip(names) {
+        assert_eq!(a64::decode(*w).expect("a word that decodes").to_string(), name);
+    }
+    let mut f = lowered(&words.map(Some));
+    share_marks(&mut f);
+    simplify(&mut f);
+    f.verify().unwrap();
+    let mut unmarked = 0;
+    for &v in &f.block(f.start).insts {
+        match f.inst(v).op {
+            Op::Store { order: None, .. } => unmarked += 1,
+            Op::Mark { .. } => unmarked = 0,
+            ref op if !ordered_one(op).is_empty() => assert_eq!(unmarked, 0, "a mark past {op:?}:\n{f}"),
+            _ => {}
+        }
+    }
+    // (the first two stores' shared one, then each plain store's own, as a barrier or an ordered access parts each from
+    // the next, and STLR's)
+    assert_eq!(marks(&f).len(), 14, "{f}");
+    // (and two stores, whose marks the pass shares, before each of those barriers and ordered accesses: the shared mark
+    // before it, whichever it is)
+    for &w in words[2..].iter().step_by(2) {
+        let mut f = lowered(&[Some(0xf900_0001), Some(0xf900_1004), Some(w)]);
+        share_marks(&mut f);
+        simplify(&mut f);
+        f.verify().unwrap();
+        let (mut unmarked, mut barriers) = (0, 0);
+        for &v in &f.block(f.start).insts {
+            match f.inst(v).op {
+                Op::Store { order: None, .. } => unmarked += 1,
+                Op::Mark { .. } => unmarked = 0,
+                ref op if !ordered_one(op).is_empty() => {
+                    assert_eq!(unmarked, 0, "two stores' mark past {op:?}:\n{f}");
+                    barriers += 1
+                }
+                _ => {}
+            }
+        }
+        assert!(barriers > 0, "{f}");
+    }
+    // and in a single-block loop, whose invariant marks the pass may move to its exit: not past a barrier in the loop,
+    // whichever ordered op it is
+    for barrier in 0..10 {
+        let mut f = Function::new(PC);
+        let (b, l, exit) = (f.start, f.add_block(PC + 4), f.add_block(PC + 8));
+        f.terminate(b, Term::Jump(Edge::new(Dest::Block(l), false)));
+        let at = f.push(l, Op::Get(Loc::X(0)));
+        let v = f.push(l, Op::Get(Loc::X(1)));
+        f.push(l, Op::Store { addr: at, value: v, space: Space::Guest, order: None });
+        f.push(l, Op::Mark { addr: at, bytes: 8 });
+        let flag = f.push(l, Op::Get(Loc::X(2)));
+        let (seq, i64) = (mir::Order::SeqCst, Type::I64);
+        let (op, writes) = match barrier {
+            0 => (Op::Fence, false),
+            1 => (Op::Store { addr: flag, value: v, space: Space::Guest, order: Some(seq) }, true),
+            2 => (Op::Load { ty: i64, addr: flag, order: Some(seq) }, false),
+            3 => (Op::AtomicRmw { op: mir::Rmw::Add, addr: flag, value: v, order: seq }, true),
+            4 => (Op::CmpXchg { addr: flag, expected: v, new: v }, true),
+            5 => (Op::Ldxr { addr: flag, bytes: 8 }, false),
+            6 => (Op::Stxr { addr: flag, bytes: 8, value: v }, true),
+            7 => (Op::Ldxp { addr: flag, bytes: 8 }, false),
+            8 => (Op::Load { ty: i64, addr: flag, order: Some(mir::Order::Acquire) }, false),
+            _ => (Op::Stxp { addr: flag, bytes: 8, lo: v, hi: v }, true),
+        };
+        f.push(l, op);
+        if writes {
+            f.push(l, Op::Mark { addr: flag, bytes: 8 });
+        }
+        let c = f.push(l, Op::Const { ty: Type::I1, value: 1 });
+        let (back, out) = (Edge::new(Dest::Block(l), false), Edge::new(Dest::Block(exit), false));
+        f.terminate(l, Term::Branch { cond: c, then: back, otherwise: out });
+        f.terminate(exit, Term::Return);
+        f.verify().unwrap();
+        share_marks(&mut f);
+        simplify(&mut f);
+        f.verify().unwrap();
+        let (mut unmarked, mut barriers) = (0, 0);
+        for &v in &f.block(l).insts {
+            match f.inst(v).op {
+                Op::Store { order: None, .. } => unmarked += 1,
+                Op::Mark { .. } => unmarked = 0,
+                ref op if !ordered_one(op).is_empty() => {
+                    assert_eq!(unmarked, 0, "the loop's mark past its {op:?}:\n{f}");
+                    barriers += 1
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(barriers, 1, "{f}");
+    }
+    // (the control, alone: a plain load into XZR is dead, and simplify drops it)
+    let mut f = lowered(&[Some(0xf940_003f)]);
+    let plain = |f: &Function| f.block(f.start).insts.iter().any(|&v| matches!(f.inst(v).op, Op::Load { .. }));
+    assert!(plain(&f), "ldr xzr, [x1] lowers to a load\n{f}");
+    simplify(&mut f);
+    assert!(!plain(&f), "the passes drop a dead plain load\n{f}");
+}
+
+#[test]
+fn a_float_compare_after_an_fpcr_write_is_not_the_one_before_it() {
+    const FCMEQ_V0: u32 = 0x4e22_e420; // fcmeq v0.4s, v1.4s, v2.4s
+    const MSR_FPCR_X3: u32 = 0xd51b_4403; // msr fpcr, x3
+    const FCMEQ_V5: u32 = 0x4e22_e425; // fcmeq v5.4s, v1.4s, v2.4s
+    // (how many operands sem::native gave unflushed, and the compares left)
+    let compares = |words: &[Option<u32>]| {
+        let mut f = lowered(words);
+        let unflushed = sem::native(&mut f, false).compares;
+        simplify(&mut f);
+        f.verify().unwrap();
+        (unflushed, count(&f, |op| matches!(op, Op::FCmp(..))))
+    };
+    let (unflushed, one) = compares(&[Some(FCMEQ_V0)]);
+    assert!(one > 0 && (unflushed > 0) == cfg!(target_arch = "x86_64"), "unflushed on x86-64 alone");
+    assert_eq!(compares(&[Some(FCMEQ_V0), Some(FCMEQ_V5)]).1, one, "the same compare, shared");
+    // (a function that writes FPCR keeps the flushes, which read its FZ on either side of the write)
+    assert_eq!(compares(&[Some(FCMEQ_V0), Some(MSR_FPCR_X3), Some(FCMEQ_V5)]), (0, 2 * one), "FZ changed between");
+    // (share_pure alone: the same compare of the same operands, an FPCR write between)
+    // (built detached: push itself shares a pure op)
+    let shared = |write: bool| {
+        let mut f = Function::new(PC);
+        let bits = f.detached(Op::Const { ty: Type::I32, value: 1 });
+        let x = f.detached(Op::Bitcast(Type::F32, bits));
+        let mut insts = vec![bits, x, f.detached(Op::FCmp(mir::FPred::Oeq, x, x))];
+        if write {
+            let fpcr = f.detached(Op::Const { ty: Type::I64, value: 1 << 24 });
+            insts.extend([fpcr, f.detached(Op::Set(Loc::Fpcr, fpcr))]);
+        }
+        insts.push(f.detached(Op::FCmp(mir::FPred::Oeq, x, x)));
+        f.set_insts(f.start, insts);
+        share_pure(&mut f)
+    };
+    assert_eq!((shared(false), shared(true)), (1, 0));
+}
+
+#[test]
+fn a_float_compare_after_a_call_is_not_the_one_before_it() {
+    const MOVI_V1: u32 = 0x4f00_0421; // movi v1.4s, #1
+    const FCMEQ_V0: u32 = 0x4ea0_d820; // fcmeq v0.4s, v1.4s, #0.0
+    const FCMEQ_V5: u32 = 0x4ea0_d825; // fcmeq v5.4s, v1.4s, #0.0
+    // (a callee that writes FPCR writes the host's MXCSR with it, that sem::native's unflushed compares read: a function
+    // that calls one keeps every compare's flush, as LLVM's EarlyCSE would share an unflushed one across the call. How
+    // many operands it gave unflushed, and the compares left)
+    let compares = |words: &[Option<u32>], written: bool| {
+        let mut f = lowered(words);
+        let unflushed = sem::native(&mut f, written).compares;
+        simplify(&mut f);
+        f.verify().unwrap();
+        (unflushed, count(&f, |op| matches!(op, Op::FCmp(..))))
+    };
+    let (unflushed, one) = compares(&[Some(MOVI_V1), Some(FCMEQ_V0)], false);
+    assert!(one > 0 && (unflushed > 0) == cfg!(target_arch = "x86_64"), "a leaf unflushed on x86-64");
+    let words = [Some(MOVI_V1), Some(FCMEQ_V0), None, Some(MOVI_V1), Some(FCMEQ_V5)];
+    assert_eq!(compares(&words, true), (0, 2 * one), "a call of a writer between");
+    assert_eq!(compares(&[Some(MOVI_V1), Some(FCMEQ_V0), None], true).0, 0, "one after: flushed still");
+    assert_eq!(compares(&words, false), (2 * unflushed, 2 * one), "a call of another: unflushed, not shared");
 }

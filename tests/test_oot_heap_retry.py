@@ -81,6 +81,8 @@ SIDE = r"""
 #include <string.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; } Ctx;
+#define hos_guest_fn(c, f) ((f)(c))   /* (host/hos.h's: x19 to x28 and v8 to v15 kept over the call; none here) */
+#define hos_guest_icall(c, t) a64_icall((c), (t))   /* (host/hos.h's, as hos_guest_fn) */
 typedef void (*A64Fn)(Ctx *);
 #define SP 0x80070000ull   /* (the stack: the heaps' holder at +0 and +56, as f_80443000 and f_804566e0 keep it) */
 static unsigned char stack_[128];
@@ -166,6 +168,8 @@ HOS_H = r'''#pragma once
 #include <stdint.h>
 #include <string.h>
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; } Ctx;
+#define hos_guest_fn(c, f) ((f)(c))   /* (host/hos.h's: x19 to x28 and v8 to v15 kept over the call; none here) */
+#define hos_guest_icall(c, t) a64_icall((c), (t))   /* (host/hos.h's, as hos_guest_fn) */
 typedef void (*A64Fn)(Ctx *);
 #define GUEST 0x80000000ull
 #define LOW 0x10ff000ull   /* (a page below the image: sead::MainThread's stack is there) */

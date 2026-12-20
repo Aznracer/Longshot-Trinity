@@ -839,7 +839,7 @@ int hos_site_cloth_bend(Ctx *A64_NOESC c) {
         const int h = bend_answer(&want, &cp, &done);
         if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(K_BEND, rn, h == 1 ? rn : h >= 2 ? done : 0, h != 1);
         bend_inside = 1;
-        lifted(c);
+        hos_guest_fn(c, lifted);
         bend_inside = 0;
         if (h == 1) {
             cloth_count(K_BEND, S_ALL, 1), cloth_count(K_BEND, S_REC_NATIVE, (long)rn);
@@ -867,7 +867,7 @@ int hos_site_cloth_bend(Ctx *A64_NOESC c) {
     const uint64_t s0 = c->x[0], s3 = c->x[3];
     c->x[0] = n - done, c->x[3] = s3 + 32ull * done;
     bend_inside = 1;
-    lifted(c);
+    hos_guest_fn(c, lifted);
     bend_inside = 0;
     c->x[0] = s0, c->x[3] = s3;
     cloth_call_done();
@@ -1200,7 +1200,7 @@ int hos_site_cloth_anchor(Ctx *A64_NOESC c) {
         const int h = anchor_check(&want, &cp, &r);
         if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(K_ANCHOR, h ? r.records : 0, h ? r.records : 0, !h);
         anchor_inside = 1;
-        lifted(c);
+        hos_guest_fn(c, lifted);
         anchor_inside = 0;
         if (h == 1) {
             cloth_count(K_ANCHOR, S_ALL, 1), cloth_count(K_ANCHOR, S_REC_NATIVE, (long)r.records);
@@ -1556,7 +1556,7 @@ int hos_site_cloth_matrices(Ctx *A64_NOESC c) {
         const int h = pm_answer(&want, &cp, &n);
         if (__builtin_expect(dx, 0) && h >= 0) cloth_dx_call(K_PM, n, h == 1 ? n : 0, h != 1);
         pm_inside = 1;
-        lifted(c);
+        hos_guest_fn(c, lifted);
         pm_inside = 0;
         if (h == 1) {
             cloth_count(K_PM, S_ALL, 1), cloth_count(K_PM, S_REC_NATIVE, (long)n);

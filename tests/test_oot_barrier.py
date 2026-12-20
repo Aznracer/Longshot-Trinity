@@ -454,6 +454,8 @@ SIDE = r"""#include <stdint.h>
 #include <string.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; } Ctx;
+#define hos_guest_fn(c, f) ((f)(c))   /* (host/hos.h's: x19 to x28 and v8 to v15 kept over the call; none here) */
+#define hos_guest_icall(c, t) a64_icall((c), (t))   /* (host/hos.h's, as hos_guest_fn) */
 typedef void (*A64Fn)(Ctx *);
 static uint8_t arena[0x10000];
 #define A64_PTR(a) ((void *)(arena + ((a) & 0xfffc)))

@@ -112,6 +112,67 @@ fn an_instrumented_module_counts_each_block_and_branch_and_registers_them() {
 }
 
 #[test]
+fn a_watched_store_calls_the_hit_only_inside_the_range_and_registers_the_unit() {
+    // (a guest store of 8 bytes, a float store of 4, a stack store, and another store in the next block)
+    let mut f = Function::new(0x8000_5000);
+    let b0 = f.start;
+    let b1 = f.add_block(0x8000_5010);
+    let x0 = f.push(b0, Op::Get(Loc::X(0)));
+    let x1 = f.push(b0, Op::Get(Loc::X(1)));
+    f.push(b0, Op::Store { addr: x0, value: x1, space: Space::Guest, order: None });
+    let w = f.push(b0, Op::Cast(mir::Cast::Trunc, Type::I32, x1));
+    let fl = f.push(b0, Op::Bitcast(Type::F32, w));
+    f.push(b0, Op::Store { addr: x0, value: fl, space: Space::Guest, order: None });
+    let sp = f.push(b0, Op::Get(Loc::Sp));
+    f.push(b0, Op::Store { addr: sp, value: x1, space: Space::Stack, order: None });
+    f.terminate(b0, Term::Jump(Edge::new(Dest::Block(b1), false)));
+    let (y0, y1) = (f.push(b1, Op::Get(Loc::X(0))), f.push(b1, Op::Get(Loc::X(1))));
+    let b = f.push(b1, Op::Cast(mir::Cast::Trunc, Type::I8, y1));
+    f.push(b1, Op::Store { addr: y0, value: b, space: Space::Guest, order: None });
+    f.terminate(b1, Term::Return);
+    f.verify().unwrap();
+
+    let mut plain = Module::new(Options::default());
+    plain.add(&f, Runs::default());
+    let plain = plain.finish();
+    assert!(!plain.contains("watch"), "off, nothing of it:\n{plain}");
+
+    let mut m = Module::new(Options { watch_stores: true, ..Options::default() });
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    let hits: Vec<&str> = text.lines().filter(|l| l.contains("call void @hos_watch_hit(")).collect();
+    assert_eq!(hits.len(), 3, "the guest stores alone, not the stack's:\n{text}");
+    let (e, b0pc, b1pc) = (0x8000_5000u64, 0x8000_5000u64, 0x8000_5010u64);
+    assert!(
+        hits[0].contains(&format!("(i64 {e}, i64 {b0pc}, i32 0, ")) && hits[0].contains(", i32 8, "),
+        "{}",
+        hits[0]
+    );
+    assert!(
+        hits[1].contains(&format!("(i64 {e}, i64 {b0pc}, i32 1, ")) && hits[1].contains(", i32 4, "),
+        "{}",
+        hits[1]
+    );
+    assert!(
+        hits[2].contains(&format!("(i64 {e}, i64 {b1pc}, i32 0, ")) && hits[2].contains(", i32 1, "),
+        "{}",
+        hits[2]
+    );
+    assert!(text.contains("@watch.range = internal global [2 x i64] zeroinitializer"), "{text}");
+    assert!(text.contains("call void @hos_watch_register(ptr @watch.range)"), "{text}");
+    assert!(text.contains("@llvm.global_ctors = appending global [1 x"), "{text}");
+    compiles(&text);
+
+    // (with the profile's counters too: one list of constructors)
+    let mut both = Module::instrumented(Options { watch_stores: true, ..Options::default() }, "lifted_001");
+    both.add(&f, Runs::default());
+    let both = both.finish();
+    assert!(both.contains("@llvm.global_ctors = appending global [2 x"), "{both}");
+    assert_eq!(both.matches("@llvm.global_ctors").count(), 1, "{both}");
+    compiles(&both);
+}
+
+#[test]
 fn a_profile_gives_the_branch_its_weights_and_the_function_its_entries() {
     let mut counts = profile::Function { hash: 1, entries: 40, ..profile::Function::default() };
     counts.blocks.insert(0x8000_1004, 100);
@@ -178,7 +239,7 @@ pub(crate) fn compiles(text: &str) {
     let dir = std::env::temp_dir().join(format!("longshot-builder-llvm-p{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ll = dir.join("t.ll");
-    std::fs::write(&ll, text).unwrap();
+    std::fs::write(&ll, crate::for_clang(text.into(), clang)).unwrap();
     let out = std::process::Command::new(clang)
         .args(["-c", "-O1", "-Wno-override-module", "-mcx16"])
         .arg(&ll)
@@ -284,8 +345,7 @@ fn checked_sample(entry: u64) -> Function {
     let nan = body.push(hb, Op::FCmp(FPred::Uno, sum, sum));
     let r = body.push(hb, Op::Select(nan, p1, sum));
     body.terminate(hb, Term::Return);
-    let helper =
-        Helper { name: "lifter.test.add".into(), params: vec![Type::F32, Type::F32], body, result: r, mid: None };
+    let helper = Helper { name: "lifter.test.add".into(), params: vec![Type::F32, Type::F32], body, result: r };
 
     let mut f = Function::new(entry);
     let h = f.add_helper(helper);
@@ -325,66 +385,7 @@ fn helper_of(
         params.iter().enumerate().map(|(i, &ty)| body.push(b, Op::Param { index: i as u8, ty })).collect();
     let result = body_of(&mut body, b, &ps);
     body.terminate(b, Term::Return);
-    mir::Helper { name: name.into(), params: params.to_vec(), body, result, mid: None }
-}
-
-/// A function of one float add of `ty` (a single, or a vector of two: V0's and V1's low bits) with its slow path, the
-/// helper's (`lifter.fp.add.*`: its second operand where the sum is a NaN), and with `mid` a middle path (its test: any
-/// subnormal; its value: the sum's first operand where it is a NaN). What they compute does not matter here: how the
-/// writer calls them does.
-fn mid_sample(entry: u64, ty: Type, mid: bool) -> Function {
-    use mir::{FBinOp, FClass, FPred};
-    let spell = if ty == Type::F32 { "f32" } else { "v2f32" };
-    let params = [ty, ty, Type::I64];
-    let nan_or = |which: usize| {
-        move |f: &mut Function, b: mir::BlockId, p: &[mir::Value]| {
-            let sum = f.push(b, Op::FBin(FBinOp::Add, p[0], p[1]));
-            let nan = f.push(b, Op::FCmp(FPred::Uno, sum, sum));
-            f.push(b, Op::Select(nan, p[which], sum))
-        }
-    };
-    let mut helper = helper_of(&format!("lifter.fp.add.{spell}.{spell}.i64"), &params, nan_or(1));
-    if mid {
-        let test = helper_of(&format!("lifter.fp.mid.subnormal.{spell}.{spell}.{spell}"), &[ty, ty, ty], |f, b, p| {
-            let mut any = None;
-            for &x in p {
-                let t = f.push(b, Op::FClass(FClass::Subnormal, x));
-                let t = if ty.is_vector() { f.push(b, Op::Reduce(mir::Reduce::Or, t)) } else { t };
-                any = Some(any.map_or(t, |a| f.push(b, Op::Bin(BinOp::Or, a, t))));
-            }
-            any.unwrap()
-        });
-        let value = helper_of(&format!("lifter.fp.mid.add.{spell}.{spell}.i64"), &params, nan_or(0));
-        helper.mid = Some(Box::new(mir::Mid { test, value }));
-    }
-    let mut f = Function::new(entry);
-    let h = f.add_helper(helper);
-    let b = f.start;
-    let mut operand = |n: u8| {
-        let v = f.push(b, Op::Get(Loc::V(n)));
-        let lo = f.push(b, Op::Extract(v, 0));
-        if ty == Type::F32 {
-            let lo = f.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, lo));
-            f.push(b, Op::Bitcast(Type::F32, lo))
-        } else {
-            f.push(b, Op::Bitcast(ty, lo))
-        }
-    };
-    let (x, y) = (operand(0), operand(1));
-    let fpcr = f.push(b, Op::Get(Loc::Fpcr));
-    let fast = f.push(b, Op::FBin(FBinOp::Add, x, y));
-    let tiny = f.push(b, Op::FClass(FClass::NanOrSubnormal, fast));
-    let slow = if ty.is_vector() { f.push(b, Op::Reduce(mir::Reduce::Or, tiny)) } else { tiny };
-    let r = f.push(b, Op::Checked { fast, slow, helper: h, args: vec![x, y, fpcr] });
-    let bits = f.push(b, Op::Bitcast(if ty == Type::F32 { Type::I32 } else { Type::I64 }, r));
-    let bits = if ty == Type::F32 { f.push(b, Op::Cast(mir::Cast::Zext, Type::I64, bits)) } else { bits };
-    let zero = f.push(b, Op::Const { ty: Type::I128, value: 0 });
-    let zero = f.push(b, Op::Bitcast(mir::V128, zero));
-    let v = f.push(b, Op::Insert(zero, 0, bits));
-    f.push(b, Op::Set(Loc::V(2), v));
-    f.terminate(b, Term::Return);
-    f.verify().unwrap();
-    f
+    mir::Helper { name: name.into(), params: params.to_vec(), body, result }
 }
 
 #[test]
@@ -420,8 +421,6 @@ fn two_helpers_of_one_name_computing_differently_stop_the_writer() {
 
 #[test]
 fn a_fast_path_whose_helper_takes_no_arguments_is_written() {
-    // (the operands a middle path tests are taken only for one: a helper of no parameters is no float operation's,
-    // and the writer must not read past its arguments)
     let helper = helper_of("lifter.test.k", &[], |f, b, _| {
         let k = f.push(b, Op::Const { ty: Type::I32, value: 0x3f80_0000 });
         f.push(b, Op::Bitcast(Type::F32, k))
@@ -444,137 +443,6 @@ fn a_fast_path_whose_helper_takes_no_arguments_is_written() {
     let text = m.finish();
     assert!(text.contains("call float @lifter.test.k()"), "{text}");
     compiles(&text);
-}
-
-#[test]
-fn a_middle_path_is_tested_then_inline_and_the_helper_called_only_past_it() {
-    for ty in [Type::F32, Type::Vec(2, mir::Elem::F32)] {
-        let t = llvm_type(ty);
-        let spell = if ty == Type::F32 { "f32" } else { "v2f32" };
-        // (two functions with the middle path, one without it, in one module: each helper written once)
-        let mut m = Module::new(Options::default());
-        m.add(&mid_sample(0x8000_5000, ty, true), Runs::default());
-        m.add(&mid_sample(0x8000_6000, ty, true), Runs::default());
-        m.add(&mid_sample(0x8000_7000, ty, false), Runs::default());
-        let text = m.finish();
-        let test = format!("@lifter.fp.mid.subnormal.{spell}.{spell}.{spell}");
-        let value = format!("@lifter.fp.mid.add.{spell}.{spell}.i64");
-        let full = format!("@lifter.fp.add.{spell}.{spell}.i64");
-        assert_eq!(text.matches(&format!("define internal i1 {test}({t} %p0, {t} %p1, {t} %p2) #5 {{")).count(), 1);
-        assert_eq!(text.matches(&format!("define internal {t} {value}({t} %p0, {t} %p1, i64 %p2) #5 {{")).count(), 1);
-        assert_eq!(text.matches(&format!("define internal {t} {full}({t} %p0, {t} %p1, i64 %p2) #2 {{")).count(), 1);
-        assert_eq!(text.matches(&format!("= call i1 {test}(")).count(), 2, "{text}");
-        assert_eq!(text.matches(&format!("= call {t} {value}(")).count(), 2, "{text}");
-        assert_eq!(text.matches(&format!("= call {t} {full}(")).count(), 3, "{text}");
-        assert!(text.contains("attributes #5 = { nounwind willreturn alwaysinline memory(none) }"), "{text}");
-        assert!(text.contains("attributes #6 = { nounwind willreturn memory(none) }"), "{text}");
-        // (the test reads the operands and the fast value through an empty asm, in a vector register: a single as it
-        // is, a vector of two singles as a double)
-        let carrier = if ty == Type::F32 { "float" } else { "double" };
-        assert_eq!(text.matches(&format!("= call {carrier} asm \"\", \"=x,0\"({carrier} ")).count(), 6, "{text}");
-        // (three ways into the join with the middle path, two without)
-        // (in each function with it: the test, then the branch to the full path or the middle one; the middle one's
-        // value and then the join, with no call of the helper on the way; the helper only on the full path)
-        for entry in ["80005000", "80006000"] {
-            let body = text.split(&format!("@f_{entry}(")).nth(1).unwrap().split("\n}").next().unwrap();
-            let at = |what: &str| body.find(what).unwrap_or_else(|| panic!("{what} in f_{entry}:\n{body}"));
-            let (test_at, value_at, full_at) =
-                (at(&format!("call i1 {test}(")), at(&format!("call {t} {value}(")), at(&format!("call {t} {full}(")));
-            assert!(test_at < value_at && value_at < full_at, "{body}");
-            let mid_block = &body[test_at..full_at];
-            let (branch, rest) = mid_block.split_once("\n  br i1 ").unwrap();
-            assert!(!branch.contains(&full) && !rest.contains(&full), "{body}");
-            // (`br i1 %test, label %<full>, label %<middle>`: the test true takes the helper)
-            let labels: Vec<&str> =
-                rest.lines().next().unwrap().split("label %").skip(1).map(|l| l.split(',').next().unwrap()).collect();
-            let [full_label, mid_label] = labels[..] else { panic!("{body}") };
-            // (a block: its label's line to the next label's; it ends in its branch)
-            let block = |label: &str| -> Vec<&str> {
-                let from = body.split(&format!("\n{label}:\n")).nth(1).unwrap_or_else(|| panic!("{label}:\n{body}"));
-                from.lines().take_while(|l| !l.ends_with(':')).collect()
-            };
-            let (mid_block, full_block) = (block(mid_label), block(full_label));
-            // (the middle path: its value, no helper's call, and straight to the join, where the phi takes it)
-            assert!(mid_block.iter().any(|l| l.contains(&format!("call {t} {value}("))), "{mid_block:?}");
-            assert!(!mid_block.iter().any(|l| l.contains(&full)), "{mid_block:?}");
-            let join =
-                mid_block.last().unwrap().strip_prefix("  br label %").unwrap_or_else(|| panic!("{mid_block:?}"));
-            assert!(!join.contains(' '), "{mid_block:?}");
-            assert!(full_block.iter().any(|l| l.contains(&format!("call {t} {full}("))), "{full_block:?}");
-            assert_eq!(full_block.last().unwrap(), &format!("  br label %{join}"), "{full_block:?}");
-            let phi = block(join).into_iter().find(|l| l.contains("= phi ")).unwrap();
-            // (and the values: the branch on the test's result, the phi taking the middle value from the middle block
-            // and the helper's from the full one)
-            let result_of = |lines: &[&str], callee: &str| -> String {
-                let l = lines.iter().find(|l| l.contains(&format!(" {callee}("))).unwrap();
-                l.trim().split(" = ").next().unwrap().to_string()
-            };
-            let test_line = body.lines().find(|l| l.contains(&format!("call i1 {test}("))).unwrap();
-            let test_result = test_line.trim().split(" = ").next().unwrap();
-            assert!(rest.starts_with(&format!("{test_result}, label %")), "{rest}");
-            let (m, r) = (result_of(&mid_block, &value), result_of(&full_block, &full));
-            assert!(phi.contains(&format!("[ {m}, %{mid_label} ]")), "{phi}");
-            assert!(phi.contains(&format!("[ {r}, %{full_label} ]")), "{phi}");
-            // (what the test reads: through the empty asm, the helper's operands (its arguments but FPCR) and the fast
-            // value (the phi's first), in that order; a vector of two singles through a double, there and back)
-            let full_line = full_block.iter().find(|l| l.contains(&full)).unwrap();
-            let mut expect: Vec<String> = full_line
-                .split('(')
-                .nth(1)
-                .unwrap()
-                .split(", ")
-                .take(2)
-                .map(|a| a.rsplit(' ').next().unwrap().to_string())
-                .collect();
-            expect.push(phi.split("[ ").nth(1).unwrap().split(',').next().unwrap().to_string());
-            let slow: Vec<&str> = body[..test_at].lines().rev().take_while(|l| !l.ends_with(':')).collect();
-            let slow: Vec<&str> = slow.into_iter().rev().collect();
-            let mut read = Vec::new();
-            for l in slow.iter().filter(|l| l.contains("asm \"\", \"=x,0\"")) {
-                let input = l.split("=x,0\"(").nth(1).unwrap().split(')').next().unwrap();
-                let input = input.rsplit(' ').next().unwrap().to_string();
-                let out = l.trim().split(" = ").next().unwrap();
-                // (through a bitcast: its source, and the cast back of the asm's result)
-                let source = slow
-                    .iter()
-                    .find(|b| b.trim().starts_with(&format!("{input} = bitcast ")))
-                    .map(|b| b.split(" to ").next().unwrap().rsplit(' ').next().unwrap().to_string());
-                let given = slow
-                    .iter()
-                    .find(|b| b.contains(&format!(" bitcast {carrier} {out} to ")))
-                    .map(|b| b.trim().split(" = ").next().unwrap().to_string());
-                read.push((source.unwrap_or(input), given.unwrap_or(out.to_string())));
-            }
-            assert_eq!(read.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), expect, "{body}");
-            let test_args: Vec<String> = test_line
-                .split('(')
-                .nth(1)
-                .unwrap()
-                .trim_end_matches(')')
-                .split(", ")
-                .map(|a| a.rsplit(' ').next().unwrap().to_string())
-                .collect();
-            assert_eq!(test_args, read.iter().map(|r| r.1.clone()).collect::<Vec<_>>(), "{body}");
-        }
-        let phis: Vec<&str> = text.lines().filter(|l| l.contains(&format!("= phi {t} "))).collect();
-        assert_eq!(phis.len(), 3, "{text}");
-        assert_eq!(phis.iter().filter(|l| l.matches("], [").count() == 2).count(), 2, "{phis:?}");
-        compiles(&text);
-        // (a module without a middle path has none of its text)
-        let mut plain = Module::new(Options { count_checks: true, ..Options::default() });
-        plain.add(&mid_sample(0x8000_7000, ty, false), Runs::default());
-        let plain = plain.finish();
-        for absent in ["lifter.fp.mid", "#5", "#6", "asm", "lifter_mid_checks"] {
-            assert!(!plain.contains(absent), "{absent}: {plain}");
-        }
-        // (counted: the middle path's runs too)
-        let mut counted = Module::new(Options { count_checks: true, ..Options::default() });
-        counted.add(&mid_sample(0x8000_5000, ty, true), Runs::default());
-        let text = counted.finish();
-        assert!(text.contains("@lifter_mid_checks = external global i64"), "{text}");
-        assert_eq!(text.matches("load i64, ptr @lifter_mid_checks").count(), 1, "{text}");
-        compiles(&text);
-    }
 }
 
 #[test]
@@ -632,8 +500,215 @@ fn a_mark_on_the_gpu_bitmap_asks_for_both_its_pages() {
     m.add(&f, Runs::default());
     let text = m.finish();
     assert_eq!(text.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), 2, "{text}");
+    // (Longshot Trinity, as Plus: the two pages' marks, no summary after them)
     assert_eq!(text.matches("ptr @a64_dirty, i64").count(), 2, "one mark of two pages: {text}");
+    marks_released(&text);
     compiles(&text);
+}
+
+/// (Longshot Trinity) In each function of `text`, a mark is its two pages' stores, each a release store, and nothing after them
+fn marks_released(text: &str) {
+    for body in text.split("define ").skip(1) {
+        let stores: Vec<&str> =
+            body.lines().map(str::trim).filter(|l| l.starts_with("store atomic i8 1, ptr ")).collect();
+        assert_eq!(stores.len(), 2, "two marks: {body}");
+        assert!(stores.iter().all(|s| s.contains(" release")), "{body}");
+    }
+}
+
+#[test]
+fn the_table_declared_is_the_marks_alone() {
+    // (Longshot Trinity, as Plus: rt/a64_rt.c's a64_dirty[A64_DIRTY_PAGES], no summary after the marks)
+    let opts = Options { polls: false, mark_bitmap: false, dirty_pages: 128, ..Options::default() };
+    let text = Module::new(opts).finish();
+    assert!(text.contains("@a64_dirty = external global [128 x i8]"), "{text}");
+    let opts = Options { polls: false, mark_bitmap: false, dirty_pages: 4096 + 1, ..Options::default() };
+    let text = Module::new(opts).finish();
+    assert!(text.contains("@a64_dirty = external global [4097 x i8]"), "{text}");
+}
+
+#[test]
+fn the_smaller_marks_read_the_bitmap_a_byte_at_a_time() {
+    // (a bitmap of 8 pages is one byte: a wider load at its last page would read past it)
+    let slim = Slim { marks: true, ..Slim::default() };
+    let mut m = Module::new(Options { polls: false, mark_bitmap: true, dirty_pages: 8, slim, ..Options::default() });
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let a = f.push(b0, Op::Get(Loc::X(0)));
+    f.push(b0, Op::Mark { addr: a, bytes: 8 });
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert!(text.contains("@a64_gpu_pages = external global [1 x i8]"), "{text}");
+    let reads: Vec<&str> =
+        text.lines().filter(|l| l.contains("getelementptr") && l.contains("@a64_gpu_pages")).collect();
+    assert!(!reads.is_empty() && reads.iter().all(|l| l.contains("inbounds i8, ptr @a64_gpu_pages")), "{reads:?}");
+    // (and each load through those addresses is a byte's)
+    let at: Vec<&str> = reads.iter().filter_map(|l| l.trim().split(" = ").next()).collect();
+    let loads: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            l.contains(" load ")
+                && at.iter().any(|a| l.contains(&format!("ptr {a},")) || l.contains(&format!("ptr {a} ")))
+        })
+        .collect();
+    assert!(
+        loads.len() == at.len() && loads.iter().all(|l| l.contains("load atomic i8, ptr") && l.contains(" unordered")),
+        "{loads:?}"
+    );
+}
+
+#[test]
+fn a_wider_mark_than_two_pages_keeps_the_test_of_its_first_and_last_pages() {
+    // (Slim's marks ask the bitmap for the first page alone, which answers for two pages: a mark of 4 KB and a byte at
+    // most. A wider one, which mir::verify takes, is tested on its first and its last page as without Slim)
+    let bitmap_reads = |slim: Slim, bytes: u32| {
+        let mut m =
+            Module::new(Options { polls: false, mark_bitmap: true, dirty_pages: 4096, slim, ..Options::default() });
+        let mut f = Function::new(0x8000_1000);
+        let b0 = f.start;
+        let a = f.push(b0, Op::Get(Loc::X(0)));
+        f.push(b0, Op::Mark { addr: a, bytes });
+        f.terminate(b0, Term::Return);
+        f.verify().unwrap();
+        m.add(&f, Runs::default());
+        let text = m.finish();
+        let body = &text[text.find("@f_80001000(").unwrap()..];
+        // (its instructions, without the define line's attributes)
+        let body = body[body.find('{').unwrap()..body.find("\n}").unwrap()].to_string();
+        (body.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), body.contains("@lifter.mark("), body)
+    };
+    let marks = Slim { marks: true, ..Slim::default() };
+    // (the same instructions as the unswitched build's, which read its first page's bit and its last page's)
+    assert_eq!(
+        bitmap_reads(marks, 4098).2,
+        bitmap_reads(Slim::default(), 4098).2,
+        "a 4,098-byte mark with Slim's marks"
+    );
+    assert_eq!(bitmap_reads(marks, 4098).0, 2);
+    // (the control: up to 4 KB and a byte, the first page alone, in the helper)
+    let (reads, helper, _) = bitmap_reads(marks, 4097);
+    assert_eq!((reads, helper), (1, true));
+}
+
+#[test]
+fn a_mark_s_index_wraps_only_in_a_table_smaller_than_guest_memory() {
+    let wraps = |dirty_pages: u64| {
+        let slim = Slim { marks: true, ..Slim::default() };
+        let mut m = Module::new(Options { polls: false, mark_bitmap: true, dirty_pages, slim, ..Options::default() });
+        let mut f = Function::new(0x8000_1000);
+        let a = f.push(f.start, Op::Get(Loc::X(0)));
+        f.push(f.start, Op::Mark { addr: a, bytes: 8 });
+        f.terminate(f.start, Term::Return);
+        m.add(&f, Runs::default());
+        let text = m.finish();
+        let body = text.split_once("@f_80001000(").unwrap().1;
+        body.split_once("\n}").unwrap().0.contains(&format!(", {}\n", dirty_pages - 1))
+    };
+    assert_eq!((wraps(4096), wraps(Options::default().dirty_pages)), (true, false));
+}
+
+#[test]
+fn a_mark_sets_its_first_and_last_pages() {
+    // (the marks' summary, rt/a64.h A64_DIRTY_SUM: after the marks in the same table, a byte per 256 pages; a mark sets the
+    // byte of its first page's group alone, which answers for the next group's first page too: host/rx_backend.c)
+    let Some(clang) = clang() else { return };
+    if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
+        return;
+    }
+    // (each of the lift's paths: without the GPU page bitmap; with it, every page a GPU page; and the smaller marks
+    // (Slim), which test the first page alone)
+    let (marks, off) = (Slim { marks: true, ..Slim::default() }, Slim::default());
+    for (n, (mark_bitmap, slim)) in [(false, off), (true, off), (true, marks)].into_iter().enumerate() {
+        let opts = Options { polls: false, mark_bitmap, dirty_pages: 4096, slim, ..Options::default() };
+        let mut m = Module::new(opts);
+        for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4097)] {
+            let mut f = Function::new(entry);
+            let b0 = f.start;
+            let a = f.push(b0, Op::Get(Loc::X(0)));
+            f.push(b0, Op::Mark { addr: a, bytes });
+            f.terminate(b0, Term::Return);
+            f.verify().unwrap();
+            m.add(&f, Runs::default());
+        }
+        let text = m.finish();
+        assert!(text.contains("@a64_dirty = external global [4096 x i8]"), "the marks alone: {text}");
+        let harness = r#"
+#include <stdint.h>
+#include <string.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
+uint8_t a64_dirty[4096];
+uint8_t a64_gpu_pages[4096 / 8];
+void f_80001000(Ctx *);
+void f_80002000(Ctx *);
+static int set(void) { int n = 0; for (int i = 0; i < 4096; i++) n += a64_dirty[i] != 0; return n; }
+int main(void) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);   /* (with the bitmap: every page a GPU page; unread without it) */
+    c.x[0] = 0x1ff010;   /* (8 bytes in page 0x1ff, group 1) */
+    f_80001000(&c);
+    if (!(a64_dirty[0x1ff] && set() == 1)) return 1;
+    memset(a64_dirty, 0, sizeof a64_dirty);
+    c.x[0] = 0x1ff800;   /* (4 KB and a byte, the longest mark of two pages: page 0x1ff, group 1, and 0x200, group 2's first) */
+    f_80002000(&c);
+    if (!(a64_dirty[0x1ff] && a64_dirty[0x200] && set() == 2)) return 2;
+    memset(a64_dirty, 0, sizeof a64_dirty);
+    c.x[0] = 0xfff010;   /* (page 0xfff, the last: group 15's byte, the summary's last) */
+    f_80001000(&c);
+    if (!(a64_dirty[0xfff] && set() == 1)) return 3;
+#if BITMAP
+    /* (the bitmap's gate: a mark of 0x1ff and 0x200 with one of them the GPU's marks both and the first page's group;
+       with neither, nothing, nor with only other pages of their bytes the GPU's (0x1f8 and 0x207: the smaller marks'
+       inline test is of the byte). Setting a page sets the one before it too, as host/mark_bitmap.c does, without which
+       the smaller marks would leave out the mark that ends on 0x200) */
+    for (int only = 0; only < 4; only++) {
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        memset(a64_gpu_pages, 0, sizeof a64_gpu_pages);
+        if (only < 2) {
+            const int page = only == 0 ? 0x1ff : 0x200;
+            for (int p = page - SLIM; p <= page; p++) a64_gpu_pages[p >> 3] |= (uint8_t)(1u << (p & 7));
+        } else if (only == 3) {
+            a64_gpu_pages[0x1f8 >> 3] |= 1;      /* (page 0x1f8: bit 0 of 0x1ff's byte) */
+            a64_gpu_pages[0x207 >> 3] |= 0x80;   /* (page 0x207: bit 7 of 0x200's byte) */
+        }
+        c.x[0] = 0x1ff800;
+        f_80002000(&c);
+        if (only < 2 ? !(a64_dirty[0x1ff] && a64_dirty[0x200] && set() == 2) : set() != 0) return 4 + only;
+    }
+#endif
+    return 0;
+}
+"#;
+        let dir = std::env::temp_dir().join(format!("longshot-builder-llvm-summary-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.ll"), &text).unwrap();
+        std::fs::write(dir.join("h.c"), harness).unwrap();
+        let exe = dir.join("t");
+        let built = std::process::Command::new(clang)
+            .args(["-O1", "-Wno-override-module", "-mcx16", if mark_bitmap { "-DBITMAP=1" } else { "-DBITMAP=0" }])
+            .arg(if slim == off { "-DSLIM=0" } else { "-DSLIM=1" })
+            .arg(dir.join("h.c"))
+            .arg(dir.join("f.ll"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let ran = built.status.success().then(|| std::process::Command::new(&exe).status().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        assert_eq!(
+            ran.and_then(|s| s.code()),
+            Some(0),
+            "the marks, then the first page's group's byte, bitmap {mark_bitmap}, {slim:?} (exit code: which case)"
+        );
+        // (the order, which the bytes at the end do not show: in each function, or in the marks' one helper)
+        match text.split_once("@lifter.mark(i64 %a, i64 %last)") {
+            Some((_, helper)) => marks_released(&format!("define {helper}")),
+            None => marks_released(&text),
+        }
+    }
 }
 
 #[test]
@@ -655,6 +730,34 @@ fn a_thread_local_global_is_asked_for_at_each_access() {
     assert!(text.contains("define weak hidden ptr @tls.hos_tls_thing() noinline"), "{text}");
     let body = &text[text.find("define void @f_80001000").unwrap()..];
     assert!(!body[..body.find("\n}").unwrap()].contains("llvm.threadlocal.address"), "{text}");
+    compiles(&text);
+}
+
+#[test]
+fn a_host_global_s_atomics_keep_their_orderings() {
+    // (a table rule's reader count and its pointer: the add and the load sequentially consistent, the first look
+    // relaxed, the leave a release, each volatile as the C's objects were)
+    use mir::{Order, Rmw};
+    let mut f = Function::new(0x8000_1000);
+    let b0 = f.start;
+    let (table, readers) = (mir::Global::new("hos_t_table"), mir::Global::new("hos_table_readers_t"));
+    f.push(b0, Op::HostAtomicLoad { global: table.clone(), ty: Type::I64, order: Order::Relaxed });
+    let one = f.push(b0, Op::Const { ty: Type::I32, value: 1 });
+    f.push(b0, Op::HostRmw { global: readers.clone(), op: Rmw::Add, value: one, order: Order::SeqCst });
+    f.push(b0, Op::HostAtomicLoad { global: table, ty: Type::I64, order: Order::SeqCst });
+    let minus = f.push(b0, Op::Const { ty: Type::I32, value: 0xffff_ffff });
+    f.push(b0, Op::HostRmw { global: readers, op: Rmw::Add, value: minus, order: Order::Release });
+    f.terminate(b0, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    assert!(text.contains("load atomic volatile i64, ptr @hos_t_table monotonic, align 8"), "{text}");
+    assert!(text.contains("load atomic volatile i64, ptr @hos_t_table seq_cst, align 8"), "{text}");
+    assert!(text.contains("atomicrmw volatile add ptr @hos_table_readers_t, i32 1 seq_cst, align 4"), "{text}");
+    assert!(text.contains("atomicrmw volatile add ptr @hos_table_readers_t, i32 -1 release, align 4"), "{text}");
+    assert!(text.contains("@hos_t_table = external global i64"), "{text}");
+    assert!(text.contains("@hos_table_readers_t = external global i32"), "{text}");
     compiles(&text);
 }
 
@@ -714,77 +817,496 @@ fn a_nan_constant_is_defined_with_its_payload() {
     compiles(&text);
 }
 
-// (from Longshot #3982: the smaller marks, slow calls and syncs)
-
 #[test]
-fn the_smaller_marks_read_the_bitmap_a_byte_at_a_time() {
-    // (a bitmap of 8 pages is one byte: a wider load at its last page would read past it)
-    for slim in [Slim { marks: true, ..Slim::default() }, Slim { mark_calls: true, ..Slim::default() }] {
-        let mut m =
-            Module::new(Options { polls: false, mark_bitmap: true, dirty_pages: 8, slim, ..Options::default() });
-        let mut f = Function::new(0x8000_1000);
-        let b0 = f.start;
-        let a = f.push(b0, Op::Get(Loc::X(0)));
-        f.push(b0, Op::Mark { addr: a, bytes: 8 });
-        f.terminate(b0, Term::Return);
-        f.verify().unwrap();
-        m.add(&f, Runs::default());
-        let text = m.finish();
-        assert!(text.contains("@a64_gpu_pages = external global [1 x i8]"), "{text}");
-        let reads: Vec<&str> =
-            text.lines().filter(|l| l.contains("getelementptr") && l.contains("@a64_gpu_pages")).collect();
-        assert!(
-            !reads.is_empty() && reads.iter().all(|l| l.contains("inbounds i8, ptr @a64_gpu_pages")),
-            "{slim:?}: {reads:?}"
-        );
-        // (and each load through those addresses is a byte's)
-        let at: Vec<&str> = reads.iter().filter_map(|l| l.trim().split(" = ").next()).collect();
-        let loads: Vec<&str> = text
-            .lines()
-            .filter(|l| {
-                l.contains(" load ")
-                    && at.iter().any(|a| l.contains(&format!("ptr {a},")) || l.contains(&format!("ptr {a} ")))
-            })
-            .collect();
-        assert!(
-            loads.len() == at.len()
-                && loads.iter().all(|l| l.contains("load atomic i8, ptr") && l.contains(" unordered")),
-            "{slim:?}: {loads:?}"
-        );
+fn the_abi_s_defaults_are_the_pc_s_and_a_console_s_window_is_not_a_part_of_the_sync() {
+    // (Longshot Trinity: no builder/rt/a64_config.h. Each lift writes gen/rt/a64_config.h from its own options
+    // (lift/src/whole/files.rs), the console's with --memory-base and --dirty-pages, and the runtime is built with that one;
+    // a file here could stand in front of it on the include path. The defaults are upstream's, and nothing refuses others)
+    assert_eq!(abi::MEMORY_BASE, 0x1000_0000_0000);
+    assert_eq!(abi::DIRTY_PAGES, 1 << 27);
+    assert!(Options::default().abi_differs().is_empty());
+    let o = Options { polls: false, dirty_pages: 4096, ..Options::default() };
+    assert_eq!(o.abi_differs(), ["polls", "the page marks' size"]);
+    let o = Options { callee_saved: false, count_checks: true, ..Options::default() };
+    assert!(o.abi_differs().is_empty(), "the sync and the counters are no part of the ABI");
+}
+
+/// The SSA names `line` has where `shape` has `%_`, if `line` is `shape` (each `%_` one SSA name: `%` and letters,
+/// digits, `.` or `_`).
+/// The loads of a byte of the GPU's page bitmap (`@a64_gpu_pages`) that the IR value `v` is computed from: its
+/// definition's operands followed back to such loads.
+fn bitmap_loads(lines: &[&str], v: &str) -> Vec<String> {
+    let (mut found, mut todo, mut seen) = (Vec::new(), vec![v.to_string()], Vec::new());
+    while let Some(v) = todo.pop() {
+        if seen.contains(&v) {
+            continue;
+        }
+        let Some(def) = lines.iter().find_map(|l| l.strip_prefix(&format!("{v} = "))) else {
+            seen.push(v);
+            continue;
+        };
+        if let Some(p) = shaped(def, "load atomic i8, ptr %_ unordered, align 1") {
+            if table_index(lines, p[0], "@a64_gpu_pages").is_some() {
+                found.push(v.clone());
+            }
+        } else {
+            todo.extend(def.split([' ', ',']).filter(|w| w.starts_with('%')).map(str::to_string));
+        }
+        seen.push(v);
+    }
+    found
+}
+
+/// The index of the byte of the table `global` (a global of bytes) that the IR pointer `p` is defined as (a GEP of i8 or of
+/// the global's own array type).
+fn table_index<'a>(lines: &[&'a str], p: &str, global: &str) -> Option<&'a str> {
+    let mut def = lines.iter().find_map(|l| l.strip_prefix(&format!("{p} = getelementptr ")))?;
+    while let Some(rest) = ["inbounds ", "nuw ", "nusw "].iter().find_map(|f| def.strip_prefix(f)) {
+        def = rest;
+    }
+    let rest = def.strip_prefix(&format!("i8, ptr {global}, i64 ")).or_else(|| {
+        let (_, rest) = def.strip_prefix('[')?.split_once(" x i8], ptr ")?;
+        let (zero, rest) = rest.strip_prefix(&format!("{global}, "))?.split_once(", i64 ")?;
+        let (ty, zero) = zero.split_once(' ')?;
+        (ty.starts_with('i') && zero == "0").then_some(rest)
+    })?;
+    (!rest.contains(' ')).then_some(rest)
+}
+
+/// The stores into the dirty-page table (`@a64_dirty`) that are not a release store of a byte (a mark without its
+/// ordering).
+fn plain_marks<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let into = |l: &str| {
+        let p =
+            l.strip_prefix("store ").and_then(|r| r.split(", ptr ").nth(1)).and_then(|r| r.split([',', ' ']).next());
+        p.is_some_and(|p| p == "@a64_dirty" || table_index(lines, p, "@a64_dirty").is_some())
+    };
+    let release = |l: &str| shaped(l, "store atomic i8 1, ptr %_ release, align 1").is_some();
+    lines.iter().copied().filter(|&l| into(l) && !release(l)).collect()
+}
+
+/// Whether a branch's condition `cond` is an `or` of two values, each computed from its own byte of the GPU's page
+/// bitmap (and none from another).
+fn either_bit(lines: &[&str], cond: &str) -> bool {
+    let Some(bits) = shaped(cond, "or i1 %_, %_") else { return false };
+    let (a, b) = (bitmap_loads(lines, bits[0]), bitmap_loads(lines, bits[1]));
+    bits[0] != bits[1] && a.len() == 1 && b.len() == 1 && a != b
+}
+
+/// The line that defines `name` (`name = ...`), or "".
+fn def_of<'a>(lines: &[&'a str], name: &str) -> &'a str {
+    lines.iter().copied().find(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with(" = "))).unwrap_or("")
+}
+
+
+/// Of a `width`-byte mark at `addr`'s two page indices, its first byte's: the one whose address is `addr` itself, the
+/// other's `addr` plus `width - 1` (a page index is `and i64 (lshr i64 <address>, 12), <pages - 1>`).
+fn first_page<'a>(lines: &[&'a str], a: &'a str, b: &'a str, width: u64, addr: &str) -> Option<&'a str> {
+    let mask = Options::default().dirty_pages - 1;
+    let address = |p: &str| {
+        let x = shaped(def_of(lines, p), &format!("%_ = and i64 %_, {mask}"))?[1];
+        Some(shaped(def_of(lines, x), "%_ = lshr i64 %_, 12")?[1])
+    };
+    let (at_a, at_b) = (address(a)?, address(b)?);
+    let adds = |last: &str| shaped(def_of(lines, last), &format!("%_ = add i64 {addr}, {}", width - 1)).is_some();
+    if at_a == addr && adds(at_b) {
+        Some(a)
+    } else if at_b == addr && adds(at_a) {
+        Some(b)
+    } else {
+        None
     }
 }
 
+fn shaped<'a>(line: &'a str, shape: &str) -> Option<Vec<&'a str>> {
+    let mut names = Vec::new();
+    let mut rest = line;
+    for (i, piece) in shape.split("%_").enumerate() {
+        if i > 0 {
+            let n = rest.strip_prefix('%')?.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'));
+            let n = 1 + n.unwrap_or(rest.len() - 1);
+            if n == 1 {
+                return None;
+            }
+            names.push(&rest[..n]);
+            rest = &rest[n..];
+        }
+        rest = rest.strip_prefix(piece)?;
+    }
+    rest.is_empty().then_some(names)
+}
+
 #[test]
-fn a_wider_mark_than_two_pages_keeps_the_test_of_its_first_and_last_pages() {
-    // (Slim's marks ask the bitmap for the first page alone, which answers for two pages: a mark of 4 KB and a byte at
-    // most. A wider one, which mir::verify takes, is tested on its first and its last page as without Slim)
-    let bitmap_reads = |slim: Slim, bytes: u32| {
-        let mut m =
-            Module::new(Options { polls: false, mark_bitmap: true, dirty_pages: 4096, slim, ..Options::default() });
-        let mut f = Function::new(0x8000_1000);
-        let b0 = f.start;
-        let a = f.push(b0, Op::Get(Loc::X(0)));
-        f.push(b0, Op::Mark { addr: a, bytes });
-        f.terminate(b0, Term::Return);
+fn each_ordered_op_is_written_with_its_ordering() {
+    // (#1507: the writer's half of sem's each_memory_ordering_class_lowers_with_its_ordering: what each ordered op
+    // becomes in LLVM's IR, whose atomics and fences LLVM then compiles for the host. At each width, an ordered load or
+    // store stays atomic with its ordering, each RMW and a compare-exchange (CASP's 128 bits too) sequentially
+    // consistent; a barrier is a seq_cst fence, an exclusive a call to the runtime's monitor (declared with no
+    // attribute that would let LLVM drop it) with its size, a store's page mark release stores into the dirty-page
+    // table, where the GPU's page bitmap says the page is mapped. Each is one line of exactly its shape (no syncscope, no
+    // other ordering), in the ops' order and, but for the mark's stores, in the entry block (no branch to skip one), the
+    // op's own value its result, its pointer the guest address's; guest memory is the writer's own window, reached only
+    // at the access's address, and no other line names an atomic, a fence or the monitor, or touches guest memory)
+    use mir::{Cast, Order, Rmw};
+
+    /// What follows an op's line: a compare-exchange's value, LDXP's two halves.
+    enum After {
+        Nothing,
+        Value(String, &'static str),
+        Halves,
+    }
+    let mut f = Function::new(0x8000_1000);
+    let b = f.start;
+    let at = f.push(b, Op::Get(Loc::X(1)));
+    let v = f.push(b, Op::Get(Loc::X(2)));
+    let w = f.push(b, Op::Get(Loc::X(3)));
+    let n = |v: mir::Value| format!("%v{}", v.0);
+    let mut wants: Vec<(String, After)> = Vec::new();
+    for (ty, t) in [(Type::I8, "i8"), (Type::I16, "i16"), (Type::I32, "i32"), (Type::I64, "i64")] {
+        let narrow = |f: &mut Function, v| if ty == Type::I64 { v } else { f.push(b, Op::Cast(Cast::Trunc, ty, v)) };
+        let (x, y) = (narrow(&mut f, v), narrow(&mut f, w));
+        let align = ty.bits() / 8;
+        for (order, o) in [(Order::SeqCst, "seq_cst"), (Order::Acquire, "acquire")] {
+            let l = f.push(b, Op::Load { ty, addr: at, order: Some(order) });
+            wants.push((format!("{} = load atomic {t}, ptr %_ {o}, align {align}", n(l)), After::Nothing));
+        }
+        f.push(b, Op::Store { addr: at, value: x, space: Space::Guest, order: Some(Order::SeqCst) });
+        wants.push((format!("store atomic {t} {}, ptr %_ seq_cst, align {align}", n(x)), After::Nothing));
+        for (op, name) in [
+            (Rmw::Add, "add"),
+            (Rmw::And, "and"),
+            (Rmw::Xor, "xor"),
+            (Rmw::Or, "or"),
+            (Rmw::Max, "max"),
+            (Rmw::Min, "min"),
+            (Rmw::UMax, "umax"),
+            (Rmw::UMin, "umin"),
+            (Rmw::Xchg, "xchg"),
+        ] {
+            let r = f.push(b, Op::AtomicRmw { op, addr: at, value: x, order: Order::SeqCst });
+            let shape = format!("{} = atomicrmw {name} ptr %_, {t} {} seq_cst, align {align}", n(r), n(x));
+            wants.push((shape, After::Nothing));
+        }
+        let c = f.push(b, Op::CmpXchg { addr: at, expected: x, new: y });
+        let shape = format!("%_ = cmpxchg ptr %_, {t} {}, {t} {} seq_cst seq_cst, align {align}", n(x), n(y));
+        wants.push((shape, After::Value(n(c), t)));
+    }
+    let (wx, wy) = (f.push(b, Op::Cast(Cast::Zext, Type::I128, v)), f.push(b, Op::Cast(Cast::Zext, Type::I128, w)));
+    let c = f.push(b, Op::CmpXchg { addr: at, expected: wx, new: wy });
+    let shape = format!("%_ = cmpxchg ptr %_, i128 {}, i128 {} seq_cst seq_cst, align 16", n(wx), n(wy));
+    wants.push((shape, After::Value(n(c), "i128")));
+    f.push(b, Op::Fence);
+    wants.push(("fence seq_cst".to_string(), After::Nothing));
+    let (a, x, y) = (n(at), n(v), n(w));
+    for bytes in [1, 2, 4, 8] {
+        let l = f.push(b, Op::Ldxr { addr: at, bytes });
+        wants.push((format!("{} = call i64 @recomp_ldxr(ptr %c, i64 {a}, i32 {bytes})", n(l)), After::Nothing));
+        let s = f.push(b, Op::Stxr { addr: at, bytes, value: v });
+        let shape = format!("{} = call i32 @recomp_stxr(ptr %c, i64 {a}, i32 {bytes}, i64 {x})", n(s));
+        wants.push((shape, After::Nothing));
+    }
+    for bytes in [4, 8] {
+        f.push(b, Op::Ldxp { addr: at, bytes });
+        let shape = format!("call void @recomp_ldxp(ptr %c, i64 {a}, i32 {bytes}, ptr %x.lo, ptr %x.hi)");
+        wants.push((shape, After::Halves));
+        let s = f.push(b, Op::Stxp { addr: at, bytes, lo: v, hi: w });
+        let shape = format!("{} = call i32 @recomp_stxp(ptr %c, i64 {a}, i32 {bytes}, i64 {x}, i64 {y})", n(s));
+        wants.push((shape, After::Nothing));
+    }
+    // (last: a mark may branch, on the GPU's pages)
+    f.push(b, Op::Mark { addr: at, bytes: 8 });
+    let marks = 2; // (a mark's two pages' stores: Longshot Trinity has no summary after them)
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    let opts = Options::default();
+    let window = format!("%mem = inttoptr i64 {} to ptr", opts.memory_base);
+    let mut m = Module::new(opts);
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    // (comments and attached metadata dropped: a line is what LLVM reads of it, its ordering and its operands)
+    let lines: Vec<&str> =
+        text.lines().map(|l| l.split(';').next().unwrap_or("").split(", !").next().unwrap_or("").trim()).collect();
+    fn words(l: &str) -> Vec<&str> {
+        l.split([' ', ',', '(', ')']).filter(|w| !w.is_empty()).collect()
+    }
+    assert_eq!(lines.iter().filter(|l| l.starts_with("%mem = ")).collect::<Vec<_>>(), [&window], "{text}");
+    // guest memory's base is used only for the access's address: its pointers
+    let mut guest = Vec::new();
+    for l in &lines {
+        if !l.starts_with("%mem = ") && words(l).contains(&"%mem") {
+            let names = shaped(l, &format!("%_ = getelementptr i8, ptr %mem, i64 {a}"));
+            guest.push(names.unwrap_or_else(|| panic!("{l:?}: guest memory not at the address:\n{text}"))[0]);
+        }
+    }
+    let touches = |l: &str| !l.contains("getelementptr i8, ptr %mem,") && words(l).iter().any(|w| guest.contains(w));
+    let named: Vec<usize> = (0..lines.len())
+        .filter(|&i| {
+            let l = lines[i];
+            // (the marks' unordered loads of the GPU page bitmap are not the guest's accesses; any access through a
+            // guest pointer is)
+            !l.starts_with("declare ")
+                && (touches(l)
+                    || (!l.contains(" unordered")
+                        && ["atomic", "cmpxchg", "fence", "@recomp_"].iter().any(|w| l.contains(w))))
+        })
+        .collect();
+    let wanted = wants.len() + marks;
+    assert_eq!(named.len(), wanted, "{:#?}\n{text}", named.iter().map(|&i| lines[i]).collect::<Vec<_>>());
+    for (&i, (shape, after)) in named.iter().zip(&wants) {
+        let names = shaped(lines[i], shape).unwrap_or_else(|| panic!("{:?} is not {shape:?}:\n{text}", lines[i]));
+        if shape.contains("ptr %_") {
+            assert!(guest.contains(names.last().unwrap()), "{:?}: not a guest pointer:\n{text}", lines[i]);
+        }
+        match after {
+            After::Nothing => {}
+            After::Value(value, ty) => {
+                let want = format!("{value} = extractvalue {{ {ty}, i1 }} {}, 0", names[0]);
+                assert_eq!(lines[i + 1], want, "{text}");
+            }
+            After::Halves => {
+                let ok = shaped(lines[i + 1], "%_ = load i64, ptr %x.lo").is_some()
+                    && shaped(lines[i + 2], "%_ = load i64, ptr %x.hi").is_some();
+                assert!(ok, "{:?}: its halves\n{text}", lines[i]);
+            }
+        }
+    }
+    // the ops in the entry block, none skipped by a branch, and the function entered there: its prologue ends in a
+    // jump to it and branches nowhere else
+    let entry = lines.iter().position(|l| *l == "b0:").expect("the entry block");
+    let define = lines[..entry].iter().rposition(|l| l.starts_with("define ")).expect("the function");
+    assert_eq!(lines[entry - 1], "br label %b0", "{text}");
+    let body = define + 1 + usize::from(lines[define + 1] == "entry:");
+    for l in &lines[body..entry - 1] {
+        let ends = ["br ", "switch ", "indirectbr ", "ret", "unreachable", "resume ", "callbr "];
+        assert!(!l.ends_with(':') && !ends.iter().any(|e| l.starts_with(e)), "{l:?} in the prologue:\n{text}");
+    }
+    let last = named[wants.len() - 1];
+    for l in &lines[entry + 1..=last] {
+        assert!(!l.ends_with(':') && !l.starts_with("br ") && !l.starts_with("ret"), "{l:?} in the ops:\n{text}");
+    }
+    // and the mark: release stores of a byte into the dirty-page table, after the ops, in the block the bitmap's branch
+    // takes when a page is the GPU's
+    let mut pages = Vec::new();
+    for &i in &named[wants.len()..] {
+        let p = shaped(lines[i], "store atomic i8 1, ptr %_ release, align 1")
+            .unwrap_or_else(|| panic!("{:?} is not a mark:\n{text}", lines[i]))[0];
+        let page = table_index(&lines, p, "@a64_dirty");
+        pages.push(page.unwrap_or_else(|| panic!("{p}: not into the dirty-page table:\n{text}")));
+    }
+    assert_eq!(plain_marks(&lines), Vec::<&str>::new(), "{text}");
+    // (its first byte's page and its last's: two page indices, and nothing after them: Longshot Trinity has no summary)
+    assert!(pages.len() == 2, "{pages:?}: not two pages:\n{text}");
+    let first = first_page(&lines, pages[0], pages[1], 8, &n(at));
+    assert!(first.is_some(), "{pages:?}: not a mark's first page and its last:\n{text}");
+    assert!(Options::default().mark_bitmap, "the bitmap's branch is checked below");
+    let branch =
+        (last..named[wants.len()]).find_map(|i| shaped(lines[i], "br i1 %_, label %_, label %_").map(|n| (i, n)));
+    let (i, names) = branch.unwrap_or_else(|| panic!("no bitmap branch before the mark:\n{text}"));
+    // (taken when either end's page is the GPU's)
+    let cond = lines.iter().find_map(|l| l.strip_prefix(&format!("{} = ", names[0]))).expect("the branch's condition");
+    assert!(
+        either_bit(&lines, cond),
+        "{cond:?}: not either of two bits, each its own byte's of @a64_gpu_pages:\n{text}"
+    );
+    // (the bits the GPU's page bitmap's, not the dirty-page table's)
+    let bitmap = lines[last + 1..i].iter().filter(|l| l.contains("@a64_gpu_pages")).count();
+    let dirty = lines[last + 1..i].iter().any(|l| l.contains("@a64_dirty"));
+    assert!(bitmap == 2 && !dirty, "the bits not read from @a64_gpu_pages:\n{text}");
+    assert_eq!(lines[i + 1], format!("{}:", &names[1][1..]), "the mapped page's block after the branch:\n{text}");
+    let done = format!("{}:", &names[2][1..]);
+    let end = lines.iter().position(|l| *l == done).unwrap_or_else(|| panic!("no {done}:\n{text}"));
+    for &m in &named[wants.len()..] {
+        let between = &lines[i + 2..m];
+        assert!(
+            m < end && !between.iter().any(|l| l.ends_with(':') || l.starts_with("br ")),
+            "{:?}:\n{text}",
+            lines[m]
+        );
+    }
+    // the monitor's declarations and the lifted function: no function attribute that would let LLVM assume a call
+    // touches less memory than all of it or never synchronizes (and so drop it, or move a guest access across it), nor
+    // an attribute group that could hold one (memory(readwrite) is LLVM's default; willreturn alone drops nothing;
+    // a parameter's own attributes are about that pointer alone)
+    fn function_attrs<'a>(line: &'a str, lines: &[&'a str]) -> Vec<String> {
+        let open = line.find('(').expect("a parameter list");
+        let mut depth = 0;
+        let close = open
+            + line[open..]
+                .find(|c| {
+                    depth += match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+                .expect("its end");
+        let own = line[close + 1..].trim_end_matches('{').to_string();
+        let mut attrs = vec![own.replace("memory(readwrite)", "")];
+        for g in own.split_whitespace().filter(|w| w.starts_with('#')) {
+            let group = lines.iter().find_map(|l| l.strip_prefix(&format!("attributes {g} = ")));
+            attrs.push(group.unwrap_or_else(|| panic!("no attributes {g}")).replace("memory(readwrite)", ""));
+        }
+        attrs
+    }
+    let lax = ["memory(", "readnone", "readonly", "writeonly", "argmemonly", "inaccessible", "nosync", "speculatable"];
+    for name in ["recomp_ldxr", "recomp_stxr", "recomp_ldxp", "recomp_stxp"] {
+        let declared: Vec<&&str> =
+            lines.iter().filter(|l| l.contains(&format!("@{name}(")) && l.starts_with("declare")).collect();
+        assert_eq!(declared.len(), 1, "{name}:\n{text}");
+        let attrs = function_attrs(declared[0], &lines);
+        let ok = !attrs.iter().any(|a| lax.iter().any(|l| a.contains(l)));
+        assert!(ok, "{:?}:\n{text}", declared[0]);
+    }
+    let attrs = function_attrs(lines[define], &lines);
+    assert!(!attrs.iter().any(|a| lax.iter().any(|l| a.contains(l))), "{attrs:?}:\n{text}");
+    compiles(&text);
+    // and a mark before a barrier after it: written before the fence (one set after it could be seen after bytes
+    // another thread reads past the barrier); marks of each width an access has (a byte's, STLRB's, to STP Q's 32 and DC
+    // ZVA's 64) and some a shared mark has (to a page and a byte, the widest mir::verify lets through), each its own branch and release stores; in a function
+    // that ran and in a cold one, with the same attributes' check
+    for cold in [false, true] {
+        let mut f = Function::new(0x8000_2000);
+        let b = f.start;
+        let at = f.push(b, Op::Get(Loc::X(1)));
+        let widths = [1, 2, 4, 8, 16, 32, 40, 64, 4096, 4097];
+        for bytes in widths {
+            f.push(b, Op::Mark { addr: at, bytes });
+        }
+        f.push(b, Op::Fence);
+        f.terminate(b, Term::Return);
         f.verify().unwrap();
+        let mut m = Module::new(Options::default());
+        m.add(&f, Runs { cold, ..Runs::default() });
+        let text = m.finish();
+        let lines: Vec<&str> =
+            text.lines().map(|l| l.split(';').next().unwrap_or("").split(", !").next().unwrap_or("").trim()).collect();
+        let define = lines.iter().position(|l| l.starts_with("define ")).expect("the function");
+        let attrs = function_attrs(lines[define], &lines);
+        assert!(!attrs.iter().any(|a| lax.iter().any(|l| a.contains(l))), "{attrs:?}:\n{text}");
+        let fence = lines.iter().position(|l| *l == "fence seq_cst").unwrap_or_else(|| panic!("no fence:\n{text}"));
+        assert_eq!(plain_marks(&lines), Vec::<&str>::new(), "{text}");
+        let marks: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with("store atomic ")).collect();
+        let release = marks.iter().all(|&i| shaped(lines[i], "store atomic i8 1, ptr %_ release, align 1").is_some());
+        let ok = release && marks.len() > widths.len();
+        assert!(ok, "the marks not release stores of a byte, one at least each:\n{text}");
+        assert!(marks.iter().all(|&i| i < fence), "the marks after the fence:\n{text}");
+        // (each mark's branch on the GPU's page bitmap, the byte's too: taken when either of two bits read from
+        // @a64_gpu_pages is set, to the block of its marks, which jumps to where both edges meet; the fence after the
+        // last of those)
+        let entry = lines.iter().position(|l| *l == "b0:").expect("the entry block");
+        let (mut from, mut in_blocks, mut last_join, mut branches) = (entry, 0, 0, 0);
+        for k in entry..fence {
+            let Some(br) = shaped(lines[k], "br i1 %_, label %_, label %_") else { continue };
+            let cond = lines.iter().find_map(|l| l.strip_prefix(&format!("{} = ", br[0]))).expect("its condition");
+            let window = &lines[from..k];
+            let bitmap = window.iter().filter(|l| l.contains("@a64_gpu_pages")).count();
+            let ok = either_bit(&lines, cond) && bitmap == 2 && !window.iter().any(|l| l.contains("@a64_dirty"));
+            assert!(ok, "{cond:?}: not either of two bits of @a64_gpu_pages:\n{text}");
+            assert_eq!(lines[k + 1], format!("{}:", &br[1][1..]), "the mapped page's block after the branch:\n{text}");
+            let done = format!("{}:", &br[2][1..]);
+            let join = lines.iter().position(|l| *l == done).unwrap_or_else(|| panic!("no {done}:\n{text}"));
+            assert_eq!(lines[join - 1], format!("br label {}", br[2]), "{text}");
+            // (the mapped page's block: its marks, then the jump to the join, and nothing that leaves it another way)
+            let block = &lines[k + 2..join - 1];
+            let left = block
+                .iter()
+                .any(|l| l.ends_with(':') || ["br ", "ret", "unreachable", "switch "].iter().any(|e| l.starts_with(e)));
+            assert!(!left, "the mapped page's block leaves before the join:\n{text}");
+            let n = block.iter().filter(|l| l.starts_with("store atomic ")).count();
+            assert!(n >= 1, "a mapped page's block without its marks:\n{text}");
+            // (a mark wider than a byte may cross a page: its first byte's page and its last's, two indices)
+            let into: Vec<Option<&str>> = block
+                .iter()
+                .filter_map(|l| shaped(l, "store atomic i8 1, ptr %_ release, align 1"))
+                .map(|p| table_index(&lines, p[0], "@a64_dirty"))
+                .collect();
+            let ok = into.len() == n && into.iter().all(Option::is_some);
+            assert!(ok, "a mark's store not into @a64_dirty:\n{text}");
+            // (Longshot Trinity: its two pages' stores, nothing after them)
+            let width = widths[branches];
+            let mut pages: Vec<&str> = into.into_iter().flatten().collect();
+            let addr = format!("%v{}", at.0);
+            let first =
+                (pages.len() == 2).then(|| first_page(&lines, pages[0], pages[1], width as u64, &addr)).flatten();
+            assert!(first.is_some(), "a {width}-byte mark without its first page and its last:\n{text}");
+            pages.sort_unstable();
+            pages.dedup();
+            assert!(pages.len() == 2, "a {width}-byte mark of one page:\n{text}");
+            (in_blocks, from, last_join, branches) = (in_blocks + n, join, join, branches + 1);
+        }
+        assert_eq!(branches, widths.len(), "a mark without its branch (and its stores):\n{text}");
+        assert_eq!(in_blocks, marks.len(), "a mark outside its mapped page's block:\n{text}");
+        assert!(last_join > 0 && last_join < fence, "the fence before the marks' join:\n{text}");
+        compiles(&text);
+    }
+    // and a mark before an ordered access of any kind (not a fence alone): its stores, and its join, before it; and a
+    // write's own mark (an ordered store's, an RMW's, a compare-exchange's, a plain store's) after it; each after an
+    // ordered load of another address, the access at its own
+    for (k, after) in (0..10).map(|k| (k, false)).chain([2, 3, 4, 10].map(|k| (k, true))) {
+        let mut f = Function::new(0x8000_3000);
+        let b = f.start;
+        let at = f.push(b, Op::Get(Loc::X(1)));
+        let v = f.push(b, Op::Get(Loc::X(2)));
+        let other = f.push(b, Op::Get(Loc::X(3)));
+        f.push(b, Op::Load { ty: Type::I64, addr: other, order: Some(Order::SeqCst) });
+        let (op, access) = match k {
+            0 => (Op::Load { ty: Type::I64, addr: at, order: Some(Order::SeqCst) }, "load atomic i64"),
+            1 => (Op::Load { ty: Type::I64, addr: at, order: Some(Order::Acquire) }, "load atomic i64"),
+            2 => {
+                (Op::Store { addr: at, value: v, space: Space::Guest, order: Some(Order::SeqCst) }, "store atomic i64")
+            }
+            3 => (Op::AtomicRmw { op: Rmw::Add, addr: at, value: v, order: Order::SeqCst }, "atomicrmw add"),
+            4 => (Op::CmpXchg { addr: at, expected: v, new: v }, "cmpxchg ptr"),
+            5 => (Op::Ldxr { addr: at, bytes: 8 }, "call i64 @recomp_ldxr("),
+            6 => (Op::Stxr { addr: at, bytes: 8, value: v }, "call i32 @recomp_stxr("),
+            7 => (Op::Ldxp { addr: at, bytes: 8 }, "call void @recomp_ldxp("),
+            8 => (Op::Stxp { addr: at, bytes: 8, lo: v, hi: v }, "call i32 @recomp_stxp("),
+            9 => (Op::Fence, "fence seq_cst"),
+            _ => (Op::Store { addr: at, value: v, space: Space::Guest, order: None }, "store i64"),
+        };
+        if after {
+            f.push(b, op);
+            f.push(b, Op::Mark { addr: at, bytes: 8 });
+        } else {
+            f.push(b, Op::Mark { addr: at, bytes: 8 });
+            f.push(b, op);
+        }
+        f.terminate(b, Term::Return);
+        f.verify().unwrap();
+        let mut m = Module::new(Options::default());
         m.add(&f, Runs::default());
         let text = m.finish();
-        let body = &text[text.find("@f_80001000(").unwrap()..];
-        // (its instructions, without the define line's attributes)
-        let body = body[body.find('{').unwrap()..body.find("\n}").unwrap()].to_string();
-        (body.matches("getelementptr inbounds i8, ptr @a64_gpu_pages").count(), body.contains("@lifter.mark("), body)
-    };
-    let marks = Slim { marks: true, ..Slim::default() };
-    // (the same instructions as the unswitched build's, which read its first page's bit and its last page's)
-    assert_eq!(
-        bitmap_reads(marks, 4098).2,
-        bitmap_reads(Slim::default(), 4098).2,
-        "a 4,098-byte mark with Slim's marks"
-    );
-    assert_eq!(bitmap_reads(marks, 4098).0, 2);
-    // (the control: up to 4 KB and a byte, the first page alone, in the helper)
-    let (reads, helper, _) = bitmap_reads(marks, 4097);
-    assert_eq!((reads, helper), (1, true));
+        let lines: Vec<&str> =
+            text.lines().map(|l| l.split(';').next().unwrap_or("").split(", !").next().unwrap_or("").trim()).collect();
+        let a = format!("%v{}", at.0);
+        let at = lines.iter().rposition(|l| l.contains(access)).unwrap_or_else(|| panic!("no {access}:\n{text}"));
+        // (its address: a GEP of the window at the access's own, or the monitor's argument)
+        let own = match lines[at].split_once("ptr %") {
+            _ if k == 9 => true,
+            _ if (5..9).contains(&k) => lines[at].contains(&format!("(ptr %c, i64 {a}, ")),
+            Some((_, p)) => {
+                let p = format!("%{}", &p[..p.find([' ', ',']).unwrap_or(p.len())]);
+                lines.contains(&format!("{p} = getelementptr i8, ptr %mem, i64 {a}").as_str())
+            }
+            None => false,
+        };
+        assert!(own, "the {access} not at its own address:\n{text}");
+        let marks: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with("store atomic i8 1, ptr ")).collect();
+        let br =
+            marks.first().and_then(|&m| (0..m).rev().find_map(|i| shaped(lines[i], "br i1 %_, label %_, label %_")));
+        let br = br.unwrap_or_else(|| panic!("no mark under a bitmap branch:\n{text}"));
+        let done = format!("{}:", &br[2][1..]);
+        let join = lines.iter().position(|l| *l == done).unwrap_or_else(|| panic!("no {done}:\n{text}"));
+        let branch = lines.iter().position(|l| l.starts_with(&format!("br i1 {},", br[0]))).expect("the branch");
+        if after {
+            assert!(marks.iter().all(|&i| i > at) && branch > at, "the {access}'s mark before it:\n{text}");
+        } else {
+            assert!(marks.iter().all(|&i| i < at), "the mark after its {access}:\n{text}");
+            assert!(join < at, "the {access} before the mark's join:\n{text}");
+        }
+        compiles(&text);
+    }
 }
 
 /// A function of `blocks` blocks (their edges, reads, writes and calls drawn from `seed`) for the sync's checks.
@@ -897,6 +1419,143 @@ fn a_location_written_on_one_way_into_a_join_is_stored_on_that_way_and_not_loade
 }
 
 #[test]
+fn dynamic_denormals_mark_every_function_and_only_when_asked() {
+    let text = |dynamic_denormals: bool| {
+        let opts = Options { slim: Slim::ON, dynamic_denormals, ..Options::default() };
+        let mut m = Module::new(opts);
+        m.add(&sample(), Runs::default());
+        let text = m.finish();
+        compiles(&text);
+        text
+    };
+    let (on, off) = (text(true), text(false));
+    assert!(!off.contains("denormal_fpenv"), "{off}");
+    let groups: Vec<&str> = on.lines().filter(|l| l.starts_with("attributes #")).collect();
+    assert!(groups.len() >= 6 && groups.iter().all(|l| l.ends_with(" denormal_fpenv(dynamic) }")), "{groups:?}");
+    // (an older clang's attribute, given it where it would reject this one)
+    let old = on.replace(" denormal_fpenv(dynamic)", r#" "denormal-fp-math"="dynamic,dynamic""#);
+    assert!(old.lines().filter(|l| l.contains(r#""denormal-fp-math"="dynamic,dynamic" }"#)).count() >= 6, "{old}");
+}
+
+#[test]
+fn a_function_that_never_ran_has_its_registers_in_the_context_alone() {
+    // (the sample, and X19 held over a call)
+    let mut held = Function::new(0x8000_5000);
+    let x0 = held.push(held.start, Op::Get(Loc::X(0)));
+    held.push(held.start, Op::Set(Loc::X(19), x0));
+    held.push(held.start, Op::Call { target: 0x8000_2000 });
+    let x19 = held.push(held.start, Op::Get(Loc::X(19)));
+    held.push(held.start, Op::Set(Loc::X(0), x19));
+    held.terminate(held.start, Term::Return);
+    let text = |slim: Slim, cold: bool| {
+        let mut m = Module::new(Options { slim, ..Options::default() });
+        m.add(&sample(), Runs { cold, ..Runs::default() });
+        m.add(&held, Runs { cold, ..Runs::default() });
+        let text = m.finish();
+        compiles(&text);
+        text
+    };
+    let count = |text: &str, what: &str| text.matches(what).count();
+    for as_before in [text(Slim::default(), true), text(Slim::ON, false)] {
+        assert_eq!(count(&as_before, "%r.x0 = alloca i64"), 2, "{as_before}");
+        assert_eq!(count(&as_before, "%r.x1 = alloca i64"), 1, "{as_before}");
+    }
+    let cold = text(Slim::ON, true);
+    assert!(!cold.contains("%r.x0") && !cold.contains("%r.x1 "), "no slot:\n{cold}");
+    // (read once in each function, written once in each: no copies beside)
+    assert_eq!(count(&cold, "getelementptr inbounds i8, ptr %c, i64 0\n"), 4, "{cold}");
+    // (a callee leaves anything in the context's X19; a flag is a byte there)
+    assert!(cold.contains("%r.x19 = alloca i64") && cold.contains(" = alloca i1"), "{cold}");
+    let (functions, _) = cold.split_once("define internal").unwrap();
+    assert!(!functions.contains("ptr @a64_gpu_pages"), "the mark's test is the helper's:\n{cold}");
+    assert_eq!(count(functions, "call preserve_allcc void @lifter.mark("), 1, "{cold}");
+}
+
+#[test]
+fn what_changes_nothing_is_not_written_and_a_sum_of_constants_is_one() {
+    let mut f = Function::new(0x8000_1000);
+    let b = f.start;
+    let set = |f: &mut Function, n: u8, v: Value| _ = f.push(b, Op::Set(Loc::X(n), v));
+    let x0 = f.push(b, Op::Get(Loc::X(0)));
+    let k = |f: &mut Function, ty: Type, value: u128| f.push(b, Op::Const { ty, value });
+    let zero = k(&mut f, Type::I64, 0);
+    for (n, op, a, c) in [(1, BinOp::Or, zero, x0), (2, BinOp::Add, x0, zero), (3, BinOp::Xor, x0, zero)] {
+        let same = f.push(b, Op::Bin(op, a, c));
+        set(&mut f, n, same);
+    }
+    let (page, low) = (k(&mut f, Type::I64, 0x84cc_e000), k(&mut f, Type::I64, 0x5c8));
+    let at = f.push(b, Op::Bin(BinOp::Add, page, low));
+    set(&mut f, 4, at);
+    // (the sum wraps at its width: to 0, which changes nothing)
+    let (top, one) = (k(&mut f, Type::I32, 0xffff_ffff), k(&mut f, Type::I32, 1));
+    let none = f.push(b, Op::Bin(BinOp::Add, top, one));
+    let w0 = f.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, x0));
+    let w = f.push(b, Op::Bin(BinOp::Add, w0, none));
+    let wide = f.push(b, Op::Cast(mir::Cast::Zext, Type::I64, w));
+    set(&mut f, 5, wide);
+    // (these do change it)
+    for (n, op) in [(6, BinOp::And), (7, BinOp::Mul)] {
+        let other = f.push(b, Op::Bin(op, x0, zero));
+        set(&mut f, n, other);
+    }
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    compiles(&text);
+    for gone in [" = or ", " = add ", " = xor "] {
+        assert!(!text.contains(gone), "{gone}:\n{text}");
+    }
+    for n in 1..=3 {
+        assert!(text.contains(&format!("store i64 %v{}, ptr %r.x{n}\n", x0.0)), "X{n} is X0:\n{text}");
+    }
+    assert!(text.contains(&format!("store i64 {}, ptr %r.x4\n", 0x84cc_e5c8u64)), "{text}");
+    assert!(text.contains(&format!(" = zext i32 %v{} to i64", w0.0)), "{text}");
+    assert!(text.contains(" = and i64 ") && text.contains(" = mul i64 "), "{text}");
+}
+
+#[test]
+fn long_chains_of_what_is_not_written_are_followed_once() {
+    // (of a sum of itself, of sums with a constant and of what changes nothing)
+    let mut f = Function::new(0x8000_1000);
+    let b = f.start;
+    let x0 = f.push(b, Op::Get(Loc::X(0)));
+    let [zero, one] = [0, 1].map(|value| f.push(b, Op::Const { ty: Type::I64, value }));
+    // (no such sum: an or of two constants, and one of each lane)
+    let or = f.push(b, Op::Bin(BinOp::Or, one, one));
+    f.push(b, Op::Set(Loc::X(4), or));
+    let lanes = f.push(b, Op::Splat(Type::Vec(2, mir::Elem::I64), one));
+    let lanes = f.push(b, Op::Bin(BinOp::Add, lanes, lanes));
+    let wide = f.push(b, Op::Bitcast(mir::V128, lanes));
+    f.push(b, Op::Set(Loc::V(0), wide));
+    const FOUR: Type = Type::Vec(4, mir::Elem::I32);
+    const EIGHT: Type = Type::Vec(8, mir::Elem::I16);
+    let wide = f.push(b, Op::Const { ty: Type::I128, value: 0 });
+    let none = [FOUR, EIGHT].map(|ty| f.push(b, Op::Bitcast(ty, wide)));
+    let mut v0 = f.push(b, Op::Get(Loc::V(0)));
+    let mut ends = [one, one, x0];
+    for n in 0..20_000 {
+        let [x, y, same] = ends;
+        ends = [(x, x), (y, one), (same, zero)].map(|(a, c)| f.push(b, Op::Bin(BinOp::Add, a, c)));
+        // (and of nothing added to the lanes of one type and of another)
+        let x = f.push(b, Op::Bitcast([FOUR, EIGHT][n & 1], v0));
+        v0 = f.push(b, Op::Bin(BinOp::Add, x, none[n & 1]));
+    }
+    for (n, v) in (1..).zip(ends) {
+        f.push(b, Op::Set(Loc::X(n), v));
+    }
+    f.terminate(b, Term::Return);
+    let mut m = Module::new(Options::default());
+    m.add(&f, Runs::default());
+    let text = m.finish();
+    for (n, v) in [(1, "0".to_string()), (2, "20001".to_string()), (3, format!("%v{}", x0.0))] {
+        assert!(text.contains(&format!("store i64 {v}, ptr %r.x{n}\n")), "{text}");
+    }
+    assert!(text.contains(" = or i64 1, 1\n") && text.contains(" = add <2 x i64> "), "{text}");
+}
+
+#[test]
 fn the_smaller_marks_ask_for_the_first_page_alone_and_only_when_asked() {
     let text = |slim: Slim| {
         let mut m = Module::new(Options { slim, ..Options::default() });
@@ -908,15 +1567,22 @@ fn the_smaller_marks_ask_for_the_first_page_alone_and_only_when_asked() {
     let off = text(Slim::default());
     assert!(!off.contains("lifter.mark") && !off.contains("lifter.poll") && !off.contains("preserve_"), "{off}");
     let on = text(Slim::ON);
-    let (before, helpers) = on.split_once("define internal preserve_mostcc void @lifter.poll").unwrap();
-    assert_eq!(before.matches("@a64_gpu_pages, i64").count(), 1, "one page's bit:\n{on}");
+    let (before, helpers) = on.split_once(&format!("define internal {POLL_CC} void @lifter.poll")).unwrap();
+    assert_eq!(before.matches("@a64_gpu_pages, i64").count(), 1, "one page's byte:\n{on}");
+    // (inline, the byte's test alone; the helper tests the page's own bit)
+    assert!(before.contains(" = icmp ne i8 ") && !before.contains(" = and i8 "), "the byte, not its bit:\n{on}");
+    let mark = on.split_once("@lifter.mark(i64 %a, i64 %last)").unwrap().1;
+    assert!(mark.contains("%s3 = and i8 %s, 7\n") && mark.contains("br i1 %on, label %yes, label %no"), "{on}");
     assert!(!before.contains("ptr @a64_dirty, i64"), "no mark inline:\n{on}");
     assert_eq!(before.matches("call preserve_allcc void @lifter.mark(i64 ").count(), 1, "{on}");
-    assert_eq!(helpers.matches("ptr @a64_dirty, i64").count(), 2, "two pages (Plus has no summary):\n{on}");
-    // (no helper that calls or computes keeps the vectors: LLVM clears the upper halves it gave back)
-    assert_eq!(on.matches("preserve_allcc").count(), 2, "the mark's call and its definition alone:\n{on}");
-    let calls = text(Slim { mark_calls: true, ..Slim::default() });
-    assert!(!calls.split_once("@lifter.mark(i64 %a, i64 %last)").unwrap().0.contains("@a64_gpu_pages, i64"), "{calls}");
+    assert_eq!(helpers.matches("ptr @a64_dirty, i64").count(), 2, "two pages (Trinity has no summary):\n{on}");
+    // (no helper that calls or computes keeps whole vectors: LLVM clears the upper halves it gave back)
+    assert_eq!(on.matches("preserve_allcc void @lifter.mark").count(), 2, "its call and its definition:\n{on}");
+    let polls = on.matches(&format!("{POLL_CC} void @lifter.poll")).count();
+    assert!(
+        polls >= 2 && polls == on.matches("void @lifter.poll").count(),
+        "the poll's calls and its definition:\n{on}"
+    );
     // (a timing build without the bitmap has the marks as they were)
     let mut m = Module::new(Options { mark_bitmap: false, slim: Slim::ON, ..Options::default() });
     m.add(&sample(), Runs::default());
@@ -925,8 +1591,9 @@ fn the_smaller_marks_ask_for_the_first_page_alone_and_only_when_asked() {
 
 #[test]
 fn what_lives_across_a_poll_and_a_mark_keeps_its_value() {
-    // (the helpers' conventions, as compiled for a CPU with 256-bit registers: general registers and whole vectors live
-    // across a mark and a poll whose host function writes every register it may)
+    // (the helpers' conventions, as compiled for a CPU with 256-bit registers: general registers, whole vectors and a
+    // 128-bit one, which stays in its register, live across a mark and a poll whose host function writes every register
+    // it may)
     let Some(clang) = clang() else { return };
     if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         return;
@@ -962,8 +1629,11 @@ define <4 x i64> @across(ptr %p, i64 %a, i64 %b, i64 %c, i64 %d, <4 x i64> %x, <
   %k8 = call i64 asm sideeffect "", "=r,0"(i64 %e8)
   %k9 = call i64 asm sideeffect "", "=r,0"(i64 %e9)
   %k10 = call i64 asm sideeffect "", "=r,0"(i64 %e10)
+  %lo = shufflevector <4 x i64> %x1, <4 x i64> poison, <2 x i32> <i32 0, i32 1>
+  %w = call <2 x i64> asm sideeffect "", "=x,0"(<2 x i64> %lo)
   call preserve_allcc void @lifter.mark(i64 %a, i64 7)
-  call preserve_mostcc void @lifter.poll(ptr %p)
+  call coldcc void @lifter.poll(ptr %p)
+  %wide = shufflevector <2 x i64> %w, <2 x i64> zeroinitializer, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
   %s1 = add i64 %k1, %k2
   %s2 = add i64 %s1, %k3
   %s3 = add i64 %s2, %k4
@@ -975,24 +1645,31 @@ define <4 x i64> @across(ptr %p, i64 %a, i64 %b, i64 %c, i64 %d, <4 x i64> %x, <
   %s = add i64 %s8, %k10
   %i = insertelement <4 x i64> zeroinitializer, i64 %s, i64 3
   %x2 = add <4 x i64> %x1, %y1
-  %r = add <4 x i64> %x2, %i
+  %x3 = add <4 x i64> %x2, %wide
+  %r = add <4 x i64> %x3, %i
   ret <4 x i64> %r
 }
 "#;
     let harness = r#"
 #include <stdint.h>
 typedef long long v4 __attribute__((vector_size(32)));
-uint8_t a64_dirty[4096 + 16], a64_gpu_pages[512];
+uint8_t a64_dirty[4096], a64_gpu_pages[512];
 static int polls;
 void a64_poll_cur(void) {
     polls++;
     __asm__ volatile("vpcmpeqd %%ymm0, %%ymm0, %%ymm0\n\tvmovdqa %%ymm0, %%ymm1\n\tvmovdqa %%ymm0, %%ymm2\n\t"
-                     "vmovdqa %%ymm0, %%ymm3\n\tvmovdqa %%ymm0, %%ymm8\n\tvmovdqa %%ymm0, %%ymm15\n\t"
+                     "vmovdqa %%ymm0, %%ymm3\n\tvmovdqa %%ymm0, %%ymm4\n\tvmovdqa %%ymm0, %%ymm5\n\t"
+                     "vmovdqa %%ymm0, %%ymm6\n\tvmovdqa %%ymm0, %%ymm7\n\tvmovdqa %%ymm0, %%ymm8\n\t"
+                     "vmovdqa %%ymm0, %%ymm9\n\tvmovdqa %%ymm0, %%ymm10\n\tvmovdqa %%ymm0, %%ymm11\n\t"
+                     "vmovdqa %%ymm0, %%ymm12\n\tvmovdqa %%ymm0, %%ymm13\n\tvmovdqa %%ymm0, %%ymm14\n\t"
+                     "vmovdqa %%ymm0, %%ymm15\n\t"
                      "mov $-1, %%rax\n\tmov %%rax, %%rcx\n\tmov %%rax, %%rdx\n\tmov %%rax, %%rsi\n\tmov %%rax, %%rdi\n\t"
                      "mov %%rax, %%r8\n\tmov %%rax, %%r9\n\tmov %%rax, %%r10\n\tmov %%rax, %%r11"
-                     ::: "ymm0", "ymm1", "ymm2", "ymm3", "ymm8", "ymm15", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9",
+                     ::: "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7", "ymm8", "ymm9", "ymm10",
+                     "ymm11", "ymm12", "ymm13", "ymm14", "ymm15", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9",
                      "r10", "r11");
 }
+void plain_poll(int *p) { *p = 0; a64_poll_cur(); }
 void a64_icall_site(void *c, uint64_t t, uint64_t *s) { (void)c; (void)t; (void)s; }
 void f_80002000(void *c) { (void)c; }
 void f_80003000(void *c) { (void)c; }
@@ -1000,11 +1677,12 @@ void *a64_lookup(uint64_t a) { (void)a; return 0; }
 v4 across(int *p, uint64_t a, uint64_t b, uint64_t c, uint64_t d, v4 x, v4 y);
 int main(void) {
     int flag = 1;
+    a64_gpu_pages[0] = 1 << 5; /* (0x5008's page the GPU's: the mark marks) */
     const v4 x = {1, 2, 3, 4}, y = {50, 60, 70, 80};
     const v4 r = across(&flag, 0x5008, 7, 9, 32, x, y);
     const uint64_t a = 0x5008, b = 7, c = 9, d = 32;
     const uint64_t s = (a + b) + (c ^ d) + a * 3 + b * 5 + c * 7 + d * 11 + (a ^ d) + (b ^ c) + (a + c) + (b + d);
-    const v4 want = (x + y) + (x ^ y) + (v4){0, 0, 0, (long long)s};
+    const v4 want = (x + y) + (x ^ y) + (v4){51, 62, 0, (long long)s};
     for (int i = 0; i < 4; i++)
         if (r[i] != want[i]) return 1 + i;
     return flag != 0 || polls != 1 || !a64_dirty[5] ? 9 : 0;
@@ -1042,41 +1720,28 @@ int main(void) {
     );
     assert_ne!(broken, text);
     assert_eq!(run(&broken, "broken"), Some(4), "a poll that writes the registers it keeps: lane 3 wrong");
+    // (and one that keeps no vector register, called as one that does: the 128-bit value, in the first two lanes)
+    let broken = text.replace("coldcc void @lifter.poll(ptr %p)\n  %wide", "coldcc void @plain_poll(ptr %p)\n  %wide")
+        + "declare coldcc void @plain_poll(ptr)\n";
+    assert_eq!(run(&broken, "vectors"), Some(1), "a poll that writes the vectors it keeps: lane 0 wrong");
 }
 
 #[test]
 fn each_helper_is_called_by_the_convention_it_is_defined_with() {
-    // (a name is defined once, by the first function that has it: a second one may have the same helper in the other
-    // place, inlined in a middle path or called)
-    let first = mid_sample(0x8000_1000, Type::F32, true);
-    let value = first.helpers().find_map(|(_, h)| h.mid.as_ref()).unwrap().value.clone();
-    let mut second = Function::new(0x8000_2000);
-    let h = second.add_helper(value);
-    let b = second.start;
-    let fpcr = second.push(b, Op::Get(Loc::Fpcr));
-    let bits = second.push(b, Op::Cast(mir::Cast::Trunc, Type::I32, fpcr));
-    let x = second.push(b, Op::Bitcast(Type::F32, bits));
-    let slow = second.push(b, Op::FClass(mir::FClass::NanOrSubnormal, x));
-    let r = second.push(b, Op::Checked { fast: x, slow, helper: h, args: vec![x, x, fpcr] });
-    let bits = second.push(b, Op::Bitcast(Type::I32, r));
-    let bits = second.push(b, Op::Cast(mir::Cast::Zext, Type::I64, bits));
-    second.push(b, Op::Set(Loc::X(0), bits));
-    second.terminate(b, Term::Return);
-    second.verify().unwrap();
     for slim in [Slim::default(), Slim::ON] {
         let mut m = Module::new(Options { slim, ..Options::default() });
-        m.add(&first, Runs::default());
-        m.add(&second, Runs::default());
+        m.add(&checked_sample(0x8000_1000), Runs::default());
+        m.add(&checked_sample(0x8000_2000), Runs::default());
         let text = m.finish();
         compiles(&text);
         let cc = |line: &str| line.contains("preserve_mostcc ");
-        let name = |line: &str| line.split_once("@lifter.fp.").map(|(_, r)| r.split('(').next().unwrap().to_string());
+        let name = |line: &str| line.split_once("@lifter.test.").map(|(_, r)| r.split('(').next().unwrap().to_string());
         let mut defined = std::collections::BTreeMap::new();
         for l in text.lines().filter(|l| l.starts_with("define ")) {
             name(l).map(|n| defined.insert(n, cc(l)));
         }
         let calls: Vec<&str> = text.lines().filter(|l| l.contains(" = call ") && name(l).is_some()).collect();
-        assert!(calls.len() >= 3 && !defined.is_empty(), "{text}");
+        assert!(calls.len() >= 2 && !defined.is_empty(), "{text}");
         for l in &calls {
             assert_eq!(defined.get(&name(l).unwrap()), Some(&cc(l)), "{l}:\n{text}");
         }
@@ -1089,7 +1754,26 @@ fn drawn_summaries(seed: u64) -> sync::Summaries {
     let locs = [Loc::X(0), Loc::X(9), Loc::X(19), Loc::Sp, Loc::X(30)];
     let reads =
         locs[(seed % locs.len() as u64) as usize].bit() | if seed.is_multiple_of(3) { Loc::X(9).bit() } else { 0 };
-    [(0x8000_2000, sync::Summary { reads })].into_iter().collect()
+    reading(&[(0x8000_2000, reads)])
+}
+
+/// The summaries of functions that read these locations and give every one back.
+fn reading(fs: &[(u64, u128)]) -> sync::Summaries {
+    let sum = |reads| sync::Summary { reads, returns: sync::every(), changes: 0 };
+    fs.iter().map(|&(entry, reads)| (entry, sum(reads))).collect()
+}
+
+/// The blocks of `f` a run can reach.
+fn reached(f: &Function) -> std::collections::BTreeSet<usize> {
+    let succs = f.succs();
+    let mut reach: Vec<usize> = f.entries.iter().chain([&f.start]).map(|b| b.0 as usize).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(b) = reach.pop() {
+        if seen.insert(b) {
+            reach.extend(&succs[b]);
+        }
+    }
+    seen
 }
 
 #[test]
@@ -1098,36 +1782,29 @@ fn with_summaries_the_state_is_whole_wherever_it_is_read_and_a_call_stores_less(
     for seed in 0..4000 {
         let f = drawn(seed, 2 + (seed % 9) as u32);
         let sums = drawn_summaries(seed);
-        for (callee_saved, at_joins) in [(true, true), (true, false), (false, true)] {
+        // (the lift makes no summaries without the callee-saved rule)
+        let callee_saved = true;
+        for at_joins in [true, false] {
             let plain = sync::sync(&f, callee_saved, at_joins, None);
             let mut s = sync::sync(&f, callee_saved, at_joins, Some(&sums));
             assert_eq!(sync::check(&f, &s, callee_saved, Some(&sums)), Ok(()), "{f}");
             // (without the stores at the joins, each call stores what it did or less; with them, a store may move from
             // a way into a join to the call after it)
+            // (but those of `own` the host reads after a guest call: a call before it had stored them)
             for (v, (spill, _)) in s.around.iter().filter(|_| !at_joins) {
-                assert!(spill.iter().all(|l| plain.around[v].0.contains(l)), "{f}");
+                assert!(spill.iter().all(|l| l.bit() & sync::own() != 0 || plain.around[v].0.contains(l)), "{f}");
                 fewer += usize::from(spill.len() < plain.around[v].0.len());
             }
             // (each location a summarized call stores is one the check needs: without it, it finds a stale place)
-            // (in the blocks a run can reach: the check walks those)
-            let succs = f.succs();
-            let mut reach: Vec<usize> = f.entries.iter().chain([&f.start]).map(|b| b.0 as usize).collect();
-            let mut seen = std::collections::BTreeSet::new();
-            while let Some(b) = reach.pop() {
-                if seen.insert(b) {
-                    reach.extend(&succs[b]);
-                }
-            }
-            let calls: Vec<Value> = seen
-                .iter()
-                .flat_map(|&b| f.block(BlockId(b as u32)).insts.clone())
-                .filter(|&v| matches!(f.inst(v).op, Op::Call { .. }))
-                .collect();
+            // (in a function whose every block a run can reach: the check walks those)
+            let whole = reached(&f).len() == f.block_count();
+            let insts = f.blocks().filter(|_| whole).flat_map(|(_, b)| &b.insts).copied();
+            let calls: Vec<Value> = insts.filter(|&v| matches!(f.inst(v).op, Op::Call { .. })).collect();
             for v in calls {
                 for i in 0..s.around[&v].0.len() {
                     let lost = s.around.get_mut(&v).unwrap().0.remove(i);
                     // (a kept register stored only for a later read of its slot is not needed by the check)
-                    if !matches!(lost, Loc::X(19..=29) | Loc::Sp) || !callee_saved {
+                    if !matches!(lost, Loc::X(29) | Loc::Sp) {
                         cut += 1;
                         caught += usize::from(sync::check(&f, &s, callee_saved, Some(&sums)).is_err());
                     }
@@ -1137,7 +1814,7 @@ fn with_summaries_the_state_is_whole_wherever_it_is_read_and_a_call_stores_less(
         }
     }
     assert!(fewer > 500, "{fewer} calls stored less");
-    assert!(cut > 1000 && caught * 10 >= cut * 9, "{caught} of {cut} cut stores found");
+    assert!(cut > 500 && caught == cut, "{caught} of {cut} cut stores found");
 }
 
 #[test]
@@ -1157,7 +1834,7 @@ fn a_summarized_call_does_not_store_a_value_no_one_reads() {
         f.terminate(b, Term::Return);
         (f, call)
     };
-    let sums = |reads: u128| -> sync::Summaries { [(0x8000_2000, sync::Summary { reads })].into_iter().collect() };
+    let sums = |reads: u128| reading(&[(0x8000_2000, reads)]);
     let stored = |f: &Function, call: Value, s: Option<&sync::Summaries>| {
         sync::sync(f, true, true, s).around[&call].0.contains(&Loc::X(9))
     };
@@ -1167,6 +1844,126 @@ fn a_summarized_call_does_not_store_a_value_no_one_reads() {
     assert!(stored(&f, call, Some(&sums(Loc::X(9).bit()))), "the callee reads x9");
     let (f, call) = make(true);
     assert!(stored(&f, call, Some(&sums(Loc::X(0).bit()))), "the caller reads x9 after the call");
+}
+
+#[test]
+fn a_function_that_saves_every_register_is_passed_no_scratch_value() {
+    // (main: x9 = 1, call save, perhaps read x9. save keeps V16 to V31 (or but one) and x9 in its frame, each in a place
+    // of its own, and loads them back. One that leaves x9 where other code loads it (guest memory at x0, a place whose
+    // address it gives away), that loads it into x0, or that never loads it back, uses it: it is passed x9)
+    use mir::Space::{Guest, Stack};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Does {
+        Saves,
+        StoresForOthers,
+        GivesItsPlace,
+        LoadsIntoAnother,
+        NeverLoads,
+    }
+    const SAVE: u64 = 0x8000_2000;
+    let x9 = Loc::X(9);
+    for (vectors, does, after, passes) in [
+        (16, Does::Saves, false, false),
+        (16, Does::Saves, true, false),
+        (15, Does::Saves, false, true),
+        (16, Does::StoresForOthers, false, true),
+        (16, Does::GivesItsPlace, false, true),
+        (16, Does::LoadsIntoAnother, false, true),
+        (16, Does::NeverLoads, false, true),
+    ] {
+        let mut save = Function::new(SAVE);
+        let b = save.start;
+        let regs: Vec<Loc> = (16..16 + vectors).map(Loc::V).chain([x9]).collect();
+        let others = |l: Loc| does == Does::StoresForOthers && l == x9;
+        let place = |f: &mut Function, i: usize, l: Loc| {
+            if others(l) {
+                return f.push(b, Op::Get(Loc::X(0)));
+            }
+            let sp = f.push(b, Op::Get(Loc::Sp));
+            let k = f.push(b, Op::Const { ty: Type::I64, value: 16 * (i as u128 + 1) });
+            f.push(b, Op::Bin(mir::BinOp::Sub, sp, k))
+        };
+        for (i, &l) in regs.iter().enumerate() {
+            let addr = place(&mut save, i, l);
+            let v = save.push(b, Op::Get(l));
+            // (through a pure op, as the store of a vector register is)
+            let value = if l == x9 { v } else { save.push(b, Op::Bitcast(Type::I128, v)) };
+            save.push(b, Op::Store { addr, value, space: if others(l) { Guest } else { Stack }, order: None });
+        }
+        if does == Does::GivesItsPlace {
+            let p = place(&mut save, regs.len() - 1, x9);
+            save.push(b, Op::Set(Loc::X(0), p));
+        }
+        for (i, &l) in regs.iter().enumerate() {
+            if l == x9 && matches!(does, Does::StoresForOthers | Does::NeverLoads) {
+                continue;
+            }
+            let addr = place(&mut save, i, l);
+            let v = save.push(b, Op::Load { ty: l.ty(), addr, order: None });
+            save.push(b, Op::Set(if l == x9 && does == Does::LoadsIntoAnother { Loc::X(0) } else { l }, v));
+        }
+        let mut on = save.clone();
+        save.terminate(b, Term::Return);
+        let read_after: &[Loc] = if after { &[x9] } else { &[] };
+        let main = straight(0x8000_1000, &[], &[x9], Some(Op::Call { target: SAVE }), read_after, None);
+        let sums = summaries_of(&[&main, &save]);
+        let has = |bits: u128| bits & x9.bit() != 0;
+        assert_eq!(has(sums[&SAVE].reads), passes, "{vectors} vectors, {does:?}");
+        assert!(has(sums[&SAVE].returns));
+        // (one that goes on to code that reads x9 is passed it, though it loaded it back)
+        let end = straight(SAVE + 0x1000, &[x9], &[], None, &[], None);
+        on.terminate(b, Term::Jump(Edge::new(Dest::Tail(end.entry), false)));
+        assert!(has(summaries_of(&[&main, &on, &end])[&SAVE].reads), "{vectors} vectors, {does:?}: jumps on");
+        // (what its caller reads after it, its caller stores before it)
+        let s = sync::sync(&main, true, true, Some(&sums));
+        assert_eq!(s.around.values().any(|(spill, _)| spill.contains(&x9)), passes || after);
+    }
+}
+
+#[test]
+fn a_host_call_reads_the_registers_its_callback_is_declared_to() {
+    // (main: x9 = 1, x19 = 1, call hooked, whose callback reads the context: x9 and x19 where its site names them)
+    const HOOKED: u64 = 0x8000_2000;
+    let (x9, x19) = (Loc::X(9), Loc::X(19));
+    for named in [true, false] {
+        let mut hooked = Function::new(HOOKED);
+        let b = hooked.start;
+        let reads = if named { vec![x9, x19] } else { Vec::new() };
+        let args = std::iter::once(mir::HostArg::Ctx).chain(reads.into_iter().map(mir::HostArg::Reads)).collect();
+        hooked.push(b, Op::HostCall { callee: mir::Callee::Named("hos_test_hook".into()), args, ret: Some(Type::I32) });
+        hooked.terminate(b, Term::Return);
+        let main = straight(0x8000_1000, &[], &[x9, x19], Some(Op::Call { target: HOOKED }), &[], None);
+        let sums = summaries_of(&[&main, &hooked]);
+        let both = x9.bit() | x19.bit();
+        assert_eq!(sums[&HOOKED].reads & both, if named { both } else { 0 });
+        let s = sync::sync(&main, true, true, Some(&sums));
+        for l in [x9, x19] {
+            assert_eq!(s.around.values().any(|(spill, _)| spill.contains(&l)), named, "{l}, named: {named}");
+        }
+        assert_eq!(sync::check(&main, &s, true, Some(&sums)), Ok(()));
+    }
+}
+
+#[test]
+fn a_jump_table_s_way_to_another_piece_gives_it_every_location() {
+    // (x9 = 1; a switch, one case in another piece or both here: the piece may read x9, code not known here may not)
+    for piece in [true, false] {
+        let mut f = Function::new(0x8000_1000);
+        let (b, here) = (f.start, f.add_block(0x8000_1010));
+        let one = f.push(b, Op::Const { ty: Type::I64, value: 1 });
+        f.push(b, Op::Set(Loc::X(9), one));
+        let value = f.push(b, Op::Get(Loc::X(10)));
+        let there = if piece { Dest::Piece { piece: 2, entry: 0 } } else { Dest::Block(here) };
+        let cases = vec![(0x8000_1010, Edge::new(Dest::Block(here), false)), (0x8000_1020, Edge::new(there, false))];
+        f.terminate(b, Term::Switch { value, cases });
+        f.terminate(here, Term::Return);
+        let sums = summaries_of(&[&f]);
+        let mut s = sync::sync(&f, true, true, Some(&sums));
+        assert_eq!(s.exit[0].contains(&Loc::X(9)), piece);
+        assert_eq!(sync::check(&f, &s, true, Some(&sums)), Ok(()));
+        s.exit[0].retain(|&l| l != Loc::X(9));
+        assert_eq!(sync::check(&f, &s, true, Some(&sums)).is_err(), piece, "a store left out is found");
+    }
 }
 
 #[test]
@@ -1186,22 +1983,940 @@ fn a_summary_is_what_its_function_and_its_callees_may_read_before_writing() {
     f.terminate(b2, Term::Jump(Edge::new(Dest::Tail(0x8000_3000), false)));
     f.verify().unwrap();
     let r = |locs: &[Loc]| locs.iter().fold(0u128, |acc, l| acc | l.bit());
-    let sums: sync::Summaries = [
-        (0x8000_2000, sync::Summary { reads: r(&[Loc::X(1), Loc::X(2)]) }),
-        (0x8000_3000, sync::Summary { reads: r(&[Loc::X(3)]) }),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(sync::summarize(&f, &sums).reads, r(&[Loc::Flag(Flag::Z), Loc::X(2), Loc::X(3)]));
-    // (a callee without a summary, an indirect call: everything)
-    let none: sync::Summaries = [(0x8000_3000, sync::Summary { reads: 0 })].into_iter().collect();
-    assert_eq!(sync::summarize(&f, &none).reads, sync::every() & !Loc::X(1).bit(), "x1 is written first");
+    let sums = reading(&[(0x8000_2000, r(&[Loc::X(1), Loc::X(2)])), (0x8000_3000, r(&[Loc::X(3)]))]);
+    let reads = |f: &Function, sums| sync::Shape::of(f, false).reads(sums);
+    assert_eq!(reads(&f, &sums), r(&[Loc::Flag(Flag::Z), Loc::X(2), Loc::X(3)]));
+    // (a callee without a summary: everything)
+    let none = reading(&[(0x8000_3000, 0)]);
+    assert_eq!(reads(&f, &none), sync::every() & !Loc::X(1).bit(), "x1 is written first");
     let mut g = Function::new(0x8000_4000);
     let b = g.start;
     let x5 = g.push(b, Op::Get(Loc::X(5)));
     g.push(b, Op::CallIndirect { target: x5, usual: None });
     g.terminate(b, Term::Return);
-    assert_eq!(sync::summarize(&g, &sums).reads, sync::every());
+    assert_eq!(reads(&g, &sums), sync::passed(), "an indirect call reads what it is passed");
+}
+
+/// A function of one block that reads these locations, writes those, makes `call` and returns or goes on to `tail`.
+fn straight(at: u64, reads: &[Loc], writes: &[Loc], call: Option<Op>, after: &[Loc], tail: Option<u64>) -> Function {
+    let mut f = Function::new(at);
+    let b = f.start;
+    for &l in reads {
+        f.push(b, Op::Get(l));
+    }
+    for &l in writes {
+        let v = f.push(b, Op::Const { ty: l.ty(), value: 1 });
+        f.push(b, Op::Set(l, v));
+    }
+    if let Some(op) = call {
+        f.push(b, op);
+    }
+    for &l in after {
+        f.push(b, Op::Get(l));
+    }
+    f.terminate(b, tail.map_or(Term::Return, |t| Term::Jump(Edge::new(Dest::Tail(t), false))));
+    f
+}
+
+fn summaries_of(fs: &[&Function]) -> sync::Summaries {
+    summaries_from(&fs.iter().map(|&f| (f, false)).collect::<Vec<_>>())
+}
+
+/// The summaries of these functions, each with whether the compiler's tables have it start at its entry.
+fn summaries_from(fs: &[(&Function, bool)]) -> sync::Summaries {
+    sync::summarize_all(
+        &fs.iter().map(|&(f, starts)| (f.entry, sync::Shape::of(f, starts))).collect(),
+        &Default::default(),
+    )
+}
+
+/// `f` as the writer has it with these summaries.
+fn written(f: &Function, sums: sync::Summaries) -> String {
+    let mut m = Module::new(Options::default());
+    m.set_summaries(std::sync::Arc::new(sums));
+    m.add(f, Runs::default());
+    m.finish()
+}
+
+#[test]
+fn a_function_of_several_codes_reads_what_any_of_them_does() {
+    // (a version the mods' switches choose, which reads x3 in its second block, after a call of a function that writes
+    // x10; the wrapper's host call reads what the convention passes; a caller of neither reads nothing more)
+    const F: u64 = 0x8000_1000;
+    const LEAF: u64 = 0x8000_2000;
+    const MAIN: u64 = 0x8000_3000;
+    let body = straight(F, &[Loc::X(1)], &[], None, &[], None);
+    let mut version = Function::new(F);
+    let (a, b) = (version.start, version.add_block(F + 4));
+    version.push(a, Op::Call { target: LEAF });
+    version.terminate(a, Term::Jump(Edge::new(Dest::Block(b), false)));
+    version.push(b, Op::Get(Loc::X(3)));
+    version.push(b, Op::Get(Loc::X(10)));
+    version.terminate(b, Term::Return);
+    let leaf = straight(LEAF, &[], &[Loc::X(10), Loc::X(11)], None, &[], None);
+    let main = straight(MAIN, &[], &[], Some(Op::Call { target: F }), &[], None);
+    let of = |f: &Function| sync::Shape::of(f, false);
+    let sums = |f| {
+        sync::summarize_all(&[(F, f), (LEAF, of(&leaf)), (MAIN, of(&main))].into_iter().collect(), &Default::default())
+    };
+    let alone = sums(of(&body));
+    assert_eq!((alone[&F].reads, alone[&LEAF].returns), (Loc::X(1).bit(), sync::returned()));
+    let both = sums(of(&body).or(of(&version)));
+    let reads = Loc::X(1).bit() | Loc::X(3).bit() | Loc::X(10).bit();
+    assert_eq!((both[&F].reads, both[&MAIN].reads), (reads, reads));
+    assert_eq!(both[&LEAF].returns, sync::returned() | Loc::X(10).bit(), "the version reads x10 after it");
+    let call = Op::HostCall { callee: mir::Callee::Named("body".into()), args: vec![mir::HostArg::Ctx], ret: None };
+    let wrapped = sums(of(&body).or(of(&straight(F, &[], &[], Some(call), &[], None))));
+    assert_eq!(wrapped[&MAIN].reads, sync::passed());
+    assert_eq!(wrapped[&MAIN].returns, sync::returned(), "nothing its caller may not pass it");
+    // (and one the lift has no code of, the host's: the same, and what it is known to look at)
+    let host = summaries_of(&[&main]);
+    assert_eq!((host[&F].reads, host[&MAIN].reads), (sync::passed(), sync::passed()));
+    let looks = sync::summarize_all(&[(MAIN, of(&main))].into(), &[(F, Some(Loc::X(19).bit()))].into());
+    let read = sync::passed() | Loc::X(19).bit();
+    assert_eq!((looks[&F].reads, looks[&MAIN].reads), (read, read));
+}
+
+/// A function that writes `own`, with a call of `callee` after it: `first` is what it does with the one it is given
+/// (saved to its stack, stored elsewhere, or neither), and it goes out by `term`.
+fn writes_own(at: u64, own: Loc, first: Option<mir::Space>, callee: Option<u64>, term: Term) -> Function {
+    let mut f = Function::new(at);
+    let b = f.start;
+    let mut addr = f.push(b, Op::Get(if first == Some(mir::Space::Guest) { Loc::X(0) } else { Loc::Sp }));
+    if first != Some(mir::Space::Guest) {
+        let frame = f.push(b, Op::Const { ty: Type::I64, value: 16 });
+        addr = f.push(b, Op::Bin(mir::BinOp::Sub, addr, frame));
+    }
+    if let Some(space) = first {
+        let mut value = f.push(b, Op::Get(own));
+        if let Loc::V(_) = own {
+            // (its low half, as a D register is stored)
+            value = f.push(b, Op::Extract(value, 0));
+        }
+        f.push(b, Op::Store { addr, value, space, order: None });
+    }
+    let from = f.push(b, Op::Get(Loc::X(1)));
+    let written = f.push(b, Op::Load { ty: own.ty(), addr: from, order: None });
+    f.push(b, Op::Set(own, written));
+    if let Some(target) = callee {
+        f.push(b, Op::Call { target });
+    }
+    load_back(&mut f, own, addr);
+    f.terminate(b, term);
+    f
+}
+
+/// Loads `own` (a D register's half, as it is stored) from `addr` at the end of `f`'s first block.
+fn load_back(f: &mut Function, own: Loc, addr: Value) {
+    let b = f.start;
+    let mut back = f.push(b, Op::Load { ty: Type::I64, addr, order: None });
+    if let Loc::V(_) = own {
+        let zero = f.push(b, Op::Const { ty: Type::I128, value: 0 });
+        let zero = f.push(b, Op::Bitcast(own.ty(), zero));
+        back = f.push(b, Op::Insert(zero, 0, back));
+    }
+    f.push(b, Op::Set(own, back));
+}
+
+#[test]
+fn what_a_function_gives_back_stays_in_its_slot_but_for_code_that_reads_it() {
+    use mir::Space::{Guest, Stack};
+    const MAIN: u64 = 0x8000_1000;
+    const F: u64 = 0x8000_2000;
+    for own in [Loc::X(19), Loc::X(28), Loc::V(8), Loc::V(15)] {
+        let main = writes_own(MAIN, own, Some(Stack), Some(F), Term::Return);
+        // (f saves it to its stack where a function starts; the same in code the tables have no start for; one that
+        // stores it elsewhere, as setjmp does)
+        for (first, starts, passed) in [(Stack, true, false), (Stack, false, true), (Guest, true, true)] {
+            let f = writes_own(F, own, Some(first), None, Term::Return);
+            let sums = summaries_from(&[(&main, true), (&f, starts)]);
+            assert_eq!(sums[&F].reads & own.bit() != 0, passed, "{own:?} {first:?} {starts}");
+            assert_eq!(sums[&MAIN].reads & own.bit(), 0, "its own is written first");
+            let mut s = sync::sync(&main, true, true, Some(&sums));
+            let call = *s.around.keys().next().unwrap();
+            assert_eq!(s.around[&call].0.contains(&own), passed);
+            assert!(!s.around[&call].1.contains(&own), "never read back");
+            assert!(!s.exit[0].contains(&own) && !sync::sync(&f, true, true, Some(&sums)).exit[0].contains(&own));
+            s.around.get_mut(&call).unwrap().0.retain(|&l| l != own);
+            assert_eq!(sync::check(&main, &s, true, Some(&sums)).is_err(), passed, "a store left out is found");
+            s.around.get_mut(&call).unwrap().1.push(own);
+            assert!(sync::check(&main, &s, true, Some(&sums)).is_err(), "a callee leaves anything there");
+        }
+    }
+}
+
+#[test]
+fn a_function_saves_a_register_to_its_stack_only_where_it_may_hold_a_value() {
+    use mir::Space::{Guest, Stack};
+    const F: u64 = 0x8000_2000;
+    for own in [Loc::X(19), Loc::V(8), Loc::X(9)] {
+        // (as the tables' function, as code they have no start for, which its callers pass it; and one that stores it
+        // elsewhere)
+        for (first, starts, left_out) in [(Stack, true, own != Loc::X(9)), (Stack, false, false), (Guest, true, false)]
+        {
+            let mut f = writes_own(F, own, Some(first), None, Term::Return);
+            // (stored again after it is written, where a loop comes round to a save, and after an SVC)
+            let (b, round, svc) = (f.start, f.add_block(F + 64), f.add_block(F + 96));
+            let save = |f: &mut Function, b: BlockId| {
+                let sp = f.push(b, Op::Get(Loc::Sp));
+                let off = f.push(b, Op::Const { ty: Type::I64, value: 16 });
+                let addr = f.push(b, Op::Bin(mir::BinOp::Add, sp, off));
+                let value = f.push(b, Op::Get(own));
+                f.push(b, Op::Store { addr, value, space: Stack, order: None })
+            };
+            let from = f.push(b, Op::Get(Loc::X(1)));
+            let again = f.push(b, Op::Load { ty: own.ty(), addr: from, order: None });
+            f.push(b, Op::Set(own, again));
+            save(&mut f, b);
+            f.terminate(b, Term::Jump(Edge::new(Dest::Block(round), false)));
+            save(&mut f, round);
+            f.terminate(round, Term::Jump(Edge::new(Dest::Block(round), false)));
+            f.push(svc, Op::Svc { imm: 1 });
+            save(&mut f, svc);
+            f.terminate(svc, Term::Return);
+            let sums = summaries_from(&[(&f, starts)]);
+            let is_store = |&v: &Value| matches!(f.inst(v).op, Op::Store { .. });
+            let save = f.block(f.start).insts.iter().copied().find(is_store).unwrap();
+            let out: Vec<Value> = sync::saves(&f, &sums).into_iter().collect();
+            assert_eq!(out, if left_out { vec![save] } else { vec![] }, "{own:?} {first:?} {starts}:\n{f}");
+            let mut piece = f.clone();
+            piece.pieces = Some(mir::Pieces { base: f.name(), index: 1 });
+            assert!(sync::saves(&piece, &sums).is_empty(), "another piece may have written it");
+            // (and the writer leaves it out, with the callee-saved rule alone)
+            for callee_saved in [true, false] {
+                let stores = |with: bool| {
+                    let mut m = Module::new(Options { callee_saved, ..Options::default() });
+                    if with {
+                        m.set_summaries(std::sync::Arc::new(sums.clone()));
+                    }
+                    m.add(&f, Runs::default());
+                    m.finish().matches("align 1\n").count()
+                };
+                assert_eq!(stores(false) - stores(true), usize::from(left_out && callee_saved));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_indirect_call_stores_no_scratch_register_but_for_a_tls_descriptor() {
+    let (x0, x8, x9, v16) = (Loc::X(0), Loc::X(8), Loc::X(9), Loc::V(16));
+    for through in [1, 8, 9] {
+        // (x0, x8, x9 and v16 written; the call; x9 read after it on the way back around a loop)
+        let mut f = Function::new(0x8000_1000);
+        let b = f.add_block(0x8000_1010);
+        f.terminate(f.start, Term::Jump(Edge::new(Dest::Block(b), false)));
+        let sp = f.push(b, Op::Get(Loc::Sp));
+        for l in [x0, x8, x9, v16] {
+            let v = f.push(b, Op::Load { ty: l.ty(), addr: sp, order: None });
+            f.push(b, Op::Set(l, v));
+        }
+        let target = f.push(b, Op::Load { ty: Type::I64, addr: sp, order: None });
+        f.push(b, Op::Set(Loc::X(through), target));
+        let call = f.push(b, Op::CallIndirect { target, usual: None });
+        let after = f.push(b, Op::Get(x9));
+        f.push(b, Op::Store { addr: sp, value: after, space: mir::Space::Guest, order: None });
+        f.push(b, Op::Get(v16));
+        let cond = f.push(b, Op::Const { ty: Type::I1, value: 1 });
+        let back = Edge::new(Dest::Block(b), true);
+        let edges = (back, Edge::new(Dest::Block(b), false));
+        f.terminate(b, Term::Branch { cond, then: edges.0, otherwise: edges.1 });
+        let sums = summaries_of(&[&f]);
+        let mut s = sync::sync(&f, true, true, Some(&sums));
+        let (stored, read) = s.around[&call].clone();
+        // (a resolver gives back what it was not passed; x8 is an argument where the call is not through it)
+        assert_eq!(stored.contains(&x9) && stored.contains(&v16), through == 1, "{stored:?}");
+        assert_eq!(read.contains(&x9) && read.contains(&v16), through == 1, "{read:?}");
+        assert_eq!((stored.contains(&x0), stored.contains(&x8)), (true, through != 8), "{stored:?}");
+        for l in [x0, x8] {
+            let mut cut = s.around[&call].clone();
+            cut.0.retain(|&x| x != l);
+            let whole = s.around.insert(call, cut).unwrap();
+            let found = sync::check(&f, &s, true, Some(&sums)).is_err();
+            assert_eq!(found, whole.0.contains(&l), "x{through}: {l:?} left out is found");
+            s.around.insert(call, whole);
+        }
+    }
+    // (f calls g, then makes an indirect call; its caller reads x9 after it, which g need not give back)
+    const F: u64 = 0x8000_2000;
+    const G: u64 = 0x8000_3000;
+    let main = straight(0x8000_1000, &[], &[], Some(Op::Call { target: F }), &[x9], None);
+    let mut f = straight(F, &[], &[], Some(Op::Call { target: G }), &[], None);
+    let target = f.push(f.start, Op::Get(x0));
+    f.push(f.start, Op::CallIndirect { target, usual: None });
+    let g = straight(G, &[], &[x9], None, &[], None);
+    let sums = summaries_of(&[&main, &f, &g]);
+    assert_eq!([F, G].map(|e| sums[&e].returns & x9.bit() != 0), [true, false]);
+    for f in [&main, &f, &g] {
+        assert_eq!(sync::check(f, &sync::sync(f, true, true, Some(&sums)), true, Some(&sums)), Ok(()));
+    }
+}
+
+#[test]
+fn a_direct_callee_that_does_not_give_a_register_back_is_heard() {
+    use mir::Space::{Guest, Stack};
+    const MAIN: u64 = 0x8000_1000;
+    const G: u64 = 0x8000_2000;
+    const F: u64 = 0x8000_3000;
+    for own in [Loc::X(19), Loc::V(8)] {
+        // (main writes it, calls g and reads it; g only calls f, which writes it: saved to its stack, elsewhere, or not)
+        let mut main = Function::new(MAIN);
+        let addr = main.push(main.start, Op::Get(Loc::Sp));
+        let v = main.push(main.start, Op::Load { ty: own.ty(), addr, order: None });
+        main.push(main.start, Op::Set(own, v));
+        let call = main.push(main.start, Op::Call { target: G });
+        let value = main.push(main.start, Op::Get(own));
+        main.push(main.start, Op::Store { addr, value, space: Guest, order: None });
+        main.terminate(main.start, Term::Return);
+        let g = straight(G, &[], &[], Some(Op::Call { target: F }), &[], None);
+        for (first, changes) in [(Some(Stack), false), (Some(Guest), true), (None, true)] {
+            let f = writes_own(F, own, first, None, Term::Return);
+            let sums = summaries_of(&[&main, &g, &f]);
+            assert_eq!((sums[&G].changes, sums[&F].changes), if changes { (own.bit(), own.bit()) } else { (0, 0) });
+            assert_eq!(sums[&F].returns & own.bit() != 0, changes, "what main reads after g");
+            let mut s = sync::sync(&main, true, true, Some(&sums));
+            assert_eq!(s.around[&call].1.contains(&own), changes, "read back after the call");
+            assert_eq!(sync::sync(&f, true, true, Some(&sums)).exit[0].contains(&own), changes, "stored at f's return");
+            assert!(!sync::sync(&g, true, true, Some(&sums)).exit[0].contains(&own), "g has no value of it");
+            s.around.get_mut(&call).unwrap().1.retain(|&l| l != own);
+            assert_eq!(sync::check(&main, &s, true, Some(&sums)).is_err(), changes, "a read left out is found");
+        }
+    }
+}
+
+#[test]
+fn a_save_that_is_not_loaded_back_or_that_a_jump_hands_on_gives_nothing_back() {
+    use mir::Space::Stack;
+    const MAIN: u64 = 0x8000_1000;
+    const F: u64 = 0x8000_2000;
+    const END: u64 = 0x8000_3000;
+    for own in [Loc::X(19), Loc::V(8)] {
+        let main = straight(MAIN, &[], &[own], Some(Op::Call { target: F }), &[own], None);
+        let call = *main.block(main.start).insts.iter().rev().nth(1).unwrap();
+        // (f saves it, writes it, loads it back and goes on to end, which reads it: main's)
+        let f = writes_own(F, own, Some(Stack), None, Term::Jump(Edge::new(Dest::Tail(END), false)));
+        for (reads, handed) in [(&[own][..], true), (&[], false)] {
+            let end = straight(END, reads, &[], None, &[], None);
+            let sums = summaries_from(&[(&main, true), (&f, true), (&end, false)]);
+            assert_eq!((sums[&F].reads & own.bit() != 0, sums[&F].changes), (handed, 0));
+            assert_eq!(sync::saves(&f, &sums).is_empty(), handed, "the save is of a value end reads");
+            assert_eq!(sync::sync(&main, true, true, Some(&sums)).around[&call].0.contains(&own), handed);
+        }
+        // (f stores it elsewhere, writes it and goes on to g, which saves it and gives it back: main reads after both
+        // what f left, so g's save stays)
+        let f = writes_own(F, own, Some(mir::Space::Guest), None, Term::Jump(Edge::new(Dest::Tail(END), false)));
+        let g = writes_own(END, own, Some(Stack), None, Term::Return);
+        for after in [&[own][..], &[]] {
+            let main = straight(MAIN, &[], &[own], Some(Op::Call { target: F }), after, None);
+            let sums = summaries_from(&[(&main, false), (&f, true), (&g, true)]);
+            assert_eq!((sums[&END].reads | sums[&END].changes) & own.bit(), 0);
+            assert_eq!(sync::saves(&g, &sums).is_empty(), !after.is_empty(), "{own:?}");
+        }
+        // (and one that only calls code that may leave anything there has it again after that)
+        let g = straight(END, &[], &[], Some(Op::Call { target: 0x8000_4000 }), &[], None);
+        let h = writes_own(0x8000_4000, own, Some(Stack), None, Term::Return);
+        let main = straight(MAIN, &[], &[own], Some(Op::Call { target: F }), &[own], None);
+        let sums = summaries_from(&[(&main, false), (&f, true), (&g, true), (&h, true)]);
+        let s = sync::sync(&g, true, true, Some(&sums));
+        assert!(s.entry.contains(&own) && s.exit[0].contains(&own), "{own:?}: {:?} {:?}", s.entry, s.exit);
+        // (the same with no load back: main finds what f left, but where f never returns)
+        for (term, changes) in [(Term::Return, own.bit()), (Term::Trap { pc: F, word: 0 }, 0)] {
+            let mut f = writes_own(F, own, Some(Stack), None, term);
+            let b = f.start;
+            let insts = f.block(b).insts.clone();
+            let back = insts.iter().rposition(|&v| matches!(f.inst(v).op, Op::Load { .. })).unwrap();
+            f.set_insts(b, insts[..back].to_vec());
+            let sums = summaries_from(&[(&main, true), (&f, true)]);
+            assert_eq!(sums[&F].changes, changes, "{f}");
+            let s = sync::sync(&main, true, true, Some(&sums));
+            assert_eq!(s.around[&call].1.contains(&own), changes != 0);
+            // (a save after a call of it stores what it left: `sync` checks that f gives it)
+            let mut late = Function::new(MAIN);
+            let b = late.start;
+            late.push(b, Op::Call { target: F });
+            let sp = late.push(b, Op::Get(Loc::Sp));
+            let frame = late.push(b, Op::Const { ty: Type::I64, value: 16 });
+            let addr = late.push(b, Op::Bin(mir::BinOp::Sub, sp, frame));
+            let value = late.push(b, Op::Get(own));
+            late.push(b, Op::Store { addr, value, space: Stack, order: None });
+            late.terminate(b, Term::Return);
+            let sums = summaries_from(&[(&late, true), (&f, true)]);
+            sync::sync(&late, true, true, Some(&sums));
+            assert_eq!((sums[&MAIN].reads & own.bit(), sums[&F].returns & own.bit()), (own.bit(), changes));
+        }
+    }
+}
+
+#[test]
+fn what_a_function_gives_back_is_told_by_the_places_of_its_frame() {
+    use mir::{BinOp, Space::Stack};
+    const F: u64 = 0x8000_2000;
+    const READS: u64 = 0x8000_3000;
+    const CHANGES: u64 = 0x8000_4000;
+    for own in [Loc::X(19), Loc::V(8)] {
+        let at = |f: &mut Function, base: Loc, k: i64| {
+            let sp = f.push(f.start, Op::Get(base));
+            let k = f.push(f.start, Op::Const { ty: Type::I64, value: u128::from(k as u64) });
+            f.push(f.start, Op::Bin(BinOp::Add, sp, k))
+        };
+        let store = |f: &mut Function, k: i64, l: Loc, wide: bool| {
+            let addr = at(f, Loc::Sp, k);
+            let mut value = f.push(f.start, Op::Get(l));
+            if l.ty() != Type::I64 && !wide {
+                value = f.push(f.start, Op::Extract(value, 0));
+            }
+            f.push(f.start, Op::Store { addr, value, space: Stack, order: None });
+        };
+        // (f saves it 16 below SP and x2 8 below, writes it, then `does` this, and goes out by `term`: does it read its
+        // caller's, and does it leave another?)
+        let case = |what: &str, does: &dyn Fn(&mut Function), term: Term, reads: bool, changes: bool| {
+            let mut f = Function::new(F);
+            let b = f.start;
+            store(&mut f, -16, own, false);
+            store(&mut f, -8, Loc::X(2), false);
+            let from = f.push(b, Op::Get(Loc::X(1)));
+            let v = f.push(b, Op::Load { ty: own.ty(), addr: from, order: None });
+            f.push(b, Op::Set(own, v));
+            does(&mut f);
+            f.terminate(b, term);
+            let (r, c) =
+                (straight(READS, &[own], &[], None, &[], None), straight(CHANGES, &[], &[own], None, &[], None));
+            let of = |f: &Function| sync::Shape::of(f, true);
+            let other = straight(F, &[], &[], None, &[], None);
+            for versions in [of(&f), of(&f).or(of(&other)), of(&other).or(of(&f))] {
+                let shapes =
+                    [(F, versions), (READS, sync::Shape::of(&r, false)), (CHANGES, of(&c))].into_iter().collect();
+                let sum = sync::summarize_all(&shapes, &Default::default())[&F];
+                let has = |bits: u128| bits & own.bit() != 0;
+                assert_eq!((has(sum.reads), has(sum.changes)), (reads, changes), "{own:?}: {what}: {f}");
+            }
+        };
+        let back = |f: &mut Function, base: Loc, k: i64| {
+            let addr = at(f, base, k);
+            load_back(f, own, addr);
+        };
+        let call = |f: &mut Function, target: u64| _ = f.push(f.start, Op::Call { target });
+        let tail = |t: u64| Term::Jump(Edge::new(Dest::Tail(t), false));
+        let given = |f: &mut Function| back(f, Loc::Sp, -16);
+        case("loaded back", &given, Term::Return, false, false);
+        // (never loaded back, it may be an argument on the stack for a function it calls or jumps on to)
+        case("not loaded back", &|_| (), Term::Return, true, true);
+        case("another place loaded", &|f| back(f, Loc::Sp, -8), Term::Return, true, true);
+        case("a place above", &|f| back(f, Loc::Sp, 16), Term::Return, true, true);
+        // (from SP up is its caller's frame: a piece of that caller's code cut out of it saves the caller's there)
+        let above = |f: &mut Function| {
+            store(f, 16, own, false);
+            back(f, Loc::Sp, 16);
+        };
+        let mut piece = Function::new(F);
+        above(&mut piece);
+        piece.terminate(piece.start, Term::Return);
+        let sum = summaries_from(&[(&piece, true)])[&F];
+        assert_eq!(
+            (sum.reads & own.bit(), sum.changes & own.bit()),
+            (own.bit(), own.bit()),
+            "{own:?}: its caller's frame"
+        );
+        let moved = |by: i64, to: Loc, base: Loc, k: i64| {
+            move |f: &mut Function| {
+                let v = at(f, Loc::Sp, by);
+                f.push(f.start, Op::Set(to, v));
+                back(f, base, k);
+            }
+        };
+        case("through SP moved", &moved(-32, Loc::Sp, Loc::Sp, 16), Term::Return, false, false);
+        case("through SP moved, another", &moved(-32, Loc::Sp, Loc::Sp, -16), Term::Return, true, true);
+        case("through the frame pointer", &moved(-32, Loc::X(29), Loc::X(29), 16), Term::Return, false, false);
+        case("through another register", &moved(-32, Loc::X(9), Loc::X(9), 16), Term::Return, true, true);
+        let over = |k: i64| {
+            move |f: &mut Function| {
+                store(f, k, Loc::X(2), false);
+                back(f, Loc::Sp, -16);
+            }
+        };
+        case("its place stored over", &over(-16), Term::Return, true, true);
+        case("half its place stored over", &over(-12), Term::Return, true, true);
+        case("the half before it too", &over(-20), Term::Return, true, true);
+        case("its place stored over beside it", &over(-24), Term::Return, false, false);
+        let exclusive = |f: &mut Function| {
+            let addr = at(f, Loc::Sp, -16);
+            let value = f.push(f.start, Op::Get(Loc::X(2)));
+            f.push(f.start, Op::Stxr { addr, bytes: 8, value });
+            back(f, Loc::Sp, -16);
+        };
+        case("its place stored to by an exclusive", &exclusive, Term::Return, true, true);
+        let marked = |f: &mut Function| {
+            let addr = at(f, Loc::Sp, -24);
+            let value = f.push(f.start, Op::Get(Loc::X(2)));
+            f.push(f.start, Op::Store { addr, value, space: mir::Space::Guest, order: None });
+            f.push(f.start, Op::Mark { addr, bytes: 8 });
+            back(f, Loc::Sp, -16);
+        };
+        case("a store beside its place, marked", &marked, Term::Return, false, false);
+        let read = |f: &mut Function| {
+            let addr = at(f, Loc::Sp, -16);
+            let v = f.push(f.start, Op::Load { ty: Type::I64, addr, order: None });
+            f.push(f.start, Op::Set(Loc::X(0), v));
+            back(f, Loc::Sp, -16);
+        };
+        case("its place loaded into another", &read, Term::Return, true, true);
+        let both = |f: &mut Function| {
+            back(f, Loc::Sp, -16);
+            let &back = f.block(f.start).insts.iter().rfind(|&&v| matches!(f.inst(v).op, Op::Load { .. })).unwrap();
+            f.push(f.start, Op::Set(Loc::X(0), back));
+        };
+        let then = |target: u64| {
+            move |f: &mut Function| {
+                back(f, Loc::Sp, -16);
+                call(f, target);
+            }
+        };
+        case("then a callee reads it", &then(READS), Term::Return, true, false);
+        case("then a callee changes it", &then(CHANGES), Term::Return, false, true);
+        case("then a tail callee reads it", &given, tail(READS), true, false);
+        case("then a tail callee changes it", &given, tail(CHANGES), false, true);
+        let before = |f: &mut Function| {
+            call(f, CHANGES);
+            back(f, Loc::Sp, -16);
+        };
+        case("a callee changes it before", &before, Term::Return, false, false);
+        let itself = |f: &mut Function| {
+            back(f, Loc::Sp, -16);
+            let v = f.push(f.start, Op::Get(own));
+            let addr = f.push(f.start, Op::Get(Loc::X(1)));
+            f.push(f.start, Op::Store { addr, value: v, space: mir::Space::Guest, order: None });
+        };
+        case("then it reads it", &itself, Term::Return, true, false);
+        case("never out", &|_| (), Term::Trap { pc: F, word: 0 }, false, false);
+        case("jumped out", &|_| (), Term::IndirectJump(Value(0)), true, true);
+
+        case("loaded into another too", &both, Term::Return, true, true);
+
+        // (saved after a callee changed it: what it loads back is the callee's)
+        let mut f = Function::new(F);
+        call(&mut f, CHANGES);
+        store(&mut f, -16, own, false);
+        back(&mut f, Loc::Sp, -16);
+        f.terminate(f.start, Term::Return);
+        let sums = summaries_of(&[&f, &straight(CHANGES, &[], &[own], None, &[], None)]);
+        assert_eq!(sums[&F].changes, own.bit());
+        // (saved whole, 16 bytes, the upper half or none stored over)
+        for upper in [false, true] {
+            let mut f = Function::new(F);
+            let b = f.start;
+            store(&mut f, -32, own, true);
+            store(&mut f, if upper { -24 } else { -16 }, Loc::X(2), false);
+            let addr = at(&mut f, Loc::Sp, -32);
+            let v = f.push(b, Op::Load { ty: own.ty(), addr, order: None });
+            f.push(b, Op::Set(own, v));
+            f.terminate(b, Term::Return);
+            let sums = summaries_from(&[(&f, true)]);
+            assert_eq!(sums[&F].changes != 0, upper && own == Loc::V(8), "{f}");
+        }
+
+        // (saved, or loaded back, on one way of two alone, or on one way in each of two places)
+        for (saved, loaded) in [([Some(-16); 2], [true; 2]), ([Some(-16), None], [true; 2])]
+            .into_iter()
+            .chain([([Some(-16); 2], [true, false]), ([Some(-16), Some(-32)], [true; 2])])
+        {
+            let mut f = Function::new(F);
+            let [a, b, join, c, d] = [4, 8, 12, 16, 20].map(|k| f.add_block(F + k));
+            let edge = |b: BlockId| Edge::new(Dest::Block(b), false);
+            let cond = f.push(f.start, Op::Get(Loc::Flag(Flag::Z)));
+            f.terminate(f.start, Term::Branch { cond, then: edge(a), otherwise: edge(b) });
+            let start = f.start;
+            for (b, k) in [a, b].into_iter().zip(saved) {
+                f.start = b;
+                k.into_iter().for_each(|k| store(&mut f, k, own, false));
+                f.terminate(b, Term::Jump(edge(join)));
+            }
+            let v = f.push(join, Op::Get(Loc::X(1)));
+            let v = f.push(join, Op::Load { ty: own.ty(), addr: v, order: None });
+            f.push(join, Op::Set(own, v));
+            let cond = f.push(join, Op::Get(Loc::Flag(Flag::Z)));
+            f.terminate(join, Term::Branch { cond, then: edge(c), otherwise: edge(d) });
+            for (b, loaded) in [c, d].into_iter().zip(loaded) {
+                f.start = b;
+                if loaded {
+                    back(&mut f, Loc::Sp, -16);
+                }
+                f.terminate(b, Term::Return);
+            }
+            f.start = start;
+            let whole = saved[0] == saved[1] && loaded[0] == loaded[1];
+            let sums = summaries_from(&[(&f, true)]);
+            assert_eq!(sums[&F].changes & own.bit() == 0, whole, "{own:?} {saved:?} {loaded:?}: {f}");
+            assert_eq!(sync::saves(&f, &sums).is_empty(), !whole, "{own:?} {saved:?} {loaded:?}: {f}");
+        }
+    }
+}
+
+#[test]
+fn a_save_whose_address_goes_to_other_code_stays() {
+    use mir::Space::Stack;
+    const F: u64 = 0x8000_1000;
+    const G: u64 = 0x8000_2000;
+    let own = Loc::X(19);
+    // (f saves x19 at sp-16, hands an address of its frame to g in x0, or stores it, or neither, and loads x19 back)
+    for (given, kept) in
+        [(None, false), (Some((-16, false)), true), (Some((-16, true)), true), (Some((-32, false)), false)]
+    {
+        let mut f = Function::new(F);
+        let b = f.start;
+        let at = |f: &mut Function, k: u128| {
+            let sp = f.push(b, Op::Get(Loc::Sp));
+            let k = f.push(b, Op::Const { ty: Type::I64, value: k });
+            f.push(b, Op::Bin(mir::BinOp::Sub, sp, k))
+        };
+        let addr = at(&mut f, 16);
+        let value = f.push(b, Op::Get(own));
+        f.push(b, Op::Store { addr, value, space: Stack, order: None });
+        if let Some((k, stored)) = given {
+            let p = at(&mut f, (-k) as u128);
+            if stored {
+                let to = f.push(b, Op::Get(Loc::X(1)));
+                f.push(b, Op::Store { addr: to, value: p, space: mir::Space::Guest, order: None });
+            } else {
+                f.push(b, Op::Set(Loc::X(0), p));
+            }
+        }
+        f.push(b, Op::Call { target: G });
+        // (one that never returns loads nothing back and changes nothing: its store goes or stays by the address alone)
+        let mut never = f.clone();
+        never.terminate(b, Term::Trap { pc: F, word: 0 });
+        let g = straight(G, &[Loc::X(0)], &[], None, &[], None);
+        let sums = summaries_from(&[(&never, true), (&g, true)]);
+        assert_eq!(sums[&F].changes & own.bit(), 0, "{given:?}");
+        assert_eq!(sync::saves(&never, &sums).is_empty(), kept, "{given:?}: the store of one that never returns");
+        let addr = at(&mut f, 16);
+        let v = f.push(b, Op::Load { ty: own.ty(), addr, order: None });
+        f.push(b, Op::Set(own, v));
+        f.terminate(b, Term::Return);
+        let sums = summaries_from(&[(&f, true), (&g, true)]);
+        assert_eq!(sums[&F].changes & own.bit() != 0, kept, "{given:?}: no slot where its address is given away");
+        assert_eq!(
+            sync::saves(&f, &sums).is_empty(),
+            kept,
+            "{given:?}: the store stays where its address is given away"
+        );
+    }
+}
+
+#[test]
+fn a_frame_address_two_ways_bring_differently_keeps_the_save() {
+    use mir::Space::Stack;
+    const F: u64 = 0x8000_1000;
+    const G: u64 = 0x8000_2000;
+    let own = Loc::X(19);
+    // (f saves x19 at sp-16, sets x29 to an address of its frame on each of two ways, hands g x29 where they meet, and
+    // loads x19 back: where the two differ, what g is handed may be the save's address)
+    for (ways, kept) in [([16, 24], true), ([32, 32], false)] {
+        let mut f = Function::new(F);
+        let (b, one, other, met) = (f.start, f.add_block(F + 0x10), f.add_block(F + 0x20), f.add_block(F + 0x30));
+        let at = |f: &mut Function, b: BlockId, k: u128| {
+            let sp = f.push(b, Op::Get(Loc::Sp));
+            let k = f.push(b, Op::Const { ty: Type::I64, value: k });
+            f.push(b, Op::Bin(mir::BinOp::Sub, sp, k))
+        };
+        let addr = at(&mut f, b, 16);
+        let value = f.push(b, Op::Get(own));
+        f.push(b, Op::Store { addr, value, space: Stack, order: None });
+        let z = f.push(b, Op::Get(Loc::Flag(Flag::Z)));
+        let to = |b: BlockId| Edge::new(Dest::Block(b), false);
+        f.terminate(b, Term::Branch { cond: z, then: to(one), otherwise: to(other) });
+        for (way, k) in [one, other].into_iter().zip(ways) {
+            let p = at(&mut f, way, k);
+            f.push(way, Op::Set(Loc::X(29), p));
+            f.terminate(way, Term::Jump(to(met)));
+        }
+        let fp = f.push(met, Op::Get(Loc::X(29)));
+        f.push(met, Op::Set(Loc::X(0), fp));
+        f.push(met, Op::Call { target: G });
+        let addr = at(&mut f, met, 16);
+        let v = f.push(met, Op::Load { ty: own.ty(), addr, order: None });
+        f.push(met, Op::Set(own, v));
+        f.terminate(met, Term::Return);
+        let g = straight(G, &[Loc::X(0)], &[], None, &[], None);
+        let sums = summaries_from(&[(&f, true), (&g, true)]);
+        assert_eq!(sync::saves(&f, &sums).is_empty(), kept, "{ways:?}: the store stays where the ways differ");
+    }
+}
+
+#[test]
+fn a_callback_handed_the_frame_pointer_finds_the_saves_on_the_stack() {
+    use mir::Space::Stack;
+    const F: u64 = 0x8000_1000;
+    let own = Loc::X(19);
+    // (f saves x19 at sp-16, calls a hook back whose site names x29, or x9, and loads x19 back)
+    for (named, kept) in [(Loc::X(29), true), (Loc::X(9), false)] {
+        let mut f = Function::new(F);
+        let b = f.start;
+        let at = |f: &mut Function| {
+            let sp = f.push(b, Op::Get(Loc::Sp));
+            let k = f.push(b, Op::Const { ty: Type::I64, value: 16 });
+            f.push(b, Op::Bin(mir::BinOp::Sub, sp, k))
+        };
+        let addr = at(&mut f);
+        let value = f.push(b, Op::Get(own));
+        f.push(b, Op::Store { addr, value, space: Stack, order: None });
+        let args = vec![mir::HostArg::Ctx, mir::HostArg::Reads(named)];
+        f.push(b, Op::HostCall { callee: mir::Callee::Named("hos_test_hook".into()), args, ret: Some(Type::I32) });
+        let addr = at(&mut f);
+        let v = f.push(b, Op::Load { ty: own.ty(), addr, order: None });
+        f.push(b, Op::Set(own, v));
+        f.terminate(b, Term::Return);
+        let sums = summaries_from(&[(&f, true)]);
+        assert_eq!(sync::saves(&f, &sums).is_empty(), kept, "{named}: the store stays for a hook handed x29");
+    }
+}
+
+#[test]
+fn a_register_only_callees_name_has_a_slot_between_them() {
+    // (main calls f, which changes x19, then g, which does not name it, then h, which reads it)
+    let at = [0x8000_2000, 0x8000_3000, 0x8000_4000];
+    let x19 = Loc::X(19);
+    let (f, g) = (straight(at[0], &[], &[x19], None, &[], None), straight(at[1], &[], &[], None, &[], None));
+    let h = straight(at[2], &[x19], &[], None, &[], None);
+    let mut main = Function::new(0x8000_1000);
+    let calls = at.map(|target| main.push(main.start, Op::Call { target }));
+    main.terminate(main.start, Term::Return);
+    let sums = summaries_of(&[&main, &f, &g, &h]);
+    let s = sync::sync(&main, true, true, Some(&sums));
+    assert_eq!((&s.around[&calls[0]].1[..], &s.around[&calls[2]].0[..]), (&[x19][..], &[x19][..]));
+    let text = written(&main, sums);
+    assert!(text.contains("%r.x19 = alloca i64") && text.contains("ptr %r.x19\n"), "{text}");
+}
+
+#[test]
+fn nothing_is_lost_past_a_call_that_never_returns() {
+    // (f writes x19, calls g and goes on into the code put after it; g calls itself, or the host, and returns or not)
+    const F: u64 = 0x8000_2000;
+    const G: u64 = 0x8000_3000;
+    const HOST: u64 = 0x8000_4000;
+    let x19 = Loc::X(19);
+    let main = straight(0x8000_1000, &[], &[], Some(Op::Call { target: F }), &[x19], None);
+    let next = straight(F + 64, &[], &[], None, &[], None);
+    let f = straight(F, &[], &[x19], Some(Op::Call { target: G }), &[], Some(next.entry));
+    for (callee, host, returns) in [(G, Some(0), false), (HOST, Some(0), true), (HOST, None, false)] {
+        let g = straight(G, &[], &[], Some(Op::Call { target: callee }), &[], None);
+        let shapes = [&main, &f, &g, &next].into_iter().map(|f| (f.entry, sync::Shape::of(f, true))).collect();
+        let sums = sync::summarize_all(&shapes, &[(HOST, host)].into());
+        assert_eq!(sums[&F].changes & x19.bit() != 0, returns, "g calls {callee:x}, {host:?}");
+    }
+}
+
+#[test]
+fn a_setjmp_owner_hears_what_its_caller_reads_after_it_and_is_passed_what_it_saves() {
+    const OWNER: u64 = 0x8000_2000;
+    let x10 = Loc::X(10).bit();
+    for (op, owner) in
+        [(Op::SetjmpCall { target: OWNER, rets: Default::default() }, true), (Op::Call { target: OWNER }, false)]
+    {
+        let main = straight(0x8000_1000, &[], &[Loc::X(9)], Some(op.clone()), &[Loc::X(9)], None);
+        let sums = summaries_of(&[&main, &straight(OWNER, &[Loc::X(10)], &[Loc::X(9)], None, &[], None)]);
+        assert!(sums[&OWNER].returns & Loc::X(9).bit() != 0, "owner: {owner}");
+        let reads = sums[&0x8000_1000].reads;
+        assert_eq!((reads & sync::own(), reads & x10), (if owner { sync::own() } else { 0 }, x10));
+        // (and one that changes x19: read again after it)
+        let x19 = Loc::X(19);
+        let main = straight(0x8000_1000, &[], &[x19], Some(op), &[x19], None);
+        let sums = summaries_of(&[&main, &straight(OWNER, &[], &[x19], None, &[], None)]);
+        let s = sync::sync(&main, true, true, Some(&sums));
+        assert!(s.around.values().all(|(_, back)| back.contains(&x19)), "owner: {owner}");
+    }
+}
+
+#[test]
+fn x8_left_for_an_indirect_call_is_given_back_but_for_a_call_through_it() {
+    // (f writes x8; main calls f, then through x9 or x8 itself, set from main's stack)
+    const F: u64 = 0x8000_2000;
+    for (through, read) in [(9, true), (8, false)] {
+        let mut main = Function::new(0x8000_1000);
+        let b = main.start;
+        main.push(b, Op::Call { target: F });
+        let addr = main.push(b, Op::Get(Loc::Sp));
+        let target = main.push(b, Op::Load { ty: Type::I64, addr, order: None });
+        main.push(b, Op::Set(Loc::X(through), target));
+        main.push(b, Op::CallIndirect { target, usual: None });
+        main.terminate(b, Term::Return);
+        let f = straight(F, &[], &[Loc::X(8)], None, &[], None);
+        let sums = summaries_of(&[&main, &f]);
+        assert_eq!(sync::sync(&f, true, true, Some(&sums)).exit[0], if read { vec![Loc::X(8)] } else { vec![] });
+    }
+}
+
+#[test]
+fn a_jump_out_of_a_function_hands_on_what_it_never_saved() {
+    for own in [Loc::X(19), Loc::V(8)] {
+        for (first, handed) in [(None, true), (Some(mir::Space::Guest), true), (Some(mir::Space::Stack), false)] {
+            let mut f = writes_own(0x8000_1000, own, first, None, Term::Return);
+            let to = f.push(f.start, Op::Get(Loc::X(30)));
+            f.terminate(f.start, Term::IndirectJump(to));
+            let sums = summaries_of(&[&f]);
+            let mut s = sync::sync(&f, true, true, Some(&sums));
+            assert_eq!(s.exit[0].contains(&own), handed, "{own:?} {first:?}");
+            s.exit[0].retain(|&l| l != own);
+            assert_eq!(sync::check(&f, &s, true, Some(&sums)).is_err(), handed, "a store left out is found");
+            // (a direct caller reads what f left after the code it jumps to, which leaves anything there: f stores it
+            // again once that returns)
+            let main = straight(0x8000_2000, &[], &[], Some(Op::Call { target: 0x8000_1000 }), &[own], None);
+            let sums = summaries_of(&[&f, &main]);
+            let mut s = sync::sync(&f, true, true, Some(&sums));
+            assert_eq!(s.after[0], if handed { vec![own] } else { vec![] }, "{own:?} {first:?}");
+            let ir = written(&f, sums.clone());
+            let (_, end) = ir.rsplit_once("@a64_ijump_site(").expect("the jump");
+            assert_eq!(end.split("ret void").next().unwrap().contains("store "), handed, "{ir}");
+            s.after[0].push(Loc::X(9));
+            assert!(sync::check(&f, &s, true, Some(&sums)).is_err(), "a store after it of a slot with no value");
+            s.after[0].clear();
+            assert_eq!(sync::check(&f, &s, true, Some(&sums)).is_err(), handed, "a store after it left out is found");
+            // (g, which f goes on to, jumps on in a block no way leads to, and names none: it has a slot for it all the same)
+            let mut g = Function::new(0x8000_3000);
+            g.terminate(g.start, Term::Return);
+            let dead = g.add_block(0x8000_3010);
+            let to = g.push(dead, Op::Get(Loc::X(8)));
+            g.terminate(dead, Term::IndirectJump(to));
+            f.terminate(f.start, Term::Jump(Edge::new(Dest::Tail(g.entry), false)));
+            let ir = written(&g, summaries_of(&[&f, &main, &g]));
+            let slot = format!("%r.{own:?}").to_lowercase().replace(['(', ')'], "");
+            assert_eq!(ir.contains(&format!("{slot} = alloca")), handed, "{ir}");
+            assert_eq!(ir.contains(&slot), handed);
+            // (the same where that block calls a function and returns)
+            g.set_insts(dead, vec![]);
+            g.push(dead, Op::Call { target: 0x8000_4000 });
+            g.terminate(dead, Term::Return);
+            let leaf = straight(0x8000_4000, &[], &[], None, &[], None);
+            let ir = written(&g, summaries_of(&[&f, &main, &g, &leaf]));
+            assert_eq!((ir.contains(&format!("{slot} = alloca")), ir.contains(&slot)), (handed, handed), "{ir}");
+        }
+    }
+}
+
+#[test]
+fn the_host_finds_x19_stored_again_after_a_guest_call() {
+    // (x19 = 1; an SVC; a call; an SVC; x19 read. A setjmp owner's call keeps its slot too)
+    const F: u64 = 0x8000_2000;
+    for owner in [false, true] {
+        let mut f = Function::new(0x8000_1000);
+        let b = f.start;
+        let one = f.push(b, Op::Const { ty: Type::I64, value: 1 });
+        f.push(b, Op::Set(Loc::X(19), one));
+        let first = f.push(b, Op::Svc { imm: 1 });
+        let call = if owner { Op::SetjmpCall { target: F, rets: [0; 4] } } else { Op::Call { target: F } };
+        let call = f.push(b, call);
+        let again = f.push(b, Op::Svc { imm: 1 });
+        f.push(b, Op::Get(Loc::X(19)));
+        f.terminate(b, Term::Return);
+        let sums = summaries_of(&[&f, &straight(F, &[], &[], None, &[], None)]);
+        let mut s = sync::sync(&f, true, true, Some(&sums));
+        let has =
+            |s: &sync::Sync, v: Value| (s.around[&v].0.contains(&Loc::X(19)), s.around[&v].1.contains(&Loc::X(19)));
+        assert_eq!([first, call, again].map(|v| has(&s, v)), [(true, true), (false, false), (true, true)], "{owner}");
+        s.around.get_mut(&call).unwrap().1.push(Loc::X(19));
+        assert!(sync::check(&f, &s, true, Some(&sums)).is_err(), "one read back where the callee leaves anything");
+        s.around.get_mut(&call).unwrap().1.pop();
+        assert_eq!(sync::check(&f, &s, true, Some(&sums)), Ok(()));
+        s.around.get_mut(&again).unwrap().0.retain(|&l| l != Loc::X(19));
+        assert!(sync::check(&f, &s, true, Some(&sums)).is_err(), "a store left out is found");
+    }
+    // (and x20, which its callee reads and it never names: read at its entry, stored before the SVC after the call; x21,
+    // which no one reads: neither)
+    let mut f = Function::new(0x8000_1000);
+    f.push(f.start, Op::Call { target: F });
+    f.push(f.start, Op::Svc { imm: 1 });
+    f.terminate(f.start, Term::Return);
+    let callee = straight(F, &[Loc::X(20)], &[], None, &[], None);
+    let text = written(&f, summaries_of(&[&f, &callee]));
+    assert!(text.contains("%r.x20 = alloca i64") && !text.contains("%r.x21"), "{text}");
+    let (before, after) = text.split_once("call void @f_80002000").unwrap();
+    assert_eq!((before.matches("ptr %r.x20").count(), after.matches("ptr %r.x20").count()), (1, 1), "{text}");
+    // (a piece of a split function: any of them, which another piece may have given a value)
+    f.pieces = Some(mir::Pieces { base: f.name(), index: 1 });
+    assert!(written(&f, summaries_of(&[&f, &callee])).contains("%r.x21 = alloca i64"));
+}
+
+#[test]
+fn a_return_gives_back_what_the_convention_does_and_what_a_caller_may_read() {
+    let call = |target: u64| Some(Op::Call { target });
+    const MAIN: u64 = 0x8000_1000;
+    const LEAF: u64 = 0x8000_2000;
+    const VIA: u64 = 0x8000_3000;
+    const END: u64 = 0x8000_4000;
+    // (main calls leaf and reads x9 after it; via reads x10 after it, and goes on to end, whose return is via's; other
+    // reads the carry after via. Each wrote it before too: one that reads what the convention does not pass, as a TLS
+    // descriptor's resolver does, gives that back)
+    let leaf = straight(LEAF, &[], &[Loc::X(9), Loc::X(10), Loc::X(11)], None, &[], None);
+    let end = straight(END, &[], &[Loc::Flag(Flag::C)], None, &[], None);
+    let via = straight(VIA, &[], &[Loc::X(10)], call(LEAF), &[Loc::X(10)], Some(END));
+    let main = straight(MAIN, &[], &[Loc::X(9)], call(LEAF), &[Loc::X(9)], None);
+    let other = straight(MAIN + 4, &[], &[Loc::Flag(Flag::C)], call(VIA), &[Loc::Flag(Flag::C)], None);
+    let all = [&leaf, &end, &via, &main, &other];
+    let sums = summaries_of(&all);
+    let (back, carry) = (sync::returned(), Loc::Flag(Flag::C).bit());
+    assert_eq!(sums[&MAIN].returns, back, "called by no one known: what the convention gives back");
+    assert_eq!(sums[&VIA].returns, back | carry, "other reads the carry");
+    assert_eq!(sums[&END].returns, back | carry, "via's return is end's");
+    // (and x11 is read by no one; the carry after via's call of leaf may be via's caller's to read: end writes it, but
+    // the shapes say so only as end's reads, which do not hold it)
+    assert_eq!(sums[&LEAF].returns, back | Loc::X(9).bit() | Loc::X(10).bit() | carry);
+    let stored = |f: &Function, sums: &sync::Summaries| sync::sync(f, true, true, Some(sums)).exit[0].clone();
+    assert_eq!(stored(&leaf, &sums), [Loc::X(9), Loc::X(10)]);
+    assert_eq!(stored(&end, &sums), [Loc::Flag(Flag::C)]);
+    // (a resolver reads x9, to save it, and gives it back; x11 it would have had to read too)
+    let resolver = straight(LEAF, &[Loc::X(9)], &[Loc::X(9), Loc::X(11)], None, &[], None);
+    assert_eq!(stored(&resolver, &summaries_of(&[&resolver])), [Loc::X(9)]);
+    // (an indirect call: x9 and the flags are not passed, x8 and x0 are)
+    let writes = [Loc::X(0), Loc::X(8), Loc::X(9), Loc::Flag(Flag::C), Loc::V(0), Loc::V(16)];
+    let mut f = straight(MAIN, &[], &writes, None, &[], None);
+    let target = f.detached(Op::Get(Loc::X(5)));
+    let at = f.detached(Op::CallIndirect { target, usual: None });
+    let mut insts = f.block(f.start).insts.clone();
+    insts.extend([target, at]);
+    f.set_insts(f.start, insts);
+    let s = sync::sync(&f, true, true, Some(&summaries_of(&[&f])));
+    assert_eq!(s.around[&at].0, [Loc::X(0), Loc::X(8), Loc::V(0)]);
+}
+
+#[test]
+fn a_location_a_caller_reads_is_given_back_and_one_cut_from_a_return_is_found() {
+    const F: u64 = 0x8000_1000;
+    const G: u64 = 0x8000_2000;
+    let (mut bits, mut bits_found, mut stores, mut stores_found) = (0, 0, 0, 0);
+    for seed in 0..4000 {
+        let f = drawn(seed, 2 + (seed % 9) as u32);
+        // (the check walks the blocks a run can reach)
+        if reached(&f).len() < f.block_count() {
+            continue;
+        }
+        let g = straight(G, &[], &[Loc::X(0), Loc::X(9)], None, &[], None);
+        // (half of them called by one that reads everything after it)
+        let after: Vec<Loc> = Loc::all().filter(|_| seed % 2 == 0).collect();
+        let h = straight(G + 0x1000, &[], &[], Some(Op::Call { target: F }), &after, None);
+        let mut sums = summaries_of(&[&f, &g, &h]);
+        let callee_saved = true;
+        for at_joins in [true, false] {
+            let mut s = sync::sync(&f, callee_saved, at_joins, Some(&sums));
+            assert_eq!(sync::check(&f, &s, callee_saved, Some(&sums)), Ok(()), "{f}");
+            // (x9, which the convention does not give back: g does exactly when f may read it after a call of g)
+            let all = sums[&G].returns;
+            if all & Loc::X(9).bit() != 0 {
+                sums.get_mut(&G).unwrap().returns &= !Loc::X(9).bit();
+                bits += 1;
+                bits_found += usize::from(sync::check(&f, &s, callee_saved, Some(&sums)).is_err());
+                sums.get_mut(&G).unwrap().returns = all;
+            }
+            for b in 0..f.block_count() {
+                for i in 0..s.exit[b].len() {
+                    let lost = s.exit[b].remove(i);
+                    stores += 1;
+                    stores_found += usize::from(sync::check(&f, &s, callee_saved, Some(&sums)).is_err());
+                    s.exit[b].insert(i, lost);
+                }
+            }
+        }
+    }
+    assert!(bits > 300 && bits_found == bits, "{bits_found} of {bits} cut returns found");
+    assert!(stores > 300 && stores_found == stores, "{stores_found} of {stores} cut stores found");
 }
 
 #[test]
@@ -1231,7 +2946,7 @@ fn a_location_dropped_at_a_call_is_not_stored_on_a_way_into_an_endless_loop() {
     f.terminate(l, Term::Jump(to(l)));
     f.terminate(r, Term::Return);
     f.verify().unwrap();
-    let sums: sync::Summaries = [(0x8000_2000, sync::Summary { reads: 0 })].into_iter().collect();
+    let sums = reading(&[(0x8000_2000, 0)]);
     for callee_saved in [true, false] {
         let s = sync::sync(&f, callee_saved, true, Some(&sums));
         assert_eq!(sync::check(&f, &s, callee_saved, Some(&sums)), Ok(()), "{f}");
@@ -1260,7 +2975,7 @@ fn a_location_read_after_a_summarized_call_is_stored_on_the_way_into_its_join_th
     f.push(j, Op::Set(Loc::X(9), eight));
     f.terminate(j, Term::Return);
     f.verify().unwrap();
-    let sums: sync::Summaries = [(0x8000_2000, sync::Summary { reads: Loc::X(0).bit() })].into_iter().collect();
+    let sums = reading(&[(0x8000_2000, Loc::X(0).bit())]);
     for s in [None, Some(&sums)] {
         let r = sync::sync(&f, true, true, s);
         assert_eq!(sync::check(&f, &r, true, s), Ok(()), "{f}");

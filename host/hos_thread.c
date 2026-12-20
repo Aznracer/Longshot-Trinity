@@ -656,7 +656,7 @@ static DWORD WINAPI thread_main(void *p) {
     uint64_t hook = hos_thread_start_hook ? G64(hos_thread_start_hook) : 0;
     if (hook) {
         c->x[0] = t->guest_tt;
-        a64_icall(c, hook);
+        hos_guest_icall(c, hook);
         if (G64(t->tlr + 0x1F0)) c->tpidr_el0 = G64(t->tlr + 0x1F0);
         if (hos_trace || env_on("HOS_TLS_TRACE"))
             hos_log("thread %s: TLS hook gave TP %#llx, DTV %#llx; ideal core %d mask %#llx priority %d", t->name,
@@ -670,7 +670,7 @@ static DWORD WINAPI thread_main(void *p) {
     hook = hos_thread_exit_hook ? G64(hos_thread_exit_hook) : 0;
     if (hook) {
         c->x[0] = t->guest_tt;
-        a64_icall(c, hook);
+        hos_guest_icall(c, hook);
     }
     if (hos_trace) hos_log("thread exit");
     hos_vcore_away();
@@ -1764,7 +1764,7 @@ static void WINAPI fiber_main(void *p) {
     /* (LONGSHOT_FP_NATIVE: a fiber has a float state of its own (FIBER_FLAG_FLOAT_SWITCH) and its creator's FPCR
        (fiber_switch): its MXCSR follows that FPCR's FZ from its first instruction) */
     if (hos_fp_native) a64_fpn_mxcsr(c->fpcr);
-    a64_icall(c, f->fn);   /* FiberType* (*)(void*) */
+    hos_guest_icall(c, f->fn);   /* FiberType* (*)(void*) */
     const uint64_t next = c->x[0];
     f->done = 1;
     HosFiber *to = next ? fiber_of_ft(next) : NULL;   /* (NULL: back to the thread's own context, as nn::os does) */

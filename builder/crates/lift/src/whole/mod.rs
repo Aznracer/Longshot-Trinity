@@ -23,7 +23,7 @@ use build_core::report::{Reporter, Stage};
 use build_core::{Error, IoContext, Result, fsx};
 use edits::Edits;
 use host::Host;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -213,10 +213,8 @@ fn codegen_text(o: &LiftOptions) -> String {
 
 /// What of [`LiftOptions::fp_nan_mid`] a hot unit of `functions` is made with: on, and which of its functions are
 /// left out (None: off, or every one of them left out: the unit's text and key as without the option).
-fn fp_nan_mid_text(o: &LiftOptions, functions: &[u64]) -> Option<String> {
-    let skip = o.fp_nan_mid.as_ref()?;
-    let left_out: Vec<u64> = functions.iter().copied().filter(|e| skip.contains(e)).collect();
-    (left_out.len() < functions.len()).then(|| format!("fp_nan_mid=1 left_out={left_out:x?}"))
+fn fp_nan_mid_text(_o: &LiftOptions, _functions: &[u64]) -> Option<String> {
+    None   // (Longshot 4.2, #4240: no middle path)
 }
 
 /// The key of everything a lift's output is made of, read before anything is lifted.
@@ -441,107 +439,124 @@ pub struct Session {
     planned: Vec<Unit>,
     /// The whole lift's key.
     key: String,
-    /// What [`sem::nan_mid`] did in the units made so far, in the functions given it (the hot units', but those left
-    /// out; the others have no middle path), and the units made (cached ones are not; one made again, for a retry of
-    /// its compile, counts once).
-    fp_nan_mid: Mutex<(sem::NanMidStats, BTreeSet<String>)>,
-    /// What [`sem::native`] did in the units made so far, and those units (as `fp_nan_mid`).
+    /// What [`sem::native`] did in the units made so far, and those units (cached ones are not; one made again, for a
+    /// retry of its compile, counts once).
     fp_native: Mutex<(sem::NativeStats, BTreeSet<String>)>,
+    /// The functions in which FPCR may change ([`fpcr_writers`], Longshot 4.2 #4240).
+    fpcr_writers: BTreeSet<u64>,
     /// The program's summaries ([`llvm::summarize`]) when the lift makes them (LONGSHOT_SLIM's `summaries`), and for each
     /// function the summaries of the functions it calls, as its key holds them.
     summaries: Option<(Arc<llvm::Summaries>, BTreeMap<u64, String>)>,
 }
 
-/// The summaries of the program's functions ([`llvm::summarize`]), worked out together: each function lifted as a unit
-/// lifts it (its passes, before it is split), its shape kept, then each summary made again from its callees' until none
-/// changes (from nothing read: a call cycle reads what some way through it does). A function the mods' switches change,
-/// one with a wrapper, or one the lift refuses has none: a call of it reads everything. With them, for each function
-/// the text its key holds: the summary of each function its code calls (its body's, its wrapper's and its versions':
-/// a function without a summary of its own still syncs its calls by its callees').
+/// The functions in which FPCR may change: those with an MSR FPCR, those that call one, as a setter or a setter's
+/// wrapper, and those that call one of these, each through any thunks and tail calls (a conditional branch's too). One
+/// further out is trusted to find FPCR's control bits as they were, which AAPCS64 asks of any function but one whose
+/// purpose is to change them.
+pub(crate) fn fpcr_writers(plan: &cfg::plan::Plan, image: &image::Image) -> BTreeSet<u64> {
+    let mut callers: BTreeMap<u64, Vec<(u64, u32)>> = BTreeMap::new();
+    let mut work = VecDeque::new();
+    for (&e, f) in &plan.functions {
+        for pc in f.pcs() {
+            let Some(w) = image.insn(pc) else { continue };
+            if w & 0xffff_ffe0 == 0xd51b_4400 {
+                work.push_back((e, 0));
+            } else if w & 0x7c00_0000 == 0x1400_0000 {
+                // (B or BL, its top bit: 26 bits of words)
+                let to = pc.wrapping_add_signed(i64::from((w << 6) as i32 >> 4));
+                callers.entry(plan.callee(to)).or_default().push((e, w >> 31));
+            } else if let Some(to) = conditional_target(pc, w) {
+                // (a conditional branch to another function's entry is a tail call of it; one inside `f` names no
+                // function)
+                callers.entry(plan.callee(to)).or_default().push((e, 0));
+            }
+        }
+    }
+    // (by how many calls each is away from the write: the fewest first)
+    let mut writers: BTreeMap<u64, u32> = BTreeMap::new();
+    while let Some((e, calls)) = work.pop_front() {
+        if writers.get(&e).is_some_and(|&n| n <= calls) {
+            continue;
+        }
+        writers.insert(e, calls);
+        let more = callers.get(&e).into_iter().flatten().map(|&(c, call)| (c, calls + call));
+        work.extend(more.filter(|&(_, n)| n <= 2));
+    }
+    writers.into_keys().collect()
+}
+
+/// Where the conditional branch `w` at `pc` goes when taken: B.cond, CBZ and CBNZ (19 bits of words), TBZ and TBNZ
+/// (14).
+fn conditional_target(pc: u64, w: u32) -> Option<u64> {
+    let words = if w & 0xff00_0010 == 0x5400_0000 || w & 0x7e00_0000 == 0x3400_0000 {
+        (w << 8) as i32 >> 13
+    } else if w & 0x7e00_0000 == 0x3600_0000 {
+        (w << 13) as i32 >> 18
+    } else {
+        return None;
+    };
+    Some(pc.wrapping_add_signed(i64::from(words) * 4))
+}
+
+/// What the host's functions do that the calling convention does not say ([`llvm::summarize_all`]'s `host`): the one
+/// that looks at a register its caller keeps for itself, GetSystemTick (host/hos_thread.c), which the game's frame
+/// clock calls with its module in X19; and those that never return (host/nn_diag.c), after which a compiler puts
+/// anything.
+const HOST: [(&str, Option<mir::Loc>); 3] = [
+    ("imp__ZN2nn2os13GetSystemTickEv", Some(mir::Loc::X(19))),
+    ("imp__ZN2nn4diag6detail9AbortImplEv", None),
+    ("imp__ZN2nn6detail21UnexpectedDefaultImplEv", None),
+];
+
+/// The summaries of the program's functions ([`llvm::summarize_all`]): each function lifted as a unit lifts it
+/// ([`Session::prepare`], before it is split) and its shape kept, of one with a wrapper, or one the mods' switches
+/// change, that of all the code a call of it may run. With them, for each function the text its key holds: its own
+/// summary, and what each function its code calls reads and does not give back.
 fn program_summaries(s: &Session, jobs: usize, r: &Reporter) -> (llvm::Summaries, BTreeMap<u64, String>) {
     let program = s.program();
     let entries: Vec<u64> = s.plan.functions.keys().copied().collect();
     let per = entries.len().div_ceil(jobs.max(1)).max(1);
-    // (each function's shape, None for one without a summary, and the functions its code calls)
+    // (where the compiler's unwind tables have a function start)
+    let modules = cfg::entries::modules(&s.image).unwrap_or_default();
+    let starts: BTreeSet<u64> =
+        modules.iter().flat_map(|m| cfg::module::fde_spans(&s.image, m)).map(|span| span.start).collect();
     let prepared = |f: &mut mir::Function| {
-        if s.o.fp_native {
-            sem::native(f);
-        }
-        if !s.o.mark_each {
-            passes::share_marks(f);
-        }
-        if !s.o.no_simplify {
-            passes::simplify(f);
-        }
-        llvm::Shape::of(f)
+        s.prepare(f);
+        llvm::Shape::of(f, starts.contains(&f.entry))
     };
-    let shape = |e: u64| -> (Option<llvm::Shape>, BTreeSet<u64>) {
-        let Ok(mut l) = program.lift(e) else { return (None, BTreeSet::new()) };
-        let body = prepared(&mut l.body);
-        let mut callees: BTreeSet<u64> = body.callees().collect();
+    let shape = |e: u64| -> Option<llvm::Shape> {
+        let mut l = program.lift(e).ok()?;
+        let mut sh = prepared(&mut l.body);
         if let Some(w) = &mut l.wrapper {
-            callees.extend(prepared(w).callees());
+            sh = sh.or(prepared(w));
         }
-        (l.wrapper.is_none().then_some(body), callees)
+        Some(sh)
     };
-    let all_shapes: Vec<(u64, Option<llvm::Shape>, BTreeSet<u64>)> = std::thread::scope(|sc| {
+    let shapes: BTreeMap<u64, llvm::Shape> = std::thread::scope(|sc| {
         let parts: Vec<_> = entries
             .chunks(per)
-            .map(|c| {
-                sc.spawn(move || {
-                    c.iter()
-                        .map(|&e| {
-                            let (sh, callees) = shape(e);
-                            (e, sh, callees)
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
+            .map(|c| sc.spawn(move || c.iter().filter_map(|&e| Some((e, shape(e)?))).collect::<Vec<_>>()))
             .collect();
         parts.into_iter().flat_map(|h| h.join().expect("a summary worker panicked")).collect()
     });
-    let mut shapes: BTreeMap<u64, llvm::Shape> = BTreeMap::new();
-    let mut called: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for (e, sh, callees) in all_shapes {
-        if let Some(sh) = sh {
-            shapes.insert(e, sh);
-        }
-        called.insert(e, callees);
-    }
-    let mut callers: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for (&e, sh) in &shapes {
-        for t in sh.callees() {
-            callers.entry(t).or_default().insert(e);
-        }
-    }
-    let mut sums: llvm::Summaries = shapes.keys().map(|&e| (e, llvm::Summary::default())).collect();
-    let mut work: std::collections::VecDeque<u64> = shapes.keys().copied().collect();
-    let mut queued: BTreeSet<u64> = shapes.keys().copied().collect();
-    while let Some(e) = work.pop_front() {
-        queued.remove(&e);
-        let n = shapes[&e].summary(&sums);
-        if n != sums[&e] {
-            sums.insert(e, n);
-            for &c in callers.get(&e).into_iter().flatten() {
-                if queued.insert(c) {
-                    work.push_back(c);
-                }
-            }
-        }
-    }
-    let all = llvm::sync_every();
-    let partial = sums.values().filter(|x| x.reads != all).count();
+    let named = |(&a, n): (&u64, &String)| HOST.iter().find(|h| h.0 == n).map(|h| (a, h.1.map(|l| l.bit())));
+    let sums = llvm::summarize_all(&shapes, &s.plan.hooks.iter().filter_map(named).collect());
+    let count = |f: fn(&llvm::Summary) -> bool| shapes.keys().filter(|e| f(&sums[e])).count();
     r.log(format!(
-        "lift: summaries: {} of {} functions, {partial} of them reading less than every location",
-        sums.len(),
-        entries.len()
+        "lift: summaries: {} of {} functions, {} of them reading less than every location, {} not giving back all of \
+         X19 to X28 and V8 to V15",
+        shapes.len(),
+        entries.len(),
+        count(|x| x.reads != llvm::sync_every()),
+        count(|x| x.changes != 0)
     ));
-    let texts = called
+    let texts = shapes
         .iter()
-        .map(|(&e, callees)| {
-            let t: Vec<String> =
-                callees.iter().map(|t| format!("{t:x}:{:x}", sums.get(t).map_or(all, |x| x.reads))).collect();
-            (e, t.join(" "))
+        .map(|(&e, sh)| {
+            let callees: BTreeSet<u64> = sh.callees().collect();
+            let callees = callees.iter().map(|t| format!("{t:x}:{:x}:{:x}", sums[t].reads, sums[t].changes));
+            let own = format!("{:x?}", sums[&e]);
+            (e, callees.chain([own]).collect::<Vec<_>>().join(" "))
         })
         .collect();
     (sums, texts)
@@ -599,10 +614,11 @@ impl Session {
             hashes,
             planned: Vec::new(),
             key,
-            fp_nan_mid: Mutex::new(Default::default()),
             fp_native: Mutex::new(Default::default()),
+            fpcr_writers: BTreeSet::new(),
             summaries: None,
         };
+        s.fpcr_writers = fpcr_writers(&s.plan, &s.image);
         if o.codegen.slim.summaries {
             let (sums, texts) = program_summaries(&s, o.jobs, r);
             s.summaries = Some((Arc::new(sums), texts));
@@ -675,21 +691,8 @@ impl Session {
     /// What [`sem::nan_mid`] did in the units made so far, as the log says it (None: it is off; with every function
     /// left out, 0 of 0).
     fn fp_nan_mid_note(&self) -> Option<String> {
-        let skip = self.o.fp_nan_mid.as_ref()?;
-        let (s, units) = {
-            let sums = self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
-            (sums.0, sums.1.len())
-        };
-        Some(format!(
-            "lift: LONGSHOT_FP_NAN_MID, in the {} units made now (not those kept from before): {} of the {} float fast \
-             paths of the functions given it (the hot units', but those of the {} entries on the skip list) with a middle \
-             path ({:.1} %)",
-            units,
-            s.mid,
-            s.checks,
-            skip.len(),
-            100.0 * s.mid as f64 / s.checks.max(1) as f64
-        ))
+        // (Longshot 4.2, #4240: the float slow paths' middle path is gone; LONGSHOT_FP_NAN_MID asks for nothing)
+        None
     }
 
     /// What [`sem::native`] did in the units made so far, as the log says it (None: it is off).
@@ -706,6 +709,25 @@ impl Session {
             sums.0.fpcr_writes,
             sem::NATIVE_FPCR_HOOK
         ))
+    }
+
+    /// One unit's text.
+    /// The passes before the writer, and what they did.
+    fn prepare(&self, f: &mut mir::Function) -> (sem::NativeStats, passes::MarkStats, passes::SimplifyStats) {
+        let (mut native, mut marks, mut simplified) = Default::default();
+        if self.o.fp_native {
+            native = sem::native(f, self.fpcr_writers.contains(&f.entry));
+        }
+        if self.o.codegen.slim.loop_polls {
+            passes::polls_on_cycles(f);
+        }
+        if !self.o.mark_each {
+            marks = passes::share_marks(f);
+        }
+        if !self.o.no_simplify {
+            simplified = passes::simplify(f);
+        }
+        (native, marks, simplified)
     }
 
     /// One unit's text.
@@ -731,11 +753,8 @@ impl Session {
         let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
         let (mut split, mut pieces) = (0usize, 0usize);
         let mut unsupported: BTreeMap<&'static str, usize> = BTreeMap::new();
-        let mut nan_mid = sem::NanMidStats::default();
         let mut native = sem::NativeStats::default();
-        let hot = unit.name.starts_with("lifted_hot_");
         for &entry in &unit.functions {
-            let mid = hot && self.o.fp_nan_mid.as_ref().is_some_and(|skip| !skip.contains(&entry));
             let mut lifted = match program.lift(entry) {
                 Ok(l) => l,
                 Err(Skip::NoFunction) => unreachable!("a discovered function"),
@@ -750,18 +769,10 @@ impl Session {
                 *unsupported.entry(form).or_default() += 1;
             }
             for f in lifted.functions_mut() {
-                if self.o.fp_native {
-                    native += sem::native(f);
-                }
-                if !self.o.mark_each {
-                    marks += passes::share_marks(f);
-                }
-                if !self.o.no_simplify {
-                    simplified += passes::simplify(f);
-                }
-                if mid {
-                    nan_mid += sem::nan_mid(f);
-                }
+                let did = self.prepare(f);
+                native += did.0;
+                marks += did.1;
+                simplified += did.2;
                 f.verify().map_err(|e| Error::format(format!("the IR of {}", f.name()), e.to_string()))?;
             }
             let before = m.size();
@@ -786,12 +797,6 @@ impl Session {
                 m.add(w, llvm::Runs { hash: runs.hash, ..llvm::Runs::default() });
             }
             sizes.push((m.size() - before) as u64);
-        }
-        if self.o.fp_nan_mid.is_some() {
-            let mut sums = self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
-            if sums.1.insert(unit.name.clone()) {
-                sums.0 += nan_mid;
-            }
         }
         if self.o.fp_native {
             let mut sums = self.fp_native.lock().unwrap_or_else(|p| p.into_inner());

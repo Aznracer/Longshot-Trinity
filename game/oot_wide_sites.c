@@ -364,7 +364,7 @@ static _Thread_local uint64_t title_drawing;
 static void title_draw_game(Ctx *A64_NOESC c) {
     const uint64_t outer = title_drawing;
     title_drawing = c->x[0];
-    a64_lookup(WIDE_PICTURE_DRAW)(c);
+    hos_guest_fn(c, a64_lookup(WIDE_PICTURE_DRAW));
     title_drawing = outer;
 }
 int hos_site_ui_title_draw(Ctx *A64_NOESC c) {

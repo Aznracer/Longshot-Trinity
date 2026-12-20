@@ -1041,7 +1041,7 @@ static int title_mapping(Ctx *c, uint64_t material, const unsigned char *params)
 }
 void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t params, uint64_t alloc, uint64_t align,
                             uint64_t out, void (*allocate)(Ctx *)) {
-    allocate(c);
+    hos_guest_fn(c, allocate);
     if (!__atomic_load_n(&title_work, __ATOMIC_ACQUIRE))
         return;
     uint64_t layout = 0;
@@ -1083,7 +1083,7 @@ void hos_wide_title_prepare(Ctx *c, uint64_t picture, uint64_t pane, uint64_t pa
                     c->x[1] = alloc;
                     c->x[2] = align;
                     c->x[8] = out;
-                    allocate(c);
+                    hos_guest_fn(c, allocate);
                     title_read(c, out, state.strips[i], 24);
                 }
                 title_write(c, params, original, sizeof original);
@@ -1167,7 +1167,7 @@ int hos_wide_title_draw(Ctx *c, void (*draw)(Ctx *)) {
     for (int i = 0; i < 3; i++) {
         title_write(c, picture + 0x48, state.strips[i], 24);
         *c = saved;
-        draw(c);
+        hos_guest_fn(c, draw);
     }
     title_write(c, picture + 0x48, original, 24);
     if (log_each > 0)
@@ -1432,7 +1432,7 @@ static void draw_hidden_hud(Ctx *c, A64Fn update, uint64_t screen) {
     const float mx = load_f(c, projection), my = load_f(c, projection + 20);
     if (!(mx > 0.0f && isfinite(mx) && my > 0.0f && isfinite(my) &&
           mx == load_f(c, projection + 64) && my == -load_f(c, projection + 84))) {
-        update(c);
+        hos_guest_fn(c, update);
         return;
     }
     static const unsigned indices[] = {0, 5, 16, 21};
@@ -1442,7 +1442,7 @@ static void draw_hidden_hud(Ctx *c, A64Fn update, uint64_t screen) {
         saved[i] = (uint32_t)recomp_load32(c, at);
         recomp_store32(c, at, 0);
     }
-    update(c);
+    hos_guest_fn(c, update);
     for (unsigned i = 0; i < 4; i++) recomp_store32(c, projection + 4 * indices[i], saved[i]);
 }
 
@@ -1484,13 +1484,13 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
     const int packed = __atomic_load_n(&hud_minimap_placement, __ATOMIC_RELAXED);
     const uint64_t screen = c->x[0];
     if (!screen) {
-        update(c);
+        hos_guest_fn(c, update);
         return;
     }
     const uint64_t vtable = recomp_load64(c, screen);
     if (vtable != 0x84c08300ULL) {
         if (hidden && gameplay_hud_screen(vtable)) draw_hidden_hud(c, update, screen);
-        else update(c);
+        else hos_guest_fn(c, update);
         return;
     }
     const int mini = recomp_load8(c, screen + 0x2350) == 1;
@@ -1509,7 +1509,7 @@ void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
         minimap_transform = identity;
     }
     if (mini && hidden) draw_hidden_hud(c, update, screen);
-    else update(c);
+    else hos_guest_fn(c, update);
     minimap_transform = previous;
     map_scope = previous_scope;
 }

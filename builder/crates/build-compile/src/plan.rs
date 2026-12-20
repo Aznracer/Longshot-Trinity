@@ -229,7 +229,7 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
     // ---- the lift's output
     let base = [tc.target.clone(), tc.cpu.clone()].concat();
     let ir_fl = ir_unit_flags(&base, st.ir_level);
-    let ir_hot_fl = relevel(&ir_fl, st.ir_level, st.hot_level);
+    let ir_hot_fl = hot_budget(relevel(&ir_fl, st.ir_level, st.hot_level));
     let ir_cold_fl = relevel(&ir_fl, st.ir_level, st.cold_level);
     // (the lift's C: against gen/rt alone, the lift's choices in its a64_config.h, none on the command line)
     let mut lift_fl = base.clone();
@@ -925,6 +925,11 @@ pub(crate) fn ir_unit_flags(base: &[String], level: Level) -> Vec<String> {
     f.extend(s(&["-mllvm", "-rotation-max-header-size=0", "-mllvm", "-capture-tracking-max-uses-to-explore=5000"]));
     f.extend(s(&["-mllvm", "-cgpp-huge-func=1000", "-mllvm", "-grow-region-complexity-budget=1000"]));
     f
+}
+
+/// (Longshot 4.2, #4240) The hot units' register allocation: a region budget of 4,000, not 1,000 (where a flag sets it)
+fn hot_budget(f: Vec<String>) -> Vec<String> {
+    f.iter().map(|x| x.replace("-region-complexity-budget=1000", "-region-complexity-budget=4000")).collect()
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@ from widesites import hook, site  # noqa: E402
 import sitehooks  # noqa: E402
 
 FIXTURE_HEAD = '#include "%s"\n' % (ROOT / "gpu/vk/vk_api.h").as_posix() + r'''#include <math.h>
+#define hos_guest_fn(c, f) ((f)(c))   /* (host/hos.h's: the game's function, x19 to x28 and v8 to v15 kept; none here) */
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdio.h>

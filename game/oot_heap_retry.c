@@ -197,7 +197,7 @@ static int gpu_alloc_in(Ctx *c, A64Fn game, uint64_t a0, uint64_t a1, uint64_t a
                         uint64_t in) {
     recomp_store64(c, a1 + 8, in);
     c->x[0] = a0, c->x[1] = a1, c->x[2] = a2, c->x[30] = lr;
-    game(c);
+    hos_guest_fn(c, game);
     recomp_store64(c, a1 + 8, heap);
     return (int)(c->x[0] & 1);
 }
@@ -212,7 +212,7 @@ void hos_oot_gpu_alloc(Ctx *c, A64Fn game) {
         return;
     }
     if (!refused) {
-        game(c);
+        hos_guest_fn(c, game);
         if (!on || (c->x[0] & 1)) return;
     }
     const uint64_t count = recomp_load64(c, a1), heap = recomp_load64(c, a1 + 8), what = recomp_load64(c, a1 + 0x20);

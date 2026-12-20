@@ -93,6 +93,8 @@ FIXTURE = r"""
 #include <string.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; uint64_t vreg[32][2]; uint8_t n, z, c, v; } Ctx;
+#define hos_guest_fn(c, f) ((f)(c))   /* (host/hos.h's: x19 to x28 and v8 to v15 kept over the call; none here) */
+#define hos_guest_icall(c, t) a64_icall((c), (t))   /* (host/hos.h's, as hos_guest_fn) */
 static uint8_t mem[0x4000];
 static uint8_t *G(uint64_t a) { return mem + (uint32_t)a % (sizeof mem - 16); }
 static uint64_t recomp_load32(Ctx *c, uint64_t a) { uint32_t v; (void)c; memcpy(&v, G(a), 4); return v; }

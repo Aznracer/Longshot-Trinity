@@ -392,7 +392,7 @@ int hos_site_gpu_alloc(Ctx *A64_NOESC c) {
 static void heap_alloc(Ctx *A64_NOESC c, uint64_t holder) {
     const uint64_t heap = c->x[0], size = c->x[1], align = c->x[2], lr = c->x[30];
     if (hos_oot_heap_test_enabled && hos_oot_heap_refuse(c, heap, holder, lr)) c->x[0] = 0;
-    else a64_icall(c, c->x[8]);
+    else hos_guest_icall(c, c->x[8]);
     if (!c->x[0]) hos_oot_heap_retry(c, heap, size, align, lr, holder);
 }
 /* heap.cpuAlloc and heap.cpuAllocOther, in f_804566e0: the holder is its second argument, kept at sp+56 */
@@ -553,35 +553,35 @@ void hos_oot_barrier_wake(uint64_t p);
 int hos_site_barrier_sleep_claim(Ctx *A64_NOESC c) {   /* (barrier.sleepClaim) */
     const uint64_t sleep = hos_site_callee;   /* (SleepThread, as the lift calls it from the jobs' sleeps) */
     if (!hos_oot_barrier_on() || !hos_oot_barrier_wait(c->x[24], 500, (uint32_t)recomp_load32(c, c->x[24] + 500), 508, (uint32_t)recomp_load32(c, c->x[24] + 508), (uint32_t)c->x[22]))
-        a64_lookup(sleep)(c);
+        hos_guest_fn(c, a64_lookup(sleep));
     return 0;
 }
 
 int hos_site_barrier_sleep_gather(Ctx *A64_NOESC c) {   /* (barrier.sleepGather) */
     const uint64_t sleep = hos_site_callee;   /* (SleepThread, as the lift calls it from the jobs' sleeps) */
     if (!hos_oot_barrier_on() || !hos_oot_barrier_wait(c->x[24], 512, (uint32_t)c->x[25], 512, (uint32_t)c->x[25], (uint32_t)c->x[22]))
-        a64_lookup(sleep)(c);
+        hos_guest_fn(c, a64_lookup(sleep));
     return 0;
 }
 
 int hos_site_barrier_sleep_done(Ctx *A64_NOESC c) {   /* (barrier.sleepDone) */
     const uint64_t sleep = hos_site_callee;   /* (SleepThread, as the lift calls it from the jobs' sleeps) */
     if (!hos_oot_barrier_on() || !hos_oot_barrier_wait(c->x[24], 520, (uint32_t)c->x[19], 520, (uint32_t)c->x[19], (uint32_t)recomp_load32(c, c->x[29] - 100)))
-        a64_lookup(sleep)(c);
+        hos_guest_fn(c, a64_lookup(sleep));
     return 0;
 }
 
 int hos_site_barrier_sleep_other(Ctx *A64_NOESC c) {   /* (barrier.sleepOther) */
     const uint64_t sleep = hos_site_callee;   /* (SleepThread, as the lift calls it from the jobs' sleeps) */
     if (!hos_oot_barrier_on() || !hos_oot_barrier_wait(c->x[19], 528, (uint32_t)c->x[25], 536, (uint32_t)c->x[28], (uint32_t)recomp_load32(c, c->x[31] + 16)))
-        a64_lookup(sleep)(c);
+        hos_guest_fn(c, a64_lookup(sleep));
     return 0;
 }
 
 int hos_site_barrier_sleep_third(Ctx *A64_NOESC c) {   /* (barrier.sleepThird) */
     const uint64_t sleep = hos_site_callee;   /* (SleepThread, as the lift calls it from the jobs' sleeps) */
     if (!hos_oot_barrier_on() || !hos_oot_barrier_wait(c->x[26], 544, (uint32_t)c->x[21], 544, (uint32_t)c->x[21], ~(uint32_t)c->x[28]))
-        a64_lookup(sleep)(c);
+        hos_guest_fn(c, a64_lookup(sleep));
     return 0;
 }
 

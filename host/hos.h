@@ -13,8 +13,37 @@
 #ifndef HOS_H
 #define HOS_H
 #include "a64.h"
+#include <string.h>
 #include <stdarg.h>
 #include <stddef.h>
+
+/* (Longshot 4.2, #4240) x19 to x28 and v8 to v15: a lifted function leaves anything in their places in the context, as its
+   lifted caller has them in variables of its own (builder/crates/llvm/src/sync.rs `own`). The lifted code a host caller goes
+   back to reads them from the context, so the host keeps them over every call into the game it makes and then returns to
+   lifted code from: hos_guest_icall for a call through a register, hos_guest_fn for a looked-up function (game_call keeps the
+   whole context already) */
+typedef struct { uint64_t x[10], v[8][2]; } HosOwn;
+static inline HosOwn hos_own(const Ctx *c) {
+    HosOwn o;
+    memcpy(o.x, &c->x[19], sizeof o.x);
+    memcpy(o.v, c->vreg[8], sizeof o.v);
+    return o;
+}
+static inline void hos_own_back(Ctx *c, const HosOwn *o) {
+    memcpy(&c->x[19], o->x, sizeof o->x);
+    memcpy(c->vreg[8], o->v, sizeof o->v);
+}
+static inline void hos_guest_icall(Ctx *c, uint64_t target) {
+    const HosOwn kept = hos_own(c);
+    a64_icall(c, target);
+    hos_own_back(c, &kept);
+}
+static inline void hos_guest_fn(Ctx *c, A64Fn f) {
+    const HosOwn kept = hos_own(c);
+    f(c);
+    hos_own_back(c, &kept);
+}
+
 
 /* HOS_HLE_STATS=1 (off by default): each HLE function counts its calls, and hos_hostcall.c logs every 5 s how often each
    ran. Off, a call costs a test of the switch and a branch more: the counted arm is a tail call, so the function saves

@@ -39,7 +39,7 @@ static int follow_on(void) {
 void hos_oot_voice_option(Ctx *c, A64Fn game) {
     const uint64_t mgr = c->x[0];
     const int ours = (uint32_t)c->x[1] == VOICE_OPTION;
-    game(c);
+    hos_guest_fn(c, game);
     if (!ours || !follow_on()) return;
     static uint32_t seen;   /* (the option's value at the update before; the updates run one at a time, on the game's module workers) */
     static int known;

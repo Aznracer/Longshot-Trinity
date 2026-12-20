@@ -48,6 +48,8 @@ A64_H = r'''#pragma once
 #include <string.h>
 #define A64_NOESC
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; } Ctx;
+#define hos_guest_fn(c, f) ((f)(c))   /* (host/hos.h's: x19 to x28 and v8 to v15 kept over the call; none here) */
+#define hos_guest_icall(c, t) a64_icall((c), (t))   /* (host/hos.h's, as hos_guest_fn) */
 typedef void (*A64Fn)(Ctx *);
 A64Fn a64_lookup(uint64_t addr);
 #define GUEST 0x80000000ull

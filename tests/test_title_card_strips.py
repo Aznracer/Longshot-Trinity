@@ -40,6 +40,7 @@ static unsigned warnings_seen, guard_logs, trace_logs;
 void hos_log(const char*f,...){char b[512];va_list a;va_start(a,f);vsnprintf(b,sizeof b,f,a);va_end(a);if(strstr(b,"unknown frame pane"))warnings_seen++;if(strstr(b,"guard failed"))guard_logs++;}
 #define HOS_LOG_TRACE 0
 void hos_log_at(int level,const char*f,...){assert(level==HOS_LOG_TRACE);(void)f;trace_logs++;}
+#define hos_guest_fn(c, f) ((f)(c))   /* (host/hos.h's: the game's function, x19 to x28 and v8 to v15 kept; none here) */
 @HOST@
 static unsigned allocations,draws,draw_ids[64];
 static unsigned char allocated[64][0x640],descs[64][24];
