@@ -1463,6 +1463,41 @@ static uint64_t floor_bytes(void) {
     const char *e = getenv("HOS_PS5_MEM_FLOOR_MB");
     return (e && *e ? strtoull(e, NULL, 10) : 192) << 20;
 }
+/* (Longshot Trinity v0.8.60) The floor met: before the title closes, the renderer lets go of the textures the last 60 presents
+   did not use (gpu/vk/vk_texture.cpp rx_vk_memory_short: the area release, at once) and the kept units go back, and the title
+   waits up to HOS_PS5_FLOOR_RESCUE_MS (1500; 0: closes at once, as before) for free memory to come back over the floor and 32
+   MiB. A warp's load takes ~250 MiB a second, and the area behind it was still held until 120 presents into the new one: the
+   Lake Hylia warp met the floor at 190 MiB with the driver's buffers at 3.8 GB. Under HOS_PS5_FLOOR_HARD_MB (128, never over the
+   floor) it closes at once, so the console keeps that much whatever happens. 1: back over the floor (room and pieces read
+   again), 0: close */
+static int floor_rescue(uint64_t floor, uint64_t *room, uint64_t *pieces) {
+    extern void rx_vk_memory_short(void) __attribute__((weak));
+    const char *w = getenv("HOS_PS5_FLOOR_RESCUE_MS"), *h = getenv("HOS_PS5_FLOOR_HARD_MB");
+    const long wait_ms = w && *w ? strtol(w, NULL, 10) : 1500;
+    uint64_t hard = (h && *h ? strtoull(h, NULL, 10) : 128) << 20;
+    if (hard > floor) hard = floor;
+    if (wait_ms <= 0 || *room < hard) return 0;
+    if (rx_vk_memory_short) rx_vk_memory_short();
+    const uint64_t was = *room;
+    for (long t = 0; t < wait_ms; t += 25) {
+        sceKernelUsleep(25000);
+        *room = direct_room_now(pieces);
+        if (kept_trim(*room)) *room = direct_room_now(pieces);
+        if (*room < hard) {
+            fprintf(stderr, "[ps5] memory floor: %llu MiB free, under the hard line of %llu MiB while textures were let go\n",
+                    (unsigned long long)(*room >> 20), (unsigned long long)(hard >> 20));
+            return 0;
+        }
+        if (*room >= floor + (32ull << 20)) {
+            fprintf(stderr, "[ps5] memory floor: %llu MiB free again after %ld ms (was %llu): textures let go, the title goes on "
+                    "(HOS_PS5_FLOOR_RESCUE_MS)\n", (unsigned long long)(*room >> 20), t + 25, (unsigned long long)(was >> 20));
+            return 1;
+        }
+    }
+    fprintf(stderr, "[ps5] memory floor: still %llu MiB free after %ld ms of letting textures go\n", (unsigned long long)(*room >> 20),
+            wait_ms);
+    return 0;
+}
 static void *memory_floor_watch(void *unused) {
     (void)unused;
     const uint64_t floor = floor_bytes();
@@ -1481,6 +1516,7 @@ static void *memory_floor_watch(void *unused) {
             fprintf(stderr, "[ps5] memory floor: %llu MiB of direct memory free in %llu pieces (the title closes under %llu)\n",
                     (unsigned long long)(room >> 20), (unsigned long long)pieces, (unsigned long long)(floor >> 20));
         if (room < low) low = room;
+        if (room < floor && floor_rescue(floor, &room, &pieces)) continue;
         if (room < floor) {
             int64_t at = 0;
             size_t largest = 0;

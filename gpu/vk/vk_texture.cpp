@@ -125,6 +125,14 @@ uint64_t ps5_give_back_want() {
     return line && room < line ? line - room + (64ull << 20) : 0;
 }
 static std::atomic<uint64_t> ps5_pressed_n{0}, ps5_restored_n{0};
+// (Longshot Trinity v0.8.60) memory short: the next eviction pass lets go of the textures the last 60 presents did not use, the
+// area release's pass at once (evict_textures' area_from). Asked by the governor as it goes to 128 texels or under, and by the
+// memory floor before the title would close (host/ps5/win32_ps5.c floor_rescue). RX_VK_SHORT_RELEASE=0: not asked
+static std::atomic<bool> ps5_short_asked{false};
+extern "C" void rx_vk_memory_short(void) {
+    static const bool on = [] { const char* e = getenv("RX_VK_SHORT_RELEASE"); return !e || atoi(e) != 0; }();
+    if (on) ps5_short_asked.store(true, std::memory_order_relaxed);
+}
 // (tex_gov.h, RX_VK_TEX_GOV=1) the governor's state: the memory free is read at most every 100 ms and its fall is taken
 // over the last second (ten readings back: over 100 ms the game's own taking and giving back reads as 600 MiB/s)
 static bool ps5_gov_on() {
@@ -180,6 +188,7 @@ static uint32_t ps5_gov_cap() {
     ps5_gov_fall.store(fall, std::memory_order_relaxed);
     const tex_gov::Gov was = g;
     g = tex_gov::step(g, room, fall, now, lines);
+    if (g.level >= 3 && was.level < 3) rx_vk_memory_short();   // (danger ahead: the textures not in use go now, v0.8.60)
     if (g.level != was.level) {
         static uint64_t changes;
         if (++changes <= 40 || changes % 50 == 0)
@@ -8325,6 +8334,21 @@ void texture_frame(uint64_t completed) {
         static const bool on = [] { const char* e = getenv("RX_VK_AREA_RELEASE"); return e && atoi(e) != 0; }();
 #endif
         static uint64_t done = 0;
+#ifdef __PROSPERO__
+        {   // (v0.8.60, rx_vk_memory_short: memory short, the textures the last 60 presents did not use go now, every 30 presents at most)
+            static uint64_t short_at = 0;
+            if (ps5_short_asked.load(std::memory_order_relaxed) && frame_no > 60 && (!short_at || frame_no - short_at >= 30)) {
+                ps5_short_asked.store(false, std::memory_order_relaxed);
+                short_at = frame_no;
+                static uint64_t told;
+                if (++told <= 40 || told % 50 == 0)
+                    logf("vk: memory short (%llu MiB free): the textures not used since frame %llu let go (RX_VK_SHORT_RELEASE; %llu MB "
+                         "held; %llu times)", (unsigned long long)(hos_ps5_direct_room() >> 20),
+                         (unsigned long long)(frame_no - 60), (unsigned long long)(total_bytes >> 20), (unsigned long long)told);
+                return frame_no - 60;
+            }
+        }
+#endif
         const uint64_t at = area_entered_frame();
         if (!on || !at || at == done || frame_no < at + 120) return 0;
         done = at;
