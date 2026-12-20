@@ -800,7 +800,13 @@ static void load_longshot_env(void) {
     if (!f) return;
     env_lines(f, other && *other ? "HOS_ENV_FILE" : "longshot_env.txt", other && *other);
 #ifdef __PROSPERO__
-    if (env_reads++ && !(other && *other)) load_remote_env();   /* (Remote Play connected: longshot_env_remote.txt over it) */
+    const int later = env_reads++ != 0;
+    if (later && !(other && *other)) load_remote_env();   /* (Remote Play connected: longshot_env_remote.txt over it) */
+    {   /* (Oberon FM1) memcmp and bcmp 32 bytes at a time, host/ps5/fast_mem.c; HOS_FAST_MEMCMP=0: a byte at a time */
+        int hos_fast_mem_env(void);
+        const int fast = hos_fast_mem_env();
+        if (later) hos_log("libc: memcmp and bcmp %s (HOS_FAST_MEMCMP)", fast ? "32 bytes at a time" : "a byte at a time");
+    }
 #endif
     fclose(f);
 }
