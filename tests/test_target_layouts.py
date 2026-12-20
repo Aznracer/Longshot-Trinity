@@ -402,6 +402,7 @@ struct Pass {
     std::vector<const Texture*> sampled;
     uint16_t sampled_targets = 0;
     uint16_t written = 0;
+    uint16_t sampled_alone = 0;
     uint64_t rt_serial = ~0ull;
 };
 static bool cmd_fast_on() { return true; }

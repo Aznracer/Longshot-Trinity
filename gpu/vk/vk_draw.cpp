@@ -4722,6 +4722,10 @@ struct BankCache {
     uint64_t at = 0;
     VkBuffer buf = VK_NULL_HANDLE;   // (the stream it is in: a recording may have moved to a bigger one since)
     uint64_t bind_gen = ~0ull;   // (the bindings it was made for: the same and no new grid, the same bank)
+    // (Longshot Oberon 4.0.0's BANKCACHE1, the Ice Cavern's icicles dark every other frame) how many of its first bytes are known
+    // to be bind_gen's. A program that reads less of the bank than the kept copy holds compared only its own part, and the whole
+    // copy was then taken as current: the next program that reads further got words from before the last binds
+    uint32_t checked = 0;
     uint32_t grid[3]{};
     std::vector<uint8_t> bytes;
 };
@@ -5018,7 +5022,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // those do, whatever else was bound (a uniform buffer for each draw))
         const int bank_stage = std::clamp(st.nvn_stage, 0, kNvnStages - 1);
         const uint64_t gen = bank_stage > 4 ? s.bind_gen : index == 2 ? s.tex_gen[bank_stage] : s.ssbo_gen[bank_stage];
-        if (!no_bank_cache && c.at != UINT64_MAX && c.bind_gen == gen && grid_same && c.size >= n) {
+        if (!no_bank_cache && c.at != UINT64_MAX && c.bind_gen == gen && grid_same && c.size >= n && c.checked >= n) {
             FINE_N(FC_BANK_GEN, 1);
             return {c.buf, c.at, n};
         }
@@ -5037,7 +5041,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                          *(const uint32_t*)(tmp.data() + off), w);
             }
         if (c.at != UINT64_MAX && c.bytes.size() >= n && !std::memcmp(c.bytes.data(), tmp.data(), n) && c.prog != nullptr) {
-            c.bind_gen = gen;
+            c.bind_gen = gen, c.checked = n;
             c.size = n;   // Only the compared prefix belongs to this generation.
             std::memcpy(c.grid, s.grid, sizeof c.grid);
             FINE_N(FC_BANK_SAME, 1);
@@ -5050,7 +5054,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         std::memcpy(cur->mapped + at, tmp.data(), n);
         c.bind_gen = gen;
         std::memcpy(c.grid, s.grid, sizeof c.grid);
-        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream, c.size = n, c.bytes = tmp;
+        c.prog = (const Program*)1, c.at = at, c.buf = cur->stream, c.size = c.checked = n, c.bytes = tmp;
         return {cur->stream, at, n};
     }
     if (index == 1) {
@@ -7111,6 +7115,7 @@ struct Pass {
     VkFormat format0 = VK_FORMAT_UNDEFINED;
     std::vector<const Texture*> sampled;   // First six distinct samples for pass tracing only.
     uint16_t sampled_targets = 0;          // (colour i bit i, depth bit 8: targets earlier draws sampled)
+    uint16_t sampled_alone = 0;            // (FBRUN1: of sampled_targets, those a draw sampled without writing them itself)
     uint16_t written = 0;                  // (its targets written so far: colour i bit i, depth bit 8)
     uint64_t rt_serial = ~0ull;
 };
@@ -7313,7 +7318,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
     ps.clears = 0, ps.first_prog = 0;
-    ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
+    ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0, ps.sampled_alone = 0;
     vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
     st_passes++;
@@ -8024,6 +8029,21 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
     const char* kind = (samples & ps.written & ~writes) ? "samples a target the pass wrote" : nullptr;
     if (!kind && writes_sampled_target(writes, ps.sampled_targets))
         kind = "writes a target an earlier draw sampled";
+    // (Longshot Oberon 4.0.0's FBRUN1, the frozen Zora's Domain) A run of draws that each read a target they write themselves (its
+    // snow, 146 in a row). Each such draw is left as it is, but the next one then "wrote a target an earlier draw sampled" and got a
+    // pass of its own behind a barrier: a small draw of two long shaders takes ~105 us alone (base PS5: 510 passes, 47 ms of GPU a
+    // frame; kept in one pass, 287 and 27). The game puts no barrier between them, so they stay in one pass. Only where every target
+    // in question is both read and written by this draw and by each draw before it that read it: a draw that only reads a target,
+    // before or after one that writes it, gets its own pass as before. RX_VK_FEEDBACK_RUNS=0: as before
+    static const bool runs = !getenv("RX_VK_FEEDBACK_RUNS") || atoi(getenv("RX_VK_FEEDBACK_RUNS")) != 0;
+    const uint16_t conflict = writes & ps.sampled_targets;
+    if (kind && runs && !(samples & ps.written & ~writes) && !(conflict & ~samples) && !(conflict & ps.sampled_alone)) {
+        static std::atomic<int> told{0};
+        if (told.load(std::memory_order_relaxed) < 4 && told.fetch_add(1, std::memory_order_relaxed) < 4)
+            logf("vk: draws that read the targets they write (mask %#x, program %016llx, %ux%u) kept in one pass (FBRUN1, "
+                 "RX_VK_FEEDBACK_RUNS=0: a pass each)", (unsigned)conflict, (unsigned long long)p.key, ps.width, ps.height);
+        kind = nullptr;
+    }
     if (!kind) return writes;
     static int logged;
     if (logged++ < 8)
@@ -11470,6 +11490,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     ps.sampled_targets |= samples;
+    ps.sampled_alone |= (uint16_t)(samples & ~writes);   // (FBRUN1)
     ps.written |= writes;
     if (pl != cb.pipeline) {
         FINE_SCOPE(FT_BINDPL);
