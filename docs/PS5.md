@@ -155,12 +155,15 @@ gives the images back too. The rows' lines say when memory has stepped it down.
 ### Lossless Scaling's frame generation
 
 With the player's own `Lossless.dll` (from Lossless Scaling, which is not part of this repository and is not
-distributed with it) the Frame generation by row also offers Lossless Scaling: its frame generation's compute
-shaders are read from that file at run time and run on the console's GPU. The file goes in a `lossless` folder in
-the title's folder (`/data/homebrew/LGSH00001/lossless/Lossless.dll`); ProsperoEden's own
-(`/data/prosperoeden/user/lossless/`) is looked in after it, and `RX_VK_LSFG_DIR` names another place first. Without
-the file the row does not show the value. It makes the frames of 2x to 4x and of Auto; above 4x the renderer's own
-does.
+distributed with it) the Frame generation by row's Lossless Scaling makes the frames: its frame generation's compute
+shaders are read from that file at run time and run on the console's GPU. The file is looked for in a `lossless`
+folder in the title's folder (`/app0/lossless`, for Longshot Trinity `/data/homebrew/PPSA99198/lossless/Lossless.dll`),
+then in Longshot Trinity's own folder (`/data/longshottrinity/lossless/`, then `/data/longshottrinity/` itself, beside
+the game's `oot.nup`), then in ProsperoEden's (`/data/prosperoeden/user/lossless/`); `RX_VK_LSFG_DIR` names another
+place first. The row offers the value with or without the file: without it the row's line says where the file goes and
+MihawkGen makes the frames. `RX_VK_FRAMEGEN_BY=lossless` (or `mihawk`, `builtin`) chooses for a run from the
+environment. It makes the frames of 2x to 4x (40 to 120 at a 40 fps cap and 3x) and of Auto; above 4x the renderer's
+own does.
 
 The code is 26 files from [PS5SX2](https://github.com/Swordpdf/PS5SX2) (`ps5/coreorbis/orbis-shims/lsfg`,
 GPL-3.0-or-later), which took them from the Eden emulator, which took them from

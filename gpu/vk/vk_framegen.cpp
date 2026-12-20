@@ -667,8 +667,9 @@ bool mihawk_hud_wanted() {
 // between the last two at 1/4, 1/3, 1/2, 2/3 or 3/4 of the way: the made frames of 2x to 4x, and Auto's at the nearest of
 // those, in place of PS5_MihawkGen's and of the block matching below.
 // On at the Frame generation by row's Lossless Scaling. RX_VK_LSFG=0: not offered, as without the file.
-// RX_VK_LSFG_DIR=<folder>: where Lossless.dll is (default /app0/lossless, then
-// /data/prosperoeden/user/lossless, where ProsperoEden keeps the player's). RX_VK_LSFG_FLOW=<0.25 to 1>: the optical flow's
+// RX_VK_LSFG_DIR=<folder>: where Lossless.dll is (default /app0/lossless, the title folder's; then Longshot Trinity's own,
+// /data/longshottrinity/lossless and /data/longshottrinity, beside the game's oot.nup; then /data/prosperoeden/user/lossless,
+// where ProsperoEden keeps the player's). The name is matched without regard to case. RX_VK_LSFG_FLOW=<0.25 to 1>: the optical flow's
 // share of the frame's size (default 0.5 above 1920x1080, else 1).
 struct Lsfg {
     lsfg::Backend* be = nullptr;
@@ -687,7 +688,8 @@ void lsfg_drop() {   // (with drop_size: the device is idle)
 /// Where the player's Lossless.dll is looked for, in order (a null: not set)
 std::vector<const char*> lsfg_dirs() {
 #ifdef __PROSPERO__
-    return {getenv("RX_VK_LSFG_DIR"), "/app0/lossless", "/data/prosperoeden/user/lossless"};
+    return {getenv("RX_VK_LSFG_DIR"), "/app0/lossless", "/data/longshottrinity/lossless", "/data/longshottrinity",
+            "/data/prosperoeden/user/lossless"};
 #else
     return {getenv("RX_VK_LSFG_DIR"), "lossless"};
 #endif

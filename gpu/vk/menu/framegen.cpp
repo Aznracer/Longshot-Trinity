@@ -171,7 +171,7 @@ const char* hn_framegen_by(int v, int variant) {
     static const char* const missing[] = {
         nullptr, nullptr, nullptr,
         "MihawkGen's network did not load (framegen/network.fgw): the built-in one makes the frames.",
-        "No Lossless.dll was read from the game's lossless folder: MihawkGen or the built-in one makes the frames.",
+        "No Lossless.dll was read from /data/longshottrinity/lossless or the title's lossless folder: MihawkGen makes the frames.",
     };
     v = std::clamp(v, (int)fg_by::kLeast, (int)fg_by::kMost);
     if (variant == 0) return ps5[v];

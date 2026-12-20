@@ -23,6 +23,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifdef __PROSPERO__
+#include <strings.h>   // (strcasecmp: RX_VK_FRAMEGEN_BY)
+#endif
 #include <iterator>
 #include <deque>
 #include <array>
@@ -987,7 +990,7 @@ struct EnvOverride {
     int* value;
     int saved, forced;
 };
-EnvOverride env_overrides[16];
+EnvOverride env_overrides[24];
 int env_override_count = 0;
 void env_override(int* value, int v) {
     for (int i = 0; i < env_override_count; i++)
@@ -4287,12 +4290,16 @@ void menu_init() {
 #ifdef __PROSPERO__
     // (PS5: the Frame generation by row is the console's generators there, fg_by.h. The table has the PC's row as it is
     // written; its range and its help are set here, before the options file is read. Lossless Scaling's frames are read
-    // from the player's own Lossless.dll: without the file the row does not offer them, a value that could only leave the
-    // frames to another generator, and a file's choice of it is read as PS5_MihawkGen's, the end of the row's range)
+    // from the player's own Lossless.dll. (Longshot Trinity) Offered whether the file is there or not: it was left off the row
+    // without it, and a player who had not put it where it was looked for saw MihawkGen alone, with nothing to say why. Without
+    // the file the row's line says so and MihawkGen makes the frames (fg_by.h wants_network))
     for (Row& r : rows)
         if (r.value == &opts.framegen_by) {
-            r.lo = fg_by::kLeast, r.hi = framegen_lossless_file() ? fg_by::kMost : fg_by::kMihawk;
-            r.help = "Who makes the frames. Lossless Scaling's is offered with your own Lossless.dll in the game's lossless folder. Changes at once.";
+            r.lo = fg_by::kLeast, r.hi = fg_by::kMost;
+            r.help = framegen_lossless_file()
+                         ? "Who makes the frames: MihawkGen's network, or Lossless Scaling's from your own Lossless.dll. Changes at once."
+                         : "Who makes the frames. Lossless Scaling's needs your own Lossless.dll in /data/longshottrinity/lossless (or the "
+                           "title folder's lossless folder): until it is there, MihawkGen makes them. Changes at once.";
         }
 #endif
     bool has_options = false;
@@ -4459,6 +4466,17 @@ void menu_init() {
             if (r.value == &opts.upscale) env_override(r.value, std::min(std::max(atoi(e), r.lo), r.hi));
     // (the Sharpness row for this run, 0 to 100: RX_VK_SHARPNESS, as RX_VK_UPSCALE is the filter's)
     if (const char* e = getenv("RX_VK_SHARPNESS"); e && *e) env_override(&opts.sharpness, std::min(std::max(atoi(e), 0), 100));
+#ifdef __PROSPERO__
+    // (Longshot Trinity) the Frame generation by row for this run: RX_VK_FRAMEGEN_BY=mihawk, lossless or builtin (or the row's
+    // number, fg_by.h: 1 built-in, 3 MihawkGen, 4 Lossless Scaling)
+    if (const char* e = getenv("RX_VK_FRAMEGEN_BY"); e && *e) {
+        const int by = !strcasecmp(e, "lossless") || !strcasecmp(e, "lsfg") ? fg_by::kLossless
+                       : !strcasecmp(e, "mihawk") || !strcasecmp(e, "mihawkgen") ? fg_by::kMihawk
+                       : !strcasecmp(e, "builtin") || !strcasecmp(e, "built-in") ? fg_by::kBuiltIn
+                                                                                   : fg_by::known(std::clamp(atoi(e), (int)fg_by::kLeast, (int)fg_by::kMost));
+        env_override(&opts.framegen_by, by);
+    }
+#endif
     if (const char* e = getenv("HOS_REALTIME_STEP")) env_override(&opts.realtime, !env_value_off(e));
     if (const char* e = getenv("HOS_DYNRES")) env_override(&opts.resolution, env_value_off(e) ? 1 : 0);
     if (const char* e = getenv("HOS_SKIP_OPENING"); e && menu_game_value(HOS_OPT_SKIP_OPENING))   // (the game's row)

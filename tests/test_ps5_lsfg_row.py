@@ -74,10 +74,14 @@ int main() { return 0; }
          and "void lsfg_take(VkCommandBuffer cmd, VkImage out, float t) {\n    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);" in framegen,
          "the chain records into cmd without draining the recorder thread first (RX_VK_RECORDER=thread)"),
         ("if (!fg_by::wants_lossless(fg.by)) return false;" in framegen, "Lossless Scaling's chain is not asked for by the row"),
-        ("framegen_lossless_file() ? fg_by::kMost : fg_by::kMihawk" in menu,
-         "without a Lossless.dll the row still offers Lossless Scaling"),
+        # (Longshot Trinity: offered with or without the file; without it the row's help says where it goes, and MihawkGen
+        # makes the frames, fg_by.h wants_network)
+        ("r.lo = fg_by::kLeast, r.hi = fg_by::kMost;" in menu and "/data/longshottrinity/lossless" in menu,
+         "the row does not offer Lossless Scaling, or does not say where Lossless.dll goes"),
+        ('"/data/longshottrinity/lossless", "/data/longshottrinity"' in framegen,
+         "Lossless.dll is not looked for in Longshot Trinity's own folders"),
         ("Lossless.dll" in docs and "PS5SX2" in docs and "lsfg-vk" in docs, "docs/PS5.md does not say where the file goes and whose the code is"),
-    ], "the console's Lossless Scaling: offered with the file there, one generator at a time, its origin recorded")
+    ], "the console's Lossless Scaling: offered on the row, the file looked for in Trinity's folders, one generator at a time, its origin recorded")
 
 
 if __name__ == "__main__":
