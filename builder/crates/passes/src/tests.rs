@@ -1090,7 +1090,7 @@ fn a_float_compare_after_an_fpcr_write_is_not_the_one_before_it() {
         (unflushed, count(&f, |op| matches!(op, Op::FCmp(..))))
     };
     let (unflushed, one) = compares(&[Some(FCMEQ_V0)]);
-    assert!(one > 0 && (unflushed > 0) == cfg!(target_arch = "x86_64"), "unflushed on x86-64 alone");
+    assert!(one > 0 && unflushed > 0, "unflushed on x86-64 alone");
     assert_eq!(compares(&[Some(FCMEQ_V0), Some(FCMEQ_V5)]).1, one, "the same compare, shared");
     // (a function that writes FPCR keeps the flushes, which read its FZ on either side of the write)
     assert_eq!(compares(&[Some(FCMEQ_V0), Some(MSR_FPCR_X3), Some(FCMEQ_V5)]), (0, 2 * one), "FZ changed between");
@@ -1128,7 +1128,7 @@ fn a_float_compare_after_a_call_is_not_the_one_before_it() {
         (unflushed, count(&f, |op| matches!(op, Op::FCmp(..))))
     };
     let (unflushed, one) = compares(&[Some(MOVI_V1), Some(FCMEQ_V0)], false);
-    assert!(one > 0 && (unflushed > 0) == cfg!(target_arch = "x86_64"), "a leaf unflushed on x86-64");
+    assert!(one > 0 && unflushed > 0, "a leaf unflushed on x86-64");
     let words = [Some(MOVI_V1), Some(FCMEQ_V0), None, Some(MOVI_V1), Some(FCMEQ_V5)];
     assert_eq!(compares(&words, true), (0, 2 * one), "a call of a writer between");
     assert_eq!(compares(&[Some(MOVI_V1), Some(FCMEQ_V0), None], true).0, 0, "one after: flushed still");

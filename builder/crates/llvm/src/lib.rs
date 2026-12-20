@@ -70,7 +70,7 @@ pub mod abi {
 /// The architecture the IR's inline assembly is written for (an empty `asm` in a vector register: `=x` on x86-64, `=w`
 /// on arm64): the builder's own, as the module's target is. IR made for one does not compile for the other, so a lift's
 /// keys carry it wherever it is not x86-64 (lift's `codegen_text`; x86-64's keys stay as they were).
-pub const ASM_ARCH: &str = if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64" };
+pub const ASM_ARCH: &str = "x86_64";
 
 /// What the build asks of the lifted code, decided when the IR is written. The ABI's part (polls, the bitmap, the
 /// pages, the base) is fixed for a game module ([`abi`], [`Options::abi_differs`]); a test's standalone IR may differ.
@@ -262,7 +262,7 @@ pub struct Runs<'p> {
 
 /// The convention of the poll's helper: on x86-64 every general register but RAX is kept and XMM0 to XMM15, not their
 /// upper halves; arm64 has no such convention, nor the reason not to keep every register.
-const POLL_CC: &str = if cfg!(target_arch = "x86_64") { "coldcc" } else { "preserve_allcc" };
+const POLL_CC: &str = "coldcc";
 
 /// The runtime's functions the IR may call, with their declarations.
 const RUNTIME: &[(&str, &str)] = &[

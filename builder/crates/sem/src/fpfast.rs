@@ -299,12 +299,12 @@ pub fn native(f: &mut Function, fpcr_written: bool) -> NativeStats {
     // their FZ, read before or after the write, is what tells two of the same operands on either side of it apart, here
     // and in LLVM (its EarlyCSE would take the one after it for the one before). So does one with a call that may write
     // it. A terminator leaving the function has none after it. So does every function of a build for a host other than
-    // x86-64: a64_fpn_mxcsr (host/hos_thread.c) sets no flush there, and the IR's target is the builder's own, as
+    // x86-64 (none here: the IR always targets the console, as
     // llvm::ASM_ARCH)
     let written = |v: &Value| matches!(f.inst(*v).op, Op::Set(Loc::Fpcr, _));
     let written = fpcr_written || f.blocks().any(|(_, b)| b.insts.iter().any(written));
     f.as_written = written;
-    let checked = written || cfg!(not(target_arch = "x86_64"));
+    let checked = written;
     let kept = |k: &&Fast| checked && matches!(k, Fast::MinMax { .. } | Fast::Convert(_));
     let plain: std::collections::HashSet<HelperId> = f
         .helpers()
@@ -472,7 +472,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_arch = "x86_64")]
     fn native_compares_the_operands_unflushed() {
         // (MXCSR's DAZ is FPCR.FZ under native: the compare reads a subnormal as the zero of its sign, as FZ's flush)
         let words = [
@@ -543,7 +542,7 @@ mod tests {
             ["mulx.v4f32.v4f32", "max.f32.f32", "recps.v4f32.v4f32", "maxnm.f32.f32", "cvt.f64.f32", "cvt.f32.f16"];
         let named = |names: &[&str]| -> Vec<String> { names.iter().map(|n| format!("lifter.fp.{n}.i64")).collect() };
         let alone =
-            if cfg!(target_arch = "x86_64") { (false, 9, &always[..]) } else { (false, 7, &beside_a_write[..]) };
+            (false, 9, &always[..]);
         for (written, plain, kept) in [alone, (true, 7, &beside_a_write[..])] {
             let mut f = lowered(&words[..words.len() - 1]);
             assert_eq!(native(&mut f, written), NativeStats { plain, fpcr_writes: 0, compares: 0 });
