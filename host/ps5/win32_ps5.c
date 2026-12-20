@@ -1372,6 +1372,79 @@ uint64_t hos_ps5_direct_room(void) {
     return __atomic_load_n(&room, __ATOMIC_RELAXED);
 }
 
+/* ---- (Longshot Oberon's KU1 and KEPT_PRESSURE, 2026-12-07) the decommitted units' memory, kept, given back under pressure ----
+   hos_ps5_decommit and the reclaim keep each unit's direct memory in free_units for the game's next commits, and never gave any
+   back: 200-230 MiB of it sat there in long runs (the klog's "the guest window keeps N MiB of decommitted units") while the
+   driver and the heap went short, out of their reach. Kept now up to 256 MiB while 1 GiB or more is free, 64 MiB under it and
+   32 MiB under 512 MiB (HOS_PS5_KEPT_MB=<MB> sets the most, 32 at least); the rest goes back to the system in whole aligned
+   pieces of 4 MiB, and under 1 GiB of 2 MiB and under 768 MiB of 1 MiB too, so the driver finds them as pieces of a size it can
+   use (Oberon's klog_12: given back in 512 KiB runs, 2.4 GB free in 2,061 pieces and a heap segment still found no room).
+   The game takes new units from the system again past it, one mapping each. HOS_PS5_KEPT_TRIM=0: kept as before */
+int sceKernelReleaseDirectMemory(int64_t start, size_t len);
+static uint64_t kept_given;   /* (units given back so far: the floor's lines say it) */
+static int cmp_i64(const void *a, const void *b) {
+    const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return x < y ? -1 : x > y;
+}
+static uint64_t kept_cap_for(uint64_t room) {
+    static uint64_t most;
+    if (!most) {
+        const char *e = getenv("HOS_PS5_KEPT_MB");
+        const long mb = e && *e ? atol(e) : 256;
+        most = (uint64_t)(mb < 32 ? 32 : mb) << 20;
+    }
+    const uint64_t under_1g = most < (64ull << 20) ? most : (64ull << 20), under_512 = 32ull << 20;
+    return room < (512ull << 20) ? under_512 : room < (1ull << 30) ? under_1g : most;
+}
+/* One pass over free_units (window_lock held): sorted lowest first, as commit_units takes runs off the top; of each run of
+   adjacent units, the pieces of chunk_units aligned to their own size given back while more than cap is kept */
+static void kept_trim_pass(uint64_t cap, uint64_t chunk_units) {
+    if ((uint64_t)free_count * UNIT <= cap) return;
+    qsort(free_units, free_count, sizeof *free_units, cmp_i64);
+    const int64_t size = (int64_t)(chunk_units * UNIT);
+    size_t out = 0;
+    for (size_t i = 0; i < free_count;) {
+        size_t k = 1;
+        while (i + k < free_count && free_units[i + k] == free_units[i] + (int64_t)(k * UNIT)) k++;
+        for (size_t j = 0; j < k;) {
+            const int64_t at = free_units[i + j];
+            const int over = (uint64_t)(free_count - (i + j) + out) * UNIT > cap;
+            if (over && at % size == 0 && j + chunk_units <= k && sceKernelReleaseDirectMemory(at, (size_t)size) == 0) {
+                kept_given += chunk_units, j += chunk_units;
+                continue;
+            }
+            free_units[out++] = at, j++;
+        }
+        i += k;
+    }
+    free_count = out;
+}
+/* What is kept past the cap for room, given back; the MiB given back now */
+static uint64_t kept_trim(uint64_t room) {
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("HOS_PS5_KEPT_TRIM");
+        off = e && e[0] == '0';
+        if (off) fprintf(stderr, "[ps5] kept units: all kept (HOS_PS5_KEPT_TRIM=0)\n");
+    }
+    if (off || !window_reserved) return 0;
+    const uint64_t cap = kept_cap_for(room);
+    pthread_mutex_lock(&window_lock);
+    const uint64_t before = kept_given;
+    if ((uint64_t)free_count * UNIT > cap) {
+        kept_trim_pass(cap, 64);   /* (4 MiB) */
+        if ((uint64_t)free_count * UNIT > cap && room < (1ull << 30)) kept_trim_pass(cap, 32);
+        if ((uint64_t)free_count * UNIT > cap && room < (768ull << 20)) kept_trim_pass(cap, 16);
+    }
+    const uint64_t now = kept_given - before, kept = (uint64_t)free_count * UNIT;
+    pthread_mutex_unlock(&window_lock);
+    if (now)
+        fprintf(stderr, "[ps5] kept units: %llu MiB given back to the system (%llu MiB free before; %llu MiB still kept, %llu at most "
+                        "now; %llu MiB in all)\n", (unsigned long long)(now * UNIT >> 20), (unsigned long long)(room >> 20),
+                (unsigned long long)(kept >> 20), (unsigned long long)(cap >> 20), (unsigned long long)(kept_given * UNIT >> 20));
+    return now * UNIT >> 20;
+}
+
 /* ---- the memory floor: the title closes itself before the console runs out of direct memory ----
    A title that takes the last of its direct memory does not always just crash: on a base PS5 (12 GiB for the title) entering
    Castle Town took the whole console down twice (firmware 12.60, issue #4, measured by morpheus302). So a thread watches what is
@@ -1394,9 +1467,16 @@ static void *memory_floor_watch(void *unused) {
     (void)unused;
     const uint64_t floor = floor_bytes();
     uint64_t low = UINT64_MAX;   /* (the least seen, logged as it goes down past each 256 MiB under 1 GiB) */
+    double trimmed_at = 0;
     for (;;) {
         uint64_t pieces = 0;
-        const uint64_t room = direct_room_now(&pieces);
+        uint64_t room = direct_room_now(&pieces);
+        /* (KEPT_PRESSURE: the kept units past their cap given back, at most once a second, and at once before the floor is
+           met: what they give back may be what keeps the title up) */
+        if (room < floor || now_ms() - trimmed_at >= 1000) {
+            trimmed_at = now_ms();
+            if (kept_trim(room)) room = direct_room_now(&pieces);
+        }
         if (room < (1ull << 30) && room >> 28 < low >> 28)
             fprintf(stderr, "[ps5] memory floor: %llu MiB of direct memory free in %llu pieces (the title closes under %llu)\n",
                     (unsigned long long)(room >> 20), (unsigned long long)pieces, (unsigned long long)(floor >> 20));
