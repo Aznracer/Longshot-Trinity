@@ -13,7 +13,8 @@ the present, and the game's other job threads behind them. pend_held says whethe
   - with RX_VK_RECORDER_PARTS the recorder thread holds a part's submit (part_submit), under the mutex, raising it there;
     the recording is put where waiters find it as the part is handed over, before that, and a waiter waits for its submit
     first (wait_rec_seq's wait_seq_submitted), so what it flushes has it;
-  - only queue_flush_locked lowers it, after it has sent what was held.
+  - only the two that send what is held lower it, after the list is emptied: queue_flush_direct_locked, which submits it, and
+    (Longshot Trinity v0.8.63, SUBQ1) queue_send_locked, which hands it to the submit thread; queue_flush_locked is one of them.
 
 python -I -B tests/test_flush_nothing_held.py
 """
@@ -62,11 +63,15 @@ def main():
     if "value_rec" not in maps or "part_rec.emplace_hint" not in maps or "rec_map_cv.notify_all();" not in maps:
         raise SystemExit("map_recording no longer holds all of the recording's bookkeeping")
     lowered = "pend_held.store(false, std::memory_order_release);"
-    if replay.count(lowered) != 1:
-        raise SystemExit("pend_held is lowered somewhere else than queue_flush_locked")
+    if replay.count(lowered) != 2:
+        raise SystemExit("pend_held is lowered somewhere else than queue_flush_direct_locked and queue_send_locked")
+    for name in ("void queue_flush_direct_locked() {", "void queue_send_locked() {"):
+        flush = body(replay, name)
+        if lowered not in flush or flush.index(lowered) < flush.index("pend.cbs.clear()"):
+            raise SystemExit(name + " lowers pend_held before what was held is sent or handed over")
     flush = body(replay, "void queue_flush_locked() {")
-    if lowered not in flush or flush.index(lowered) < flush.index("pend.cbs.clear()"):
-        raise SystemExit("queue_flush_locked lowers pend_held before it has sent what was held")
+    if "queue_send_locked();" not in flush or "submits_drain();" not in flush or "queue_flush_direct_locked();" not in flush:
+        raise SystemExit("queue_flush_locked does not send what is held (and wait for the submit thread to be through)")
     print("PASS: a flush with nothing held leaves dev.present_mu alone, and a held submit is known before it can be waited for")
 
 

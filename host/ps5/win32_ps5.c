@@ -110,6 +110,22 @@ static int reserve_window(void) {
     return 1;
 }
 
+/* (Longshot Trinity v0.8.63) The GPU driver's pieces: Mesa's RADV for the console (radv_ps5_platform.c) takes direct memory only in
+   2 MiB pieces at 2 MiB boundaries (RADV_PS5_LARGE_BYTES), and pieces it from several such ranges when none is large enough
+   ("radv/ps5: 32 MiB in 8 pieces (no single free range)"). A guest block at a 64 KiB boundary may lie across two of those, and
+   each 2 MiB it overlaps is lost to the driver while the block lives, though most of it is free: at the floor in Kokiri 177 MiB
+   were free in 434 pieces, the largest 4 MiB. So a block of 2 MiB and more is taken at a 2 MiB boundary first, and at a unit's
+   only where none is free at that size; smaller ones fill the gaps the driver cannot use. HOS_PS5_BLOCK_ALIGN=0: a unit's, as
+   before */
+#define DRIVER_PIECE (2ULL << 20)
+static int block_align_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HOS_PS5_BLOCK_ALIGN");
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    return on;
+}
 /* n bytes of direct memory, contiguous in the current block or a new one of at least BLOCK; -1 when there is none */
 static int64_t direct_take(uint64_t n, uint64_t *got) {
     if (block_next >= block_end) {
@@ -118,7 +134,10 @@ static int64_t direct_take(uint64_t n, uint64_t *got) {
         int64_t at = 0;
         /* (fragmented: smaller, down to one unit. In Hyrule Castle Town 842 MiB were free in 203 pieces, the largest
            under a block: a commit of 37 MiB found "no direct memory left" and the game wrote to the page it did not get) */
-        while (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), size, UNIT, DIRECT_TYPE, &at)) {
+        for (;;) {
+            const int big = block_align_on() && size >= DRIVER_PIECE && !(size & (DRIVER_PIECE - 1));
+            if (big && !sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), size, DRIVER_PIECE, DIRECT_TYPE, &at)) break;
+            if (!sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), size, UNIT, DIRECT_TYPE, &at)) break;
             if (size <= UNIT) return -1;
             size = (size / 2 + UNIT - 1) & ~(UNIT - 1);
         }

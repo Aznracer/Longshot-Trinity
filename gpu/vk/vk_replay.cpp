@@ -279,6 +279,67 @@ std::chrono::steady_clock::time_point pend_since;
 // replay is under its own lock (rx_nvn_replayed -> queue_flush_poll), so one job thread waiting there held up every other
 // one recording a command buffer: 0.5-1.1 threads blocked at any instant
 std::atomic<bool> pend_held{false};
+std::atomic<uint64_t> batch_handed{0};   // (SUBQ1: batch_flushed, for a look without dev.present_mu: recording_wait)
+
+// ---- (Longshot Trinity v0.8.63, from Longshot Oberon 4.0.0's SUBQ1) The queue's submits on a thread of their own.
+// RX_VK_SUBMIT_THREAD=0: made where they were before ----
+// On the console vkQueueSubmit2 ends in the driver's submit call, and that call does not come back while the GPU is still at what was
+// sent before it. Every submit was made under dev.present_mu by whichever thread sent what was held, and the replay takes that lock at
+// every recording slot it uses again, the recorder at every part: all of them stood still for as long as the console kept somebody
+// else's call (Trinity v0.8.59 at 4K: the replay's "slot wait" 1.4-2.6 ms and "queue submit" 1.0-1.8 ms a frame).
+// Now one thread makes the batches' submits, in order, holding none of the renderer's locks. It sends what is held as soon as the GPU
+// has no more than one of its batches left, and what comes while the console keeps the thread goes out as one. dev.present_mu is
+// then held for moments only.
+// - A batch is handed over with dev.present_mu held (queue_send_locked). Who uses dev.queue itself holds that lock and waits until the
+//   thread is through (queue_flush_locked, submits_quiet_locked: what was held is in the queue when it returns, as ever).
+// - A wait for a batch may begin before its submit is made: the timelines allow that, and nothing else names a batch.
+// - Oberon's copies to the screen and frame generation's tail on the thread are not taken: Trinity's present makes its copy itself,
+//   after the thread is through.
+struct SubmitJob {
+    std::vector<VkCommandBufferSubmitInfo> cbs;
+    uint64_t batch = 0, signal = 0, rec = 0, reflex = 0;   // (what batch_tl, timeline and rec_timeline come to at its end)
+    bool any_signal = false, sparse = false;
+    VkSemaphoreSubmitInfo sparse_wait{};   // (after the sparse mirrors' binds made before it was handed over: memory_sparse_wait)
+};
+struct SubmitThread {
+    std::mutex mu;                         // (taken after dev.present_mu, never before it)
+    std::condition_variable cv, made_cv;   // (the thread's; who waits for all of them)
+    std::deque<SubmitJob> jobs;
+    bool started = false, busy = false;
+    uint64_t last = 0, before_last = 0;    // (the thread's: the batches its last two submissions ended with)
+    int64_t calls = 0, joined = 0, ns = 0, worst = 0, since = 0;   // (its line every 10 s)
+};
+SubmitThread& sq = *new SubmitThread;   // (never destroyed: its thread lives as long as the process)
+bool submits_on();   // (below, after batch_on)
+void submits_main();
+void submits_start() {   // (sq.mu held)
+    if (!sq.started) sq.started = true, std::thread(submits_main).detach();
+}
+/// (dev.present_mu held) A batch handed to the submit thread, behind the others
+void submits_post(SubmitJob&& j) {
+    {
+        std::lock_guard lk(sq.mu);
+        submits_start();
+        sq.jobs.push_back(std::move(j));
+    }
+    sq.cv.notify_one();
+}
+/// Something is held: the thread looks whether the GPU has room for it
+void submits_poke() {
+    {
+        std::lock_guard lk(sq.mu);
+        submits_start();
+    }
+    sq.cv.notify_one();
+}
+/// (dev.present_mu held, so nothing is posted meanwhile) until every submit handed over is made: the queue is the caller's
+void submits_drain() {
+    std::unique_lock lk(sq.mu);
+    sq.made_cv.wait(lk, [] { return sq.jobs.empty() && !sq.busy; });
+}
+}  // namespace
+void queue_send_locked();   // (below: what is held, handed over without a wait for its submit)
+namespace {
 
 // (longshot, RX_VK_GPU_TIMELINE=1: diag) The frame's timeline, CPU and GPU, into longshot_gpu_timeline.csv: each recording's
 // submit (the CPU's steady clock, ns) and its GPU start and end (the GPU's timestamps in ns, on the GPU's own clock: the
@@ -355,9 +416,11 @@ void recording_wait(Recording& r) {
     if (!r.submitted) return;
     FpsRtWait rt_wait(fps_stats::kRtGpu);   // (the FPS counter's render lane)
     if (r.batch) {
-        {
+        // (SUBQ1: the lock only where its batch was not handed over yet. It was taken at every slot used again, and whoever held it
+        // was as a rule inside the console's submit call)
+        if (batch_handed.load(std::memory_order_acquire) < r.batch) {
             std::lock_guard lk(dev.present_mu);
-            if (batch_flushed < r.batch) flush_reason = FR_SLOT, queue_flush_locked();
+            if (batch_flushed < r.batch) flush_reason = FR_SLOT, queue_send_locked();
         }
         VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wi.semaphoreCount = 1;
@@ -403,8 +466,22 @@ bool batch_on() {
     }();
     return on && batch_tl != VK_NULL_HANDLE;
 }
+bool submits_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_SUBMIT_THREAD");
+#ifdef __PROSPERO__
+        const bool v = !(e && *e && atoi(e) == 0);
+#else
+        const bool v = e && *e && atoi(e) != 0;
+#endif
+        if (v) logf("vk: the queue's submits are made by a thread of their own (SUBQ1, RX_VK_SUBMIT_THREAD=0: off)");
+        return v;
+    }();
+    return on && batch_on();
+}
 } // namespace
-void queue_flush_locked() {   // (dev.present_mu held)
+/// (dev.present_mu held) What is held, submitted here and now (the submit thread's job when it is on: queue_send_locked)
+void queue_flush_direct_locked() {
     if (pend.cbs.empty()) return;
     VkSemaphoreSubmitInfo sig[3]{{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
                                  {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
@@ -434,11 +511,134 @@ void queue_flush_locked() {   // (dev.present_mu held)
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (res == VK_SUCCESS && pend.any_signal) note_timeline_sent(pend.signal);
     batch_flushed = batch_next;
+    batch_handed.store(batch_next, std::memory_order_release);
     st_flushes++, st_batched_cbs += (int64_t)pend.cbs.size();
     st_reason[flush_reason]++;
     flush_reason = FR_OTHER;
     pend.cbs.clear(), pend.any_signal = false, pend.signal = 0, pend.rec = 0, pend.reflex = 0;
     pend_held.store(false, std::memory_order_release);
+}
+/// (SUBQ1; dev.present_mu held) What is held handed to the submit thread, without a wait for its submit; submitted here without the
+/// thread. For callers that go on to wait on a timeline, or for nothing: who uses the queue itself calls queue_flush_locked
+void queue_send_locked() {
+    if (!submits_on()) return queue_flush_direct_locked();
+    if (pend.cbs.empty()) return;
+    SubmitJob j;
+    j.cbs.swap(pend.cbs);
+    j.batch = batch_next, j.rec = pend.rec, j.signal = pend.signal, j.any_signal = pend.any_signal, j.reflex = pend.reflex;
+    j.sparse = memory_sparse_wait(&j.sparse_wait);   // (read under dev.present_mu, as the direct submit reads it)
+    batch_flushed = batch_next;
+    batch_handed.store(batch_next, std::memory_order_release);
+    st_flushes++, st_batched_cbs += (int64_t)j.cbs.size();
+    st_reason[flush_reason]++;
+    flush_reason = FR_OTHER;
+    pend.cbs.clear(), pend.any_signal = false, pend.signal = 0, pend.rec = 0, pend.reflex = 0;
+    pend_held.store(false, std::memory_order_release);
+    submits_post(std::move(j));
+}
+namespace {
+int64_t sq_now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+/// (the submit thread) What is held sent once the GPU is at the last batch sent before the newest, or past it. Whether it was
+bool submits_take_held() {
+    uint64_t done = 0;
+    if (vkGetSemaphoreCounterValue(dev.device, batch_tl, &done) != VK_SUCCESS || done < sq.before_last) return false;
+    // (a try: whoever has the lock may be waiting for this thread to be through, submits_drain, with a job posted since the look above)
+    std::unique_lock qk(dev.present_mu, std::try_to_lock);
+    if (!qk || pend.cbs.empty()) return false;
+    flush_reason = FR_OTHER;
+    queue_send_locked();
+    return true;
+}
+/// (the submit thread) One submission, as queue_flush_direct_locked makes it. The queue is the thread's: whoever else uses it holds
+/// dev.present_mu and waited until the thread was through (submits_drain), and nothing is posted while they hold it
+void submits_make(SubmitJob& j) {
+    VkSemaphoreSubmitInfo sig[3]{{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
+                                 {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
+    uint32_t n = 0;
+    if (j.any_signal) sig[n].semaphore = timeline, sig[n].value = j.signal, sig[n].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, n++;
+    if (j.rec) sig[n].semaphore = rec_timeline, sig[n].value = j.rec, sig[n].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, n++;
+    sig[n].semaphore = batch_tl, sig[n].value = j.batch, sig[n].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, n++;
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.commandBufferInfoCount = (uint32_t)j.cbs.size();
+    si.pCommandBufferInfos = j.cbs.data();
+    si.signalSemaphoreInfoCount = n;
+    si.pSignalSemaphoreInfos = sig;
+    si.pNext = reflex_submit_id(nullptr, j.reflex);
+    if (j.sparse) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &j.sparse_wait;
+    const int64_t t0 = sq_now();
+    const VkResult res = submit_or_retry(si, VK_NULL_HANDLE);
+    const int64_t took = sq_now() - t0;
+    sq.ns += took, sq.worst = std::max(sq.worst, took), sq.calls++;
+    static int failures;
+    if (res != VK_SUCCESS && failures++ < 8)
+        logf("vk: the submit thread's batch %llu failed (%d)", (unsigned long long)j.batch, (int)res);
+    if (res == VK_ERROR_DEVICE_LOST) device_lost();
+    if (res == VK_SUCCESS && j.any_signal) note_timeline_sent(j.signal);
+    sq.before_last = sq.last, sq.last = j.batch;
+}
+void submits_report() {   // (the submit thread; sq.mu held)
+    const int64_t now = sq_now();
+    if (!sq.since) sq.since = now;
+    if (now - sq.since < 10000000000LL) return;
+    if (sq.calls)
+        logf("vk: submit thread: %lld submissions in %.1f s, %lld batches joined to the one before; %.2f ms each in the driver's "
+             "call, %.0f ms in all, the longest %.1f (SUBQ1)", (long long)sq.calls, (double)(now - sq.since) / 1e9,
+             (long long)sq.joined, (double)sq.ns / 1e6 / (double)sq.calls, (double)sq.ns / 1e6, (double)sq.worst / 1e6);
+    sq.calls = sq.joined = sq.ns = sq.worst = 0, sq.since = now;
+}
+void submits_main() {
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk submits");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    rec::Settled settled;   // (RX_VK_RECORDER_PARTS: what it takes was ended and held already: no wait for the recorder)
+    std::unique_lock lk(sq.mu);
+    for (;;) {
+        if (sq.jobs.empty()) {
+            submits_report();
+            if (!pend_held.load(std::memory_order_acquire)) {
+                sq.cv.wait(lk, [] { return !sq.jobs.empty() || pend_held.load(std::memory_order_acquire); });
+                continue;
+            }
+            lk.unlock();
+            const bool sent = submits_take_held();
+            lk.lock();
+            // (the GPU has enough for now: looked at again in a moment, or at once when there is a job)
+            if (!sent && sq.jobs.empty()) sq.cv.wait_for(lk, std::chrono::microseconds(100), [] { return !sq.jobs.empty(); });
+            continue;
+        }
+        SubmitJob j = std::move(sq.jobs.front());
+        sq.jobs.pop_front();
+        while (!sq.jobs.empty()) {   // (what came while the console kept the call: one submission)
+            SubmitJob& b = sq.jobs.front();
+            j.cbs.insert(j.cbs.end(), b.cbs.begin(), b.cbs.end());
+            j.batch = std::max(j.batch, b.batch), j.rec = std::max(j.rec, b.rec);
+            j.signal = std::max(j.signal, b.signal), j.any_signal |= b.any_signal;
+            if (b.sparse && (!j.sparse || b.sparse_wait.value > j.sparse_wait.value)) j.sparse = true, j.sparse_wait = b.sparse_wait;
+            sq.jobs.pop_front();
+            sq.joined++;
+        }
+        sq.busy = true;
+        lk.unlock();
+        submits_make(j);
+        lk.lock();
+        sq.busy = false;
+        sq.made_cv.notify_all();
+    }
+}
+}  // namespace
+void queue_flush_locked() {   // (dev.present_mu held)
+    if (submits_on()) {   // (SUBQ1: in the queue when this returns, and the queue the caller's while it holds the lock)
+        queue_send_locked();
+        submits_drain();
+        return;
+    }
+    queue_flush_direct_locked();
+}
+/// (SUBQ1; dev.present_mu held) The submit thread through with all handed to it, for a call on dev.queue that is not a submit of
+/// what is held (a present on the replay's queue): nothing held is sent
+void submits_quiet_locked() {
+    if (submits_on()) submits_drain();
 }
 void queue_flush() {
 #ifdef TRACY_ENABLE
@@ -471,7 +671,7 @@ uint64_t queue_flush_for(int why, uint64_t settle_ns = UINT64_MAX) {
     else if (!lk.try_lock()) return spent;
     if (pend.cbs.empty()) return spent;
     flush_reason = why;
-    queue_flush_locked();
+    queue_send_locked();   // (SUBQ1: the wait that follows is on a timeline: it may begin before the submit is made)
     return spent;
 }
 /// (what is left of a wait's time once spent of it is gone)
@@ -483,6 +683,7 @@ uint64_t time_left(uint64_t timeout_ns, uint64_t spent) { return timeout_ns == U
 void queue_flush_poll() {
     static const int64_t us = getenv("RX_VK_BATCH_POLL_US") ? atoll(getenv("RX_VK_BATCH_POLL_US")) : 2000;
     if (!pend_held.load(std::memory_order_acquire)) return;   // (nothing held: nothing to send, the mutex not taken)
+    if (submits_on()) return;   // (SUBQ1: the submit thread sends it as soon as the GPU has room)
     rec::Settled settled;   // (RX_VK_RECORDER_PARTS: a poll sends what is held, and waits for no part the recorder has yet to hold)
     std::lock_guard lk(dev.present_mu);
     if (pend.cbs.empty()) return;
@@ -1188,6 +1389,11 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         r.submitted = true;
         // (RX_VK_BATCH_MAX=<command buffers>: held at most this many, default 32)
         static const size_t cap = getenv("RX_VK_BATCH_MAX") ? (size_t)std::max(1, atoi(getenv("RX_VK_BATCH_MAX"))) : 32;
+        if (submits_on()) {   // (SUBQ1: sent by the submit thread as soon as the GPU has room)
+            if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_send_locked();
+            else submits_poke();
+            return;
+        }
         if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
         if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
         return;
@@ -1244,10 +1450,17 @@ void part_submit(const PartSubmit& s) {
             r.batch = batch_next;
             r.submitted = true;
             static const size_t cap = getenv("RX_VK_BATCH_MAX") ? (size_t)std::max(1, atoi(getenv("RX_VK_BATCH_MAX"))) : 32;
+            if (submits_on()) {   // (SUBQ1: as submit_recording; a wait owed this part has it handed over at once)
+                const bool owed = rec::take_flush_owed();
+                if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_send_locked();
+                else if (owed) flush_reason = FR_WAIT, queue_send_locked();
+                else submits_poke();
+            } else {
             if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
             if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
             // (a wait that gave up on the parts before this one was held: its flush may have found nothing, and it waits for this)
             if (!pend.cbs.empty() && rec::take_flush_owed()) flush_reason = FR_WAIT, queue_flush_locked();
+            }
         } else {   // (not PROF_QSUBMIT: the replay's phases are the render thread's time, and this is the recorder's)
             si.pNext = reflex_submit_id(nullptr, s.reflex);   // (NVIDIA Reflex: the frame it was recorded in)
             VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
@@ -7686,6 +7899,7 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
         std::lock_guard pq(dev.present_queue_mu);
         res = probed ? probe_present(dev.present_queue, pi, index, reflex_present_frame) : vkQueuePresentKHR(dev.present_queue, &pi);
     } else {
+        submits_quiet_locked();   // (SUBQ1: dev.present_mu held; the replay's queue the caller's once the submit thread is through)
         res = probed ? probe_present(dev.queue, pi, index, reflex_present_frame) : vkQueuePresentKHR(dev.queue, &pi);
     }
     if (present_t0) {
@@ -7841,6 +8055,7 @@ void presenter_loop() {
                 // the replay's submits held behind it). Lock order: the queue's, then presenter_queue_mu (the swapchain's)
                 const bool own = dev.present_queue && dev.present_queue_supported;
                 std::unique_lock q(own ? dev.present_queue_mu : dev.present_mu);
+                if (!own) submits_quiet_locked();   // (SUBQ1: the replay's queue the presenter's once the submit thread is through)
                 std::lock_guard pq(dev.presenter_queue_mu);
                 res = vkQueuePresentKHR(own ? dev.present_queue : dev.queue, &pi);
             }
