@@ -77,6 +77,35 @@ def vk_lto():
     return v == "thin"
 
 
+def vk_pgo():
+    """(Longshot Trinity v0.8.67, from Longshot Oberon) PS5_VK_PGO: unset or off, the renderer built as before; gen, a counting
+    title (its own files count their branches, host/pgo_rt.c writes /data/longshottrinity/vk.profraw); a .profdata path, the
+    renderer built with that play profile (llvm-profdata merge of a counting title's file, by the kit's LLVM, 18). Returns
+    "", "gen" or the profile's absolute path"""
+    v = os.environ.get("PS5_VK_PGO", "").strip()
+    if v.lower() in ("", "off", "0"):
+        return ""
+    if v.lower() == "gen":
+        return "gen"
+    if not os.path.isfile(v):
+        sys.exit("ps5/build.py: PS5_VK_PGO=%s: gen, off, or a .profdata file that exists" % v)
+    return os.path.abspath(v)
+
+
+def vk_pgo_flags():
+    """the renderer's own files' flags for PS5_VK_PGO, and what the objects' digest takes from it (the profile's contents)"""
+    p = vk_pgo()
+    if p == "gen":
+        return ["-fprofile-instr-generate", "-mllvm", "-disable-vp=true"], "pgo-gen"
+    if p:
+        with open(p, "rb") as fh:
+            sha = hashlib.sha1(fh.read()).hexdigest()
+        # (a profile older than the code is fine: a function changed since it was recorded is built as without one)
+        return ["-fprofile-instr-use=" + p, "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date",
+                "-Wno-backend-plugin"], "pgo-use-" + sha
+    return [], ""
+
+
 def pkg(name, version_):
     return os.path.join(CPM, name, version_)
 
@@ -189,6 +218,8 @@ def jobs_for(gen_dir):
                         "-I" + os.path.join(pkg("vulkanheaders", "v1.4.345"), "include"),
                         "-Werror=implicit-function-declaration"]
     skip = {"display.c", "mf_av1.c", "rx_nowgpu.c", "pgo_rt.c", "hos_sdl.c", "mingw_msvc_shims.c", "msvc_oldnames.c", "dav1d_av1.c"}
+    if vk_pgo() == "gen":   # (v0.8.67: the counters' writer, in a counting title only)
+        skip.discard("pgo_rt.c")
     host = [os.path.join(HOST, f) for f in sorted(os.listdir(HOST)) if f.endswith(".c") and f not in skip] + \
         [os.path.join(GAME, f) for f in sorted(os.listdir(GAME)) if f.endswith(".c") and f not in skip] + \
         [os.path.join(GAME, "menu", f) for f in sorted(os.listdir(os.path.join(GAME, "menu"))) if f.endswith(".c")] + \
@@ -274,8 +305,12 @@ def jobs_for(gen_dir):
         # the replay's cost a draw 11.4 -> 10.1 us with its profile. PS5_VK_LTO=off: plain objects, as before)
         if not lib and vk_lto():
             fl = fl + ["-flto=thin"]
+        # (v0.8.67, PS5_VK_PGO: the renderer's own files, not Eden's recompiler or sirit, count their branches or are built with
+        # the console's play profile, as Longshot Oberon's: the replay's cost a draw 11.4 -> 10.7 us with its profile)
+        pgo_fl, pgo_digest = vk_pgo_flags() if not lib else ([], "")
+        fl = fl + pgo_fl
         out.append((s, os.path.join(OUT, "obj", "vk_" + rel + ".o"), fl,
-                    lib_digest if lib else vk_digest + (imgui_digest if os.path.basename(s) in IMGUI_USERS else "") +
+                    lib_digest if lib else vk_digest + pgo_digest + (imgui_digest if os.path.basename(s) in IMGUI_USERS else "") +
                     (logo_digest if os.path.basename(s) == "vk_imgui.cpp" else "")))
     # (Lossless Scaling's frame generation from the player's own Lossless.dll: third_party/lsfg, PS5SX2's port as it is, and
     # gpu/vk/lsfg, its three files changed for Longshot, found first: their names are the same)

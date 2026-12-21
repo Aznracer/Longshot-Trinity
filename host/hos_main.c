@@ -802,6 +802,10 @@ static void load_longshot_env(void) {
 #ifdef __PROSPERO__
     const int later = env_reads++ != 0;
     if (later && !(other && *other)) load_remote_env();   /* (Remote Play connected: longshot_env_remote.txt over it) */
+    if (later) {   /* (v0.8.67: a counting title's renderer profile, host/pgo_rt.c, in the build only with PS5_VK_PGO=gen) */
+        void hos_pgo_start(void) __attribute__((weak));
+        if (hos_pgo_start) hos_pgo_start();
+    }
     {   /* (Oberon FM1) memcmp and bcmp 32 bytes at a time, host/ps5/fast_mem.c; HOS_FAST_MEMCMP=0: a byte at a time */
         int hos_fast_mem_env(void);
         const int fast = hos_fast_mem_env();

@@ -50,8 +50,14 @@ extern const char __stop___llvm_prf_names[] __attribute__((weak, visibility("hid
 #define PGO_NAM_END __stop___llvm_prf_names
 #endif
 
-/* (raw format 10 for clang 22 and older, a Linux system's: 64-byte records, no uniform counter fields in the header; 11 after) */
-#if defined(__clang_major__) && __clang_major__ <= 22
+/* (raw format 10 for clang 22 and older, a Linux system's: 64-byte records, no uniform counter fields in the header; 11 after.
+   (Longshot Trinity v0.8.67, from Longshot Oberon) clang 18, the console's: format 9, the header without the vtables' two fields
+   (LLVM 19 added them)) */
+#if defined(__clang_major__) && __clang_major__ <= 18
+enum { DATA_SIZE = 64, RAW_VERSION = 9 };
+#define RAW_VERSION_11_FIELDS 0
+#define RAW_NO_VTABLES 1
+#elif defined(__clang_major__) && __clang_major__ <= 22
 enum { DATA_SIZE = 64, RAW_VERSION = 10 };
 #define RAW_VERSION_11_FIELDS 0
 #else
@@ -59,7 +65,14 @@ enum { DATA_SIZE = 72, RAW_VERSION = 11 };
 #define RAW_VERSION_11_FIELDS 1
 #endif
 
+static volatile LONG pgo_writing;   /* (v0.8.67: the timed write and a .dump's, one at a time) */
+static void pgo_write_now(const char *path);
 static void pgo_write(const char *path) {
+    while (InterlockedExchange(&pgo_writing, 1)) Sleep(10);
+    pgo_write_now(path);
+    InterlockedExchange(&pgo_writing, 0);
+}
+static void pgo_write_now(const char *path) {
     const char *cb = PGO_CNT_BEGIN, *ce = PGO_CNT_END, *db = PGO_DAT_BEGIN, *de = PGO_DAT_END, *nb = PGO_NAM_BEGIN, *ne = PGO_NAM_END;
     const uint64_t ndata = (uint64_t)(de - db) / DATA_SIZE, ncnt = (uint64_t)(ce - cb) / 8, nnames = (uint64_t)(ne - nb);
     const uint64_t header[] = {
@@ -75,7 +88,9 @@ static void pgo_write(const char *path) {
         (uint64_t)(uintptr_t)cb - (uint64_t)(uintptr_t)db,   /* CountersDelta */
         (uint64_t)0,                  /* BitmapDelta */
         (uint64_t)(uintptr_t)nb,      /* NamesDelta */
+#ifndef RAW_NO_VTABLES
         0, 0,                         /* vtables */
+#endif
         2,                            /* ValueKindLast (IPVK_Last) */
     };
     FILE *f = fopen(path, "wb");
@@ -125,7 +140,49 @@ static DWORD WINAPI pgo_thread(void *arg) {
 #ifndef PGO_ENV
 #define PGO_ENV "HOS_PGO"
 #endif
-__attribute__((constructor)) static void pgo_start(void) {
+#ifdef __PROSPERO__
+/* (Longshot Trinity v0.8.67: the console's counting title, PS5_VK_PGO=gen, ps5/build.py) The env file takes no paths, so with no
+   HOS_PGO the counters go to /data/longshottrinity/vk.profraw. They are written every HOS_PGO_EVERY_S seconds (30) as well as at
+   <file>.dump, so a session needs nothing but play: ls_build.py --fetch-profile takes the file once the game is closed, and the
+   loading's counts can be left out with <file>.reset as before */
+#define PGO_PS5_FILE "/data/longshottrinity/vk.profraw"
+static DWORD WINAPI pgo_every_thread(void *arg) {
+    const char *path = arg, *e = getenv("HOS_PGO_EVERY_S");
+    const int every = e && *e ? atoi(e) : 30;
+    if (every <= 0) return 0;
+    for (;;) {
+        Sleep((DWORD)every * 1000);
+        pgo_write(path);
+    }
+    return 0;
+}
+#endif
+static volatile LONG pgo_started;
+static void pgo_start_now(void) {
     const char *e = getenv(PGO_ENV);
-    if (e) CreateThread(NULL, 0, pgo_thread, _strdup(e), 0, NULL);
+#ifdef __PROSPERO__
+    if (!e || !*e) e = PGO_PS5_FILE;
+#endif
+    if (!e || InterlockedExchange(&pgo_started, 1)) return;
+    char *path = _strdup(e);
+    CreateThread(NULL, 0, pgo_thread, path, 0, NULL);
+#ifdef __PROSPERO__
+    CreateThread(NULL, 0, pgo_every_thread, path, 0, NULL);
+#endif
+}
+__attribute__((constructor)) static void pgo_start(void) {
+#ifndef __PROSPERO__
+    pgo_start_now();
+#endif
+}
+/* (v0.8.67: the console starts it once the env file is read, host/hos_main.c, so HOS_PGO_EVERY_S from it counts) */
+void hos_pgo_start(void) {
+    pgo_start_now();
+#ifdef __PROSPERO__
+    void hos_ps5_klog_now(const char *fmt, ...);
+    const char *e = getenv(PGO_ENV);
+    hos_ps5_klog_now("[ps5] profile: the renderer counts its branches (a counting title, PS5_VK_PGO=gen): written to %s every %s s "
+                     "and at %s.dump; %s.reset clears them", e && *e ? e : PGO_PS5_FILE,
+                     getenv("HOS_PGO_EVERY_S") ? getenv("HOS_PGO_EVERY_S") : "30", e && *e ? e : PGO_PS5_FILE, e && *e ? e : PGO_PS5_FILE);
+#endif
 }

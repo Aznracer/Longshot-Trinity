@@ -137,6 +137,10 @@ printf '%s\0' "${radv_link_inputs[@]}"
         return arg
     flags = {"script": [placed(x) for x in parts[0]], "flags": [placed(x) for x in parts[1]],
              "inputs": [placed(x) for x in parts[2]]}
+    if b.vk_pgo() == "gen":
+        # (v0.8.67, a counting title: clang names its profile runtime in each counting object, which the payload SDK has not;
+        # host/pgo_rt.c stands in for it, so the link does not follow those names, as Longshot Oberon's)
+        flags["flags"].append("--no-dependent-libraries")
     # (what the modules a title loads export: ps5/tools/link.sh's list, made here once)
     exported = set()
     libs = sorted(f for f in os.listdir(os.path.join(sdk, "target", "lib")) if f.endswith(".so"))
@@ -202,6 +206,8 @@ printf '%s\0' "${radv_link_inputs[@]}"
         "lift_options": b.LIFT_OPTIONS,
         "objects": kept,
         "lto": "thin" if b.vk_lto() else "",   # (the renderer objects as ThinLTO bitcode: pipeline.py links them)
+        # (v0.8.67, PS5_VK_PGO: "gen" a counting title, the profile's name it was built with, or "")
+        "vk_pgo": "gen" if b.vk_pgo() == "gen" else os.path.basename(b.vk_pgo()),
         "link": flags,
     }
     with open(os.path.join(kit, "kit.json"), "w") as f:
