@@ -4082,6 +4082,33 @@ static std::unique_ptr<Texture> probe_texture_metadata() {
     return std::unique_ptr<Texture>(new (std::nothrow) Texture);
 }
 
+/// (Longshot Trinity v0.8.66) The textures the size caps keep under their own size, each counted once (by its GPU address and
+/// format: one made again after eviction is the same), and what the BC cap's 4096 spends over RX_VK_TEX_MAX_DIM's: a line at
+/// the 1st, 2nd, 5th, 10th and every 10th after of each kind. The memory-short caps (the governor's) are not in it: those are
+/// for a moment, and the textures are made again at their own size. ASTC's sizes are as RGBA8, as the cap reckons them: a
+/// quarter of that kept as BC (RX_VK_ASTC_BC_ALL)
+void capped_note(uint64_t gpu, int nvn_format, bool astc, uint32_t astc_skip, uint64_t astc_full, uint64_t astc_kept,
+                 bool bc_capped, uint64_t bc_full, uint64_t bc_kept, uint64_t bc_spent, uint32_t max_dim, uint32_t bc_max_dim) {
+    if (!astc_skip && !bc_capped && !bc_spent) return;
+    static std::mutex mu;
+    static std::unordered_set<uint64_t> seen;
+    static uint64_t n_astc, astc_full_b, astc_kept_b, n_bc, bc_full_b, bc_kept_b, n_spent, spent_b;
+    std::lock_guard lk(mu);
+    if (!seen.insert(gpu ^ ((uint64_t)(uint32_t)nvn_format << 52)).second) return;
+    const auto due = [](uint64_t n) { return n == 1 || n == 2 || n == 5 || n % 10 == 0; };
+    bool tell = false;
+    if (astc_skip) n_astc++, astc_full_b += astc_full, astc_kept_b += astc_kept, tell |= due(n_astc);
+    if (bc_capped) n_bc++, bc_full_b += bc_full, bc_kept_b += bc_kept, tell |= due(n_bc);
+    if (bc_spent) n_spent++, spent_b += bc_spent, tell |= due(n_spent);
+    if (!tell) return;
+    const auto mb = [](uint64_t b) { return (unsigned long long)((b + (1 << 19)) >> 20); };
+    logf("vk: textures over the size caps so far: ASTC over %u: %llu (%llu MB as RGBA8, %llu at full size; a quarter of each kept "
+         "as BC); the game's BC over %u: %llu (%llu MB, %llu at full size); BC kept whole between %u and %u: %llu, %llu MB more than "
+         "at %u (RX_VK_TEX_MAX_DIM, RX_VK_TEX_MAX_DIM_BC)", max_dim, (unsigned long long)n_astc, mb(astc_kept_b), mb(astc_full_b),
+         bc_max_dim, (unsigned long long)n_bc, mb(bc_kept_b), mb(bc_full_b), max_dim, bc_max_dim, (unsigned long long)n_spent,
+         mb(spent_b), max_dim);
+}
+
 Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw, int bh, int bpb, bool as_target,
                 OutputTrialBacking::Image* output_probe = nullptr) {
 #ifdef TRACY_ENABLE
@@ -4156,6 +4183,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         while (!x.sparse && astc && x.skip + 1 < x.levels && bytes_at(x.skip) > skip_from &&
                (std::max(x.width, x.height) >> x.skip) > max_dim)
             x.skip++;
+        const uint32_t skip_astc = x.skip;   // (v0.8.66: the size cap's, before the memory-short one: capped_note)
 #ifdef __PROSPERO__
         if (astc && !x.sparse) {   // (memory short: small for now, ps5_tex_reserve)
             const uint64_t room = hos_ps5_direct_room(), reserve = ps5_tex_reserve();
@@ -4180,11 +4208,33 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // of textures on average in a five-zone tour at RX_VK_TEX_MAX_DIM=1024, frames as smooth, and no write view of a native
         // BC texture was made in it. RX_VK_BC_NATIVE_MIPS=0: they keep every level
         static const bool native_mips = [] { const char* e = getenv("RX_VK_BC_NATIVE_MIPS"); return !e || atoi(e) != 0; }();
+        // (Longshot Trinity v0.8.66) The game's own BC textures have a cap of their own, RX_VK_TEX_MAX_DIM_BC: 4096 on the console
+        // (never under RX_VK_TEX_MAX_DIM), so they are as the Switch 2 has them. The GPU reads them as they are, a byte a texel or
+        // half of one, so a 3072 one at full size is 12 MB where the cap kept 3; decoded ASTC stays under RX_VK_TEX_MAX_DIM, at four
+        // bytes a texel decoded. RX_VK_TEX_MAX_DIM_BC=2048: as before
+        static const uint32_t bc_max_dim = [&] {
+            const char* e = getenv("RX_VK_TEX_MAX_DIM_BC");
+#ifdef __PROSPERO__
+            const uint32_t def = std::max(max_dim, 4096u);
+#else
+            const uint32_t def = max_dim;
+#endif
+            return e && *e ? std::max<uint32_t>(64, (uint32_t)atoi(e)) : def;
+        }();
+        const uint32_t skip_bc_from = x.skip;
+        uint32_t skip_bc_old = x.skip;   // (where RX_VK_TEX_MAX_DIM alone would have left it: what the BC cap costs)
         if (native_mips && blocks && !astc && !as_target && !depth && (small_mips || dim_env) &&
-            (d.target == NVN_TEXTURE_TARGET_2D || d.target == NVN_TEXTURE_TARGET_2D_ARRAY))
+            (d.target == NVN_TEXTURE_TARGET_2D || d.target == NVN_TEXTURE_TARGET_2D_ARRAY)) {
+            while (!x.sparse && skip_bc_old + 1 < x.levels && bytes_at(skip_bc_old) > (1ull << 20) &&
+                   (std::max(x.width, x.height) >> skip_bc_old) > max_dim)
+                skip_bc_old++;
             while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > (1ull << 20) &&
-                   (std::max(x.width, x.height) >> x.skip) > max_dim)
+                   (std::max(x.width, x.height) >> x.skip) > bc_max_dim)
                 x.skip++;
+        }
+        capped_note(t->gpu, d.format, astc, astc ? skip_astc : 0, astc ? bytes_at(0) : 0, astc ? bytes_at(skip_astc) : 0,
+                    !astc && x.skip > skip_bc_from, !astc ? bytes_at(skip_bc_from) : 0, !astc ? bytes_at(x.skip) : 0,
+                    !astc && skip_bc_old > x.skip ? bytes_at(x.skip) - bytes_at(skip_bc_old) : 0, max_dim, bc_max_dim);
         while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > max_bytes) x.skip++;
         if (x.skip) {
             static int logged;

@@ -62,6 +62,8 @@ bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* = nullptr) {
     *used = 2000ull << 20; *budget = allowed; return query_ok;
 }
 void logf(const char*, ...) {}
+// (Longshot Trinity v0.8.66: the size caps' totals, gpu/vk/vk_texture.cpp; checked in test_ps5_bc_cap.py)
+void capped_note(uint64_t, int, bool, uint32_t, uint64_t, uint64_t, bool, uint64_t, uint64_t, uint64_t, uint32_t, uint32_t) {}
 @HELPERS@
 extern "C" VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceSparseImageFormatProperties(
         VkPhysicalDevice, VkFormat, VkImageType, VkSampleCountFlagBits, VkImageUsageFlags, VkImageTiling,
