@@ -543,7 +543,9 @@ int64_t sq_now() {
 /// (the submit thread) What is held sent once the GPU is at the last batch sent before the newest, or past it. Whether it was
 bool submits_take_held() {
     uint64_t done = 0;
-    if (vkGetSemaphoreCounterValue(dev.device, batch_tl, &done) != VK_SUCCESS || done < sq.before_last) return false;
+    // (the driver's own call, not vk_work.h's: a foreign thread's boundary waits for the recorder, which may wait for dev.present_mu,
+    // held by one waiting for this thread: v0.8.63 stood at a black screen so)
+    if ((::vkx::vkGetSemaphoreCounterValue)(dev.device, batch_tl, &done) != VK_SUCCESS || done < sq.before_last) return false;
     // (a try: whoever has the lock may be waiting for this thread to be through, submits_drain, with a job posted since the look above)
     std::unique_lock qk(dev.present_mu, std::try_to_lock);
     if (!qk || pend.cbs.empty()) return false;
@@ -568,7 +570,30 @@ void submits_make(SubmitJob& j) {
     si.pNext = reflex_submit_id(nullptr, j.reflex);
     if (j.sparse) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &j.sparse_wait;
     const int64_t t0 = sq_now();
-    const VkResult res = submit_or_retry(si, VK_NULL_HANDLE);
+    // (the driver's own calls, not vk_work.h's nor submit_or_retry's: its command buffers were ended before they were held, and a
+    // boundary on this thread waits for the recorder, which may wait for dev.present_mu, held by one in submits_drain waiting for
+    // this thread. v0.8.64: v0.8.63 stood at a black screen at its start so)
+    const auto send = [&] { return (::vkx::vkQueueSubmit2)(dev.queue, 1, &si, VK_NULL_HANDLE); };
+    VkResult res = send();
+    // (#1879, submit_retry.h: refused for want of memory, made again with the GPU done with all before it, up to three times, and the
+    // next present told to free what it can; refused still, its signals go out without its work: a picture is lost, not the game,
+    // as no wait for its values could end)
+    if ((res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY) && submit_retry_on()) {
+        static int told;
+        if (told++ < 8) logf("vk: the submit thread's batch %llu refused for want of memory (%d): made again", (unsigned long long)j.batch, (int)res);
+        for (int tries = 0; tries < 3 && (res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY); tries++) {
+            (::vkx::vkQueueWaitIdle)(dev.queue);
+            texture_memory_refused();
+            res = send();
+        }
+        if (res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY) {
+            static int left_out;
+            if (left_out++ < 8) logf("vk: the submit thread's batch %llu refused again (%d): its work left out, what waits for it goes on",
+                                     (unsigned long long)j.batch, (int)res);
+            si.commandBufferInfoCount = 0, si.pCommandBufferInfos = nullptr;
+            res = send();
+        }
+    }
     const int64_t took = sq_now() - t0;
     sq.ns += took, sq.worst = std::max(sq.worst, took), sq.calls++;
     static int failures;

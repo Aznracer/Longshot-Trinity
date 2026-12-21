@@ -11,6 +11,7 @@ source; what keeps it safe:
     sq.mu is let go around its submit;
   - recording_wait looks at batch_handed before it takes the lock, and hands over rather than waits for a submit (its wait is on a
     timeline); queue_flush_for hands over; queue_flush_poll leaves it to the thread;
+  - the thread makes only the driver's own calls ((::vkx::...)): vk_work.h's wait for the recorder at their boundary;
   - on by default on the console only (RX_VK_SUBMIT_THREAD=0: off), and only with batched submits."""
 import re
 import sys
@@ -72,6 +73,18 @@ def main():
             bad.append(f"submits_main calls {call} with sq.mu held")
     if "rec::Settled settled;" not in main_:
         bad.append("the submit thread may wait for the recorder")
+    # (v0.8.64: none of vk_work.h's calls on the thread. Its boundary waits for the recorder, which may wait for dev.present_mu,
+    # held by one in submits_drain waiting for the thread: v0.8.63 stood at a black screen so)
+    for name in ("void submits_make(SubmitJob& j) {", "bool submits_take_held() {", "void submits_main() {"):
+        b = body(replay, name)
+        if "submit_or_retry(" in b:
+            bad.append(name + " submits through submit_or_retry (vk_work.h's call)")
+        for call in ("vkQueueSubmit2", "vkGetSemaphoreCounterValue", "vkQueueWaitIdle", "vkWaitSemaphores", "vkWaitForFences"):
+            for m in re.finditer(r"\b" + call + r"\b", b):
+                i, j = m.start(), m.end()
+                raw = b[max(0, i - 8):i] == "(::vkx::" and b[j:j + 2] == ")("
+                if not raw and b[j:j + 1] == "(":
+                    bad.append(f"{name} calls vk_work.h's {call}")
 
     rw = body(replay, "void recording_wait(Recording& r) {")
     if "batch_handed.load(std::memory_order_acquire) < r.batch" not in rw or "queue_send_locked();" not in rw:
