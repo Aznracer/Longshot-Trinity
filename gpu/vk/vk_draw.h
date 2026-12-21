@@ -111,6 +111,9 @@ void pipeline_area_present();
 /// (Longshot Trinity) the texture frame at which the last area was entered (pipe_areas.h), 0 none yet: vk_texture.cpp lets go
 /// of the textures the area left behind (RX_VK_AREA_RELEASE)
 uint64_t area_entered_frame();   // (grapnel, PR1: each present, from vk_replay.cpp log_frame_stats; vk_draw.cpp)
+/// (Longshot Trinity v0.8.65) The present a run of quiet ones began at (fewer draws than a scene's: a fade, a load's frames, a
+/// menu), while it lasts; 0 while the game draws its scene (pipe_areas.h AreaDetector)
+uint64_t area_quiet_from();
 void pipeline_sweep();   // (grapnel, PR1: the new area's sweep, on the replay thread at its next pipeline lookup; vk_draw.cpp)
 void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms);
 void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);

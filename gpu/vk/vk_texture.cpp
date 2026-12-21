@@ -8335,17 +8335,43 @@ void texture_frame(uint64_t completed) {
 #endif
         static uint64_t done = 0;
 #ifdef __PROSPERO__
-        {   // (v0.8.60, rx_vk_memory_short: memory short, the textures the last 60 presents did not use go now, every 30 presents at most)
+        // (v0.8.65) a load under way: a run of quiet presents (a warp's fade and its load: few draws, AreaDetector), and since it
+        // began, free memory under RX_VK_LOAD_RELEASE_MB (1024) and RX_VK_LOAD_RELEASE_FALL_MB (48) of it taken: the game is
+        // loading the next area, and the one behind it, last drawn when the quiet began, goes now, before the load's burst. At 4K the
+        // Lake Hylia warp took 263 -> 43 MiB free within one of the floor's 25 ms looks, and the release by the last 60 presents
+        // found little: the area behind was drawn 10-40 presents before. A pause menu takes no memory: nothing goes. Once a quiet run
+        const uint64_t quiet_at = area_quiet_from();
+        const uint64_t quiet_from = quiet_at && frame_no >= quiet_at + 4 ? quiet_at : 0;   // (4 presents at least: not a cut)
+        bool load_now = false;
+        {
+            static uint64_t seen = 0, asked_for = 0, room_at = 0;
+            static const uint64_t line = (uint64_t)(getenv("RX_VK_LOAD_RELEASE_MB") ? std::max(0, atoi(getenv("RX_VK_LOAD_RELEASE_MB"))) : 1024) << 20;
+            static const uint64_t fall = (uint64_t)(getenv("RX_VK_LOAD_RELEASE_FALL_MB") ? std::max(1, atoi(getenv("RX_VK_LOAD_RELEASE_FALL_MB"))) : 48) << 20;
+            if (line && quiet_from) {
+                const uint64_t room = hos_ps5_direct_room();
+                if (quiet_from != seen) seen = quiet_from, room_at = room;
+                if (asked_for != quiet_from && room < line && room_at > room && room_at - room >= fall) {
+                    asked_for = quiet_from;
+                    logf("vk: a load under way (quiet since frame %llu, %llu MiB taken since, %llu MiB free): the area behind let go "
+                         "(RX_VK_LOAD_RELEASE_MB)", (unsigned long long)quiet_from, (unsigned long long)((room_at - room) >> 20),
+                         (unsigned long long)(room >> 20));
+                    load_now = true;   // (at once: not behind the 30 presents between the memory-short releases)
+                }
+            }
+        }
+        {   // (v0.8.60, rx_vk_memory_short: memory short, the textures the last 60 presents did not use go now, every 30 presents at most;
+            // v0.8.65: in a quiet run, those not used since it began, if that is later: the area behind a fade and a load)
             static uint64_t short_at = 0;
-            if (ps5_short_asked.load(std::memory_order_relaxed) && frame_no > 60 && (!short_at || frame_no - short_at >= 30)) {
+            if (frame_no > 60 && (load_now || (ps5_short_asked.load(std::memory_order_relaxed) && (!short_at || frame_no - short_at >= 30)))) {
                 ps5_short_asked.store(false, std::memory_order_relaxed);
                 short_at = frame_no;
+                const uint64_t since = quiet_from ? std::max(quiet_from, frame_no - 60) : frame_no - 60;
                 static uint64_t told;
                 if (++told <= 40 || told % 50 == 0)
                     logf("vk: memory short (%llu MiB free): the textures not used since frame %llu let go (RX_VK_SHORT_RELEASE; %llu MB "
-                         "held; %llu times)", (unsigned long long)(hos_ps5_direct_room() >> 20),
-                         (unsigned long long)(frame_no - 60), (unsigned long long)(total_bytes >> 20), (unsigned long long)told);
-                return frame_no - 60;
+                         "held; %llu times%s)", (unsigned long long)(hos_ps5_direct_room() >> 20), (unsigned long long)since,
+                         (unsigned long long)(total_bytes >> 20), (unsigned long long)told, since != frame_no - 60 ? ", a quiet run" : "");
+                return since;
             }
         }
 #endif

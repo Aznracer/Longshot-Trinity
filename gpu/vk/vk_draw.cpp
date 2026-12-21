@@ -15113,10 +15113,18 @@ void pipeline_sweep() {
 /// done with destroyed
 std::atomic<uint64_t> area_entered_at{0};   // (Longshot Trinity: area_entered_frame)
 uint64_t area_entered_frame() { return area_entered_at.load(std::memory_order_acquire); }
+std::atomic<uint64_t> area_quiet_at{0};     // (v0.8.65: area_quiet_from)
+uint64_t area_quiet_from() { return area_quiet_at.load(std::memory_order_acquire); }
 void pipeline_area_present() {
     if (!pr_keep()) return;
     static pipe_areas::AreaDetector areas;
-    if (areas.present(st_draws, (int64_t)texture_made())) {
+    const bool entered = areas.present(st_draws, (int64_t)texture_made());
+    {   // (v0.8.65: where the quiet run began, for vk_texture.cpp's release before a load takes its memory)
+        const uint64_t now = texture_frame_no();
+        area_quiet_at.store(areas.quiet > 0 && now >= (uint64_t)areas.quiet ? now - (uint64_t)areas.quiet + 1 : 0,
+                            std::memory_order_release);
+    }
+    if (entered) {
         area_entered_at.store(texture_frame_no(), std::memory_order_release);
         const uint32_t g = pr_area.fetch_add(1, std::memory_order_acq_rel) + 1;
         pr_sweep_req.store(true, std::memory_order_release);
