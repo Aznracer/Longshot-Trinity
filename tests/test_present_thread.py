@@ -72,7 +72,9 @@ def main():
     loop = block(replay, "void presenter_loop() {")
     need("presenter.reflex_id = reflex_id;" in give and "const uint64_t reflex_id = presenter.reflex_id;" in loop,
          "the presenter does not take the Reflex id handed over with the present")
-    need("const bool reflex = reflex_id > next_id;" in loop and "pi.pNext = dev.present_wait || reflex ? &pid : nullptr;" in loop,
+    # (v0.8.68: the ids from one count with present_out's, present_id_next, at least Reflex's own; going up across both)
+    need("const uint64_t id = present_id_next(sc, reflex_id);" in loop and "const bool reflex = reflex_id && id == reflex_id;" in loop
+         and "pi.pNext = dev.present_wait || reflex ? &pid : nullptr;" in loop,
          "the presenter does not present with NVIDIA Reflex's id (going up from the last), or ids are missing from some presents")
     need("if (reflex) reflex_present_end(id);" in loop and
          loop.index("vkQueuePresentKHR") < loop.index("if (reflex) reflex_present_end(id);"),

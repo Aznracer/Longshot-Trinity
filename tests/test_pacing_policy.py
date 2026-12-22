@@ -258,13 +258,14 @@ def source_cuts():
                         "    ci.imageFormat = fmt.format;").replace("#ifdef _WIN32", "#if TEST_WINDOWS")
     return "\n".join([
         between(host, "enum { FPS_UNCAPPED", "static int64_t next_frame_at"),
+        block(host, "static int64_t period_of(int fps) {"),   # (v0.8.68: the caps' periods, the screen's rate on the console)
         block(host, "static DWORD WINAPI vsync_main("),
         between(host, "static volatile int present_interval", "/* (longshot) The frame rate cap"),
         "[[maybe_unused]] " + between(host, "static int64_t next_frame_at", "static volatile LONG64 presents;"),
         block(host, "int hos_vi_native_interval("),
         between(host, "static int64_t shown_at", "/* (mkw-recomp) MKW's frame pacer"),
         "void schedule_show(int64_t now) {",
-        between(host, "    const int64_t period = 1000000000LL / fps_max() * present_interval;",
+        between(host, "    const int64_t period = period_of(fps_max()) * present_interval;",   # (v0.8.68: the screen's rate, QL1)
                 "    const int64_t n = InterlockedIncrement64(&presents);"),
         "}",
         block(host, "static float text_scale("),

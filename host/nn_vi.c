@@ -22,6 +22,36 @@ static volatile LONG nvsync;
 static HANDLE vsync_thread;
 
 static int fps_max(void);   /* (below: HOS_FPS_MAX) */
+/* (Longshot Trinity v0.8.68, from Longshot Oberon 4.0.2's QL1) A cap's frame period by the screen's own refresh. With HOS_PS5_HZ=120
+   the console takes its 119.88 Hz mode (host/ps5/hos_sdl_ps5.c), so the cap of 40 is three of its refreshes, 25.025 ms, not 25: paced
+   that much faster than the screen shows them, the frames filled the swapchain's queue and each waited behind two or three others
+   (Oberon measured ~30 ms less delay at 59.94 Hz). A cap that is a whole number of refreshes, within half a percent, takes that many
+   of them (40 and 60 and 120 at 119.88; 30 and 60 at 59.94); any other cap, and HOS_VI_SCREEN_RATE=0, its round period */
+#ifdef __PROSPERO__
+int hos_sdl_refresh_mhz(void *window);
+#endif
+static int64_t period_of(int fps) {
+    if (fps <= 0) fps = 60;
+#ifdef __PROSPERO__
+    static int on = -1, told;
+    if (on < 0) on = !(getenv("HOS_VI_SCREEN_RATE") && atoi(getenv("HOS_VI_SCREEN_RATE")) == 0);
+    const int64_t mhz = hos_sdl_refresh_mhz(NULL);
+    if (on && mhz > 0) {
+        const int64_t n = (mhz + (int64_t)fps * 500) / ((int64_t)fps * 1000);   /* (refreshes a frame, rounded) */
+        const int64_t off = n * fps * 1000 - mhz;
+        if (n >= 1 && (off < 0 ? -off : off) * 200 < mhz) {
+            const int64_t period = n * 1000000000000LL / mhz;
+            if (told != fps) {
+                told = fps;
+                hos_log("vi: the cap of %d at %lld of the screen's %.3f Hz refreshes, %.3f ms a frame (QL1, HOS_VI_SCREEN_RATE=0: %d a "
+                        "second exactly)", fps, (long long)n, mhz / 1000.0, period / 1e6, fps);
+            }
+            return period;
+        }
+    }
+#endif
+    return 1000000000LL / fps;
+}
 /* (longshot) The ticker's wait. hos_sleep_ns under a millisecond yields in a loop until the time (hos_thread.c), so an
    uncapped ticker (1 ms period) spun a core. This waits on a thread-local high-resolution waitable timer instead, as
    sleep_ns does for the game's own sleeps; the timer cannot be made: hos_sleep_ns. HOS_VSYNC_YIELD=1: hos_sleep_ns
@@ -52,9 +82,9 @@ static void vsync_sleep(int64_t ns) {
 }
 static DWORD WINAPI vsync_main(void *p) {
     (void)p;
-    int64_t next = hos_now_ns() + 1000000000LL / fps_max();
+    int64_t next = hos_now_ns() + period_of(fps_max());
     for (;;) {
-        const int64_t period = 1000000000LL / fps_max();   /* (each tick: the menu's cap changes in play) */
+        const int64_t period = period_of(fps_max());   /* (each tick: the menu's cap changes in play) */
         const int64_t now = hos_now_ns();
         if (next > now) vsync_sleep(next - now);
         next += period;
@@ -711,7 +741,7 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     }
     const int64_t now = hos_now_ns();
     realtime_step(now);   /* (first: it reads the menu's cap, fps_refresh) */
-    const int64_t period = 1000000000LL / fps_max() * present_interval;
+    const int64_t period = period_of(fps_max()) * present_interval;
     /* (behind by more than a frame: the next one is paced from now, with no burst to catch up) */
     next_frame_at = next_frame_at && now - next_frame_at < period ? next_frame_at + period : now + period;
     {   /* (the display queue: this frame is shown one interval after the last, or now when the display waits) */

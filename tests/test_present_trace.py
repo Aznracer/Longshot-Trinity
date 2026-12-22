@@ -77,6 +77,7 @@ static void hos_log(const char *fmt, ...) { (void)fmt; }
 void hos_cheats_frame(void) {}   /* (game/cheats.c: the mods' cheats, at each present) */
 static uint64_t hos_ticks(void) { return 0; }
 static int fps_max(void) { return 60; }   /* (nn_vi.c's Frame rate cap: the console's 60 here) */
+static int64_t period_of(int fps) { return 1000000000LL / fps; }   /* (v0.8.68: the screen's rate off the console, as before) */
 '''
 
 SUFFIX = r'''

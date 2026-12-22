@@ -83,6 +83,10 @@ struct PendingPresent {
 };
 extern thread_local PendingPresent* present_defer_into;
 bool present_commit(const PendingPresent& p);   // (false: not shown, nothing deferred or a swapchain made again since)
+/// (Longshot Trinity v0.8.68, from Longshot Oberon 4.0.2's QL1) How many presents may still wait for the screen when frame
+/// generation's pacing thread presents another (RX_VK_ANTILAG_QUEUE; -1: no limit, as before), and the wait for it (vk_replay.cpp)
+int present_queue_limit();
+void present_wait_room();
 /// The Insert menu's output effects at dw x dh: window scaling/sharpness/sides, then the optional SDR CRT.
 /// Returns null when Off or unavailable, leaving the existing direct-copy path. CRT runs after frame generation.
 /// pq: src is Native HDR10, scaled in RGB10A2; the SDR CRT is bypassed, never applied to PQ codes.

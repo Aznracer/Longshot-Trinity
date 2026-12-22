@@ -6789,6 +6789,118 @@ bool present_thread_on();
 void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial);
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
+// (Longshot Trinity v0.8.68) The present ids of a swapchain, one count for the presenter thread's presents and present_out's: a
+// swapchain's ids must go up from present to present, and both now give them (QL1 below)
+struct PresentIds {
+    std::mutex mu;
+    VkSwapchainKHR sc = VK_NULL_HANDLE;
+    uint64_t last = 0;
+};
+PresentIds present_ids;
+/// The next id on sc: at least floor (NVIDIA Reflex's own, which its markers name), and above every one given on sc before
+uint64_t present_id_next(VkSwapchainKHR sc, uint64_t floor = 0) {
+    std::lock_guard lk(present_ids.mu);
+    if (present_ids.sc != sc) present_ids.sc = sc, present_ids.last = 0;
+    present_ids.last = std::max(present_ids.last + 1, floor);
+    return present_ids.last;
+}
+}  // namespace
+// (v0.8.68, from Longshot Oberon 4.0.2's QL1) The swapchain's queue kept short. With HOS_PS5_HZ=120 the console's screen runs at
+// 119.88 Hz, and frame generation's pacing thread presented as fast as it made frames: the swapchain's queue filled, and each frame
+// waited behind two or three others to be shown (Oberon at 59.94 Hz: ~30 ms of input delay; host/nn_vi.c QL1 matches the caps to
+// the screen too). With VK_KHR_present_wait each of its presents first waits until at most RX_VK_ANTILAG_QUEUE (0 on the console:
+// none; 1, 2; off: as before) of the presents before it are still waiting for the screen. FIFO only; not with NVIDIA Reflex's ids
+// on present_out's presents. The presenter thread's presents share the ids (present_id_next) and wait for their own as before. A
+// driver whose waits never end turns it off after three waits given up (50 ms each)
+int present_queue_limit() {
+    static const int limit = [] {
+        const char* e = getenv("RX_VK_ANTILAG_QUEUE");
+        if (e && *e) return e[0] >= '0' && e[0] <= '9' ? std::clamp(atoi(e), 0, 2) : -1;   // (off, no, false: -1)
+#ifdef __PROSPERO__
+        return 0;   // (Oberon's QL1b: 0, as its user ran it)
+#else
+        return -1;
+#endif
+    }();
+    return limit;
+}
+namespace {
+struct PresentPace {   // (QL1; read and written with present_image_mu)
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    uint64_t generation = 0, last = 0;   // (the swapchain, and the last id present_out gave on it)
+    int64_t at[16] = {};                 // (when each of the last 16 was presented, steady ns)
+    int64_t waited = 0, shown_after = 0;
+    int calls = 0, waits = 0, shown_n = 0, gave_up = 0, gave_up_run = 0;
+    bool broken = false;                 // (waits that never end: off)
+};
+PresentPace present_pace;
+int64_t pace_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+bool present_pace_on() {
+    return present_queue_limit() >= 0 && !present_pace.broken && dev.present_wait && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
+}
+/// The id of the present about to be made by present_out, 0 for none (with present_image_mu)
+uint64_t present_pace_next() {
+    if (!dev.swapchain || !present_pace_on()) return 0;
+    PresentPace& p = present_pace;
+    if (p.swapchain != dev.swapchain || p.generation != dev.swapchain_generation)
+        p.swapchain = dev.swapchain, p.generation = dev.swapchain_generation, p.last = 0;
+    return present_id_next(dev.swapchain);
+}
+void present_pace_made(uint64_t id, VkResult res) {
+    PresentPace& p = present_pace;
+    if (!id || (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) || p.swapchain != dev.swapchain || p.generation != dev.swapchain_generation) return;
+    p.last = id, p.at[id & 15] = pace_ns();
+}
+}  // namespace
+void present_wait_room() {
+    const int limit = present_queue_limit();
+    if (limit < 0 || !dev.present_wait) return;
+    static const auto wait_for_present = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR");
+    if (!wait_for_present) return;
+    const int64_t t0 = pace_ns();
+    int steps = 0;
+    bool gave_up = true;
+    int64_t shown_after = -1;
+    for (; steps < 6; steps++) {   // (10 ms a step, the lock let go between them: 50 ms at most)
+        std::lock_guard lk(present_image_mu);
+        PresentPace& p = present_pace;
+        if (!dev.swapchain || !present_pace_on() || p.swapchain != dev.swapchain || p.generation != dev.swapchain_generation ||
+            p.last <= (uint64_t)limit) {
+            gave_up = false;
+            break;
+        }
+        // (the present limit before present_out's last shown: at most limit of them still wait, this one behind them. An id the
+        // presenter thread gave since is later: present_out's own last is what this waits on)
+        const uint64_t want = p.last - (uint64_t)limit;
+        const VkResult r = wait_for_present(dev.device, dev.swapchain, want, steps ? 10000000ull : 0);
+        if (r == VK_TIMEOUT) continue;
+        if (r == VK_ERROR_DEVICE_LOST) device_lost();
+        if (r == VK_SUCCESS && steps) shown_after = pace_ns() - p.at[want & 15];
+        gave_up = false;
+        break;
+    }
+    std::lock_guard lk(present_image_mu);
+    PresentPace& p = present_pace;
+    p.calls++, p.waited += pace_ns() - t0;
+    if (steps) p.waits++;
+    if (shown_after > 0) p.shown_after += shown_after, p.shown_n++;
+    if (gave_up) {
+        p.gave_up++;
+        if (++p.gave_up_run >= 3 && !p.broken) {
+            p.broken = true;
+            logf("vk: present queue (QL1): the driver's present waits did not end three times in a row: off from now, as before");
+        }
+    } else {
+        p.gave_up_run = 0;
+    }
+    if (p.calls >= 600) {
+        logf("vk: present queue (QL1, RX_VK_ANTILAG_QUEUE=%d): %d of %d presents waited for the screen, %.2f ms a present; a frame "
+             "waited for was on the screen %.1f ms after its present (%d measured); %d waits given up at 50 ms", limit, p.waits,
+             p.calls, p.waited / 1e6 / p.calls, p.shown_n ? p.shown_after / 1e6 / p.shown_n : 0.0, p.shown_n, p.gave_up);
+        p.calls = p.waits = p.shown_n = p.gave_up = 0, p.waited = p.shown_after = 0;
+    }
+}
+namespace {
 
 // (longshot, RX_VK_PRESENT_PROBE=<file>: diag) Where a present's time goes on the GPU. Each present of present_out has a
 // timestamp submitted alone on its queue right before it and another right after it, each with a fence of its own, and its
@@ -7902,6 +8014,9 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     pi.swapchainCount = 1;
     pi.pSwapchains = &dev.swapchain;
     pi.pImageIndices = &index;
+    VkPresentIdKHR pace_id{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};   // (v0.8.68, QL1: the present's id, for present_wait_room)
+    const uint64_t pace_value = pi.pNext ? 0 : present_pace_next();
+    if (pace_value) pace_id.swapchainCount = 1, pace_id.pPresentIds = &pace_value, pi.pNext = &pace_id;
     antilag_present();   // (AMD Anti-Lag 2: the frame's present stage)
     // (longshot) vkQueuePresentKHR blocked a quarter of the display thread's time with frame interpolation at 4x (a 14700K and an
     // RTX 5070 Ti), and with the queue's lock held there the game's main thread waited ~9% of its time and the presentation thread
@@ -7927,6 +8042,7 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
         submits_quiet_locked();   // (SUBQ1: dev.present_mu held; the replay's queue the caller's once the submit thread is through)
         res = probed ? probe_present(dev.queue, pi, index, reflex_present_frame) : vkQueuePresentKHR(dev.queue, &pi);
     }
+    present_pace_made(pace_value, res);   // (v0.8.68, QL1)
     if (present_t0) {
         const bool waited_gpu = copy && !copy_was_done && copy_done();
         fps_wait(waited_gpu ? fps_stats::kGpuWait : fps_stats::kPace, fps_clock() - present_t0);
@@ -8028,8 +8144,6 @@ void presenter_loop() {
     static const auto wait_for_present = dev.present_wait
         ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR") : nullptr;
     static const bool frame_trace_on = getenv("RX_VK_FRAME_TRACE") && atoi(getenv("RX_VK_FRAME_TRACE"));
-    VkSwapchainKHR ids_of = VK_NULL_HANDLE;   // (the swapchain the present ids count on: they start again on a new one)
-    uint64_t next_id = 0;
     std::unique_lock lk(presenter.mu);
     for (;;) {
         presenter.cv.wait(lk, [] { return presenter.busy; });
@@ -8052,14 +8166,13 @@ void presenter_loop() {
         VkResult res = VK_NOT_READY;
         double shown_ms = -1;
         if (copied) {
-            if (sc != ids_of) ids_of = sc, next_id = 0;
             // (under FIFO the present is waited for until shown: the next frame is not handed over before, as the game's own
             // present held it at the swapchain before. Mailbox and immediate: as before, the present's return)
             const bool wait_shown = wait_for_present && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
-            // (NVIDIA Reflex's id when it gave one that goes up from the last: its markers name it; else the next of our own)
-            const bool reflex = reflex_id > next_id;
-            const uint64_t id = reflex ? reflex_id : next_id + 1;
-            next_id = id;
+            // (NVIDIA Reflex's id when it gave one that goes up from the last: its markers name it; else the next of our own.
+            // v0.8.68: the ids counted with present_out's, present_id_next: a swapchain's go up across both)
+            const uint64_t id = present_id_next(sc, reflex_id);
+            const bool reflex = reflex_id && id == reflex_id;
             VkPresentIdKHR pid{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
             pid.swapchainCount = 1;
             pid.pPresentIds = &id;

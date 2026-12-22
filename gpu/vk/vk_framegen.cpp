@@ -1420,6 +1420,7 @@ void display_main() {
                 wait_until_near(may_take || may_see ? std::min<int64_t>(due - now - 1000000, 2000000) : due - now - 1000000);
             }
             while (now_ns() < due) SwitchToThread();
+            present_wait_room();   // (v0.8.68, QL1: until the swapchain's queue has room for it, vk_replay.cpp)
             const int64_t t = now_ns();
             if (t > slot + 1000000) slot = t;   // (presented late, the next set taken meanwhile: the next a refresh after it)
             if (s.ahead) {
