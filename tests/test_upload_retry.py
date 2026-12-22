@@ -60,14 +60,23 @@ def main():
         if need not in failed:
             raise SystemExit("FAIL: the failed upload's branch has no: " + need)
     epoch = touch.index("    tex->checked_epoch = epoch;\n    // (longshot) an image whose last upload failed")
-    wait = touch.find("if (tex->retry_frame > frame_no) return tex;")
+    wait = touch.find("if (tex->retry_frame > frame_no) return tex;", epoch)
     seen = touch.find("const uint64_t seen_before = tex->gpu_wrote_seen;")
     wrote = touch.index("gpu_wrote_into(*tex)")
     dirty = touch.index("texture_dirty(*tex, since, dirty)")
     if not epoch < wait < seen < wrote < dirty:
         raise SystemExit("FAIL: the wait for a failed upload's retry is not before gpu_wrote_into and the dirty scan")
-    if touch.count("retry_frame > frame_no") != 1:
-        raise SystemExit("FAIL: more than one wait for a failed upload's retry")
+    if touch.count("retry_frame > frame_no") != 2:
+        raise SystemExit("FAIL: not one wait for a failed upload's retry on each path")
+    # (PC #3679: and the pages the CPU wrote over the GPU's texels, the font cache's letters. The first path)
+    over = touch[:epoch]
+    first = over.find("if (tex->retry_frame > frame_no) return tex;")
+    if not 0 <= first < over.index("texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)"):
+        raise SystemExit("FAIL: the GPU written path scans before the wait: the remapped pages are reported once, and lost")
+    lost = over[over.index("if (!inner.empty() && !taken && !upload_never(*tex)) {"):]
+    lost = lost[:lost.index("return tex;")]
+    if "tex->retry_dirty = inner;" not in lost or "tex->retry_frame = frame_no + 30;" not in lost or "upload_gen" in lost.replace("leaves upload_gen", ""):
+        raise SystemExit("FAIL: a failed upload over the GPU's texels loses what the CPU wrote")
     taken = touch.index("from_memory_taken = true;")
     if touch.index("evicted_from_memory.erase(e);") > taken or taken > touch.index("const bool up_ok = upload("):
         raise SystemExit("FAIL: an evicted texture's memory entry, taken before a failed upload, is not noted to be put back")

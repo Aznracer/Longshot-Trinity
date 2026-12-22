@@ -5377,8 +5377,21 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         static const bool take = env_on("RX_VK_CPU_OVER_GPU");
         if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return tex;
         tex->checked_epoch = epoch;
+        if (tex->retry_frame > frame_no) return tex;   // (an upload of what the CPU wrote that failed: tried again from then)
         static thread_local Ranges cpu, inner;
-        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;
+        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu) && tex->retry_dirty.empty()) return tex;
+        if (!tex->retry_dirty.empty()) {
+            // (longshot) and what an upload that failed had to take: a virtual texture's pages mapped anew are reported once,
+            // by the scan that notes the new mapping, and were missed by the retry
+            cpu.insert(cpu.end(), tex->retry_dirty.begin(), tex->retry_dirty.end());
+            tex->retry_dirty.clear();
+            std::sort(cpu.begin(), cpu.end());
+            size_t k = 0;
+            for (const auto& r : cpu)
+                if (k && r.first <= cpu[k - 1].second) cpu[k - 1].second = std::max(cpu[k - 1].second, r.second);
+                else cpu[k++] = r;
+            cpu.resize(k);
+        }
         const uint64_t first = (0x1000 - (tex->gpu & 0xFFF)) & 0xFFF;
         const uint64_t last = ((tex->gpu + tex->guest_size) & ~0xFFFull) - tex->gpu;
         inner.clear();
@@ -5388,7 +5401,17 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             if (a < b) inner.push_back({a, b}), bytes += b - a;
         }
         const uint64_t gen = memory_generation();
-        if (!inner.empty() && upload(*tex, &inner)) {
+        const bool taken = !inner.empty() && upload(*tex, &inner);
+        if (!inner.empty() && !taken && !upload_never(*tex)) {
+            // (longshot) and one that failed (no staging memory: the VRAM or RAM full) leaves upload_gen where it was, so the
+            // pages are found again 30 frames on, as an upload below does. Moved on, the letters they held were lost until the
+            // game wrote those pages again. (One no upload takes moves on, as below: nothing to try again)
+            tex->retry_frame = frame_no + 30;
+            tex->retry_dirty = inner;
+            return tex;
+        }
+        if (taken) {
+            tex->retry_frame = 0;   // (a retry that went through: none pending)
             static int logged;
             if (logged++ < 20)
                 logf("vk: texture %#llx %ux%u x%u NVN %#x: %llu KB the CPU wrote after the GPU taken", (unsigned long long)tex->gpu,
@@ -5456,7 +5479,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  tex->height, tex->nvn_format, (unsigned long long)gpu_dirty);
         return tex;
     }
-    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;
+    // (longshot) a pending retry (a CPU write or a remapped page the failed upload over the GPU's texels had to take) counts as
+    // dirty here too: the game may have finalized the texture since, and a remap is reported once. The upload below is the
+    // whole image then (gpu_written), which takes it; the cutoff `since` stays for the CPU's ordinary writes
+    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty) && tex->retry_dirty.empty()) return tex;
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
@@ -5620,9 +5646,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         tex->gpu_written = false;
         tex->released = false;
         tex->retry_frame = 0;
+        tex->retry_dirty.clear();   // (taken: the image is whole from memory)
     } else if (upload_never(*tex)) {
         tex->uploaded = true;   // (nothing to try again)
         tex->upload_gen = gen;
+        tex->retry_dirty.clear();
     } else {
         // (longshot) a BC3 image holds nothing until its encode has run. Marked uploaded, its blocks as the memory had them
         // were drawn as coloured noise, and never made again unless the game wrote its memory: the path, the trees and Saria
@@ -6569,10 +6597,11 @@ void texture_written(Texture* tex, const char* why) {
     tex->last_written = frame_no;
     tex->gpu_written = true;
     tex->gpu_gen = memory_generation();
+    // (what a failed upload over the GPU's texels had to take is older than this write: not taken, nor waited for)
+    if (!tex->retry_dirty.empty()) tex->retry_dirty.clear(), tex->retry_frame = 0;
     tex->released = false;
     tex->uploaded = true;
 }
-
 
 bool texture_touch_quick(Texture* tex, bool for_sampling) {
     return texture_touch_quick_inline(tex, for_sampling);

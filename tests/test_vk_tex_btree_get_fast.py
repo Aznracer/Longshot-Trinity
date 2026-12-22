@@ -205,6 +205,34 @@ static void test_write_history_fuzz() {
     }
 }
 
+// (PC #3679) A leaf's first span cut short at its start by a write the leaf before took in: the leaf's min_lo has to follow, or
+// newest() picks it for addresses that are now the leaf before's and misses the write. Both places publish cuts one
+static void test_write_history_first_span_clipped() {
+    for (int c = 0; c < 2; ++c) {
+        GpuWriteHistory ref;
+        GpuWriteHistoryBTree bt;
+        for (int i = 0; i < 128; ++i) {   // (two leaves of 64: [0x3F00, 0x3F80) ends the first, [0x4000, 0x4080) starts the second)
+            const uint64_t lo = static_cast<uint64_t>(i) * 0x100ULL;
+            ref.record(lo, lo + 0x80ULL, (i % 2) + 1);
+        }
+        ref.complete(2);
+        bt.sync_from(ref);
+        CHECK(bt.leaf_count() == 2);
+        const uint64_t steps[3][3] = {
+            {c == 0 ? 0x3F80ULL : 0x3E80ULL, 0x4040ULL, c == 0 ? 2ULL : 3ULL},
+            {c == 0 ? 0x4010ULL : 0x4020ULL, 0x4030ULL, 4},
+            {0x4012ULL, 0x4014ULL, 5},
+        };
+        for (const auto& st : steps) {
+            ref.record(st[0], st[1], st[2]);
+            bt.record(st[0], st[1], st[2]);
+            ref.complete(st[2]);
+            bt.complete(st[2]);
+            for (uint64_t a = 0x3E00ULL; a < 0x4200ULL; a += 2) CHECK(bt.newest(a, a + 2) == ref.newest(a, a + 2));
+        }
+    }
+}
+
 static void test_write_history_eviction_and_overflow() {
     GpuWriteHistory ref;
     GpuWriteHistoryBTree bt;
@@ -397,6 +425,7 @@ static void test_tex_get_memo() {
 
 int main() {
     test_write_history_fuzz();
+    test_write_history_first_span_clipped();
     test_write_history_eviction_and_overflow();
     test_gpu_owned_fuzz();
     test_tex_get_memo();

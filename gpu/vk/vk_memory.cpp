@@ -619,6 +619,16 @@ namespace {   // (below: the pools, and a buffer's device address)
 Pool* pool_of(uint64_t guest, uint64_t size);
 VkDeviceAddress buffer_address(VkBuffer buffer);
 }   // namespace
+/// (Longshot Trinity v0.8.69) What memory_table_cover's reads of the table cost: the PC measured ~160 ns an entry where the table is
+/// in memory the CPU does not cache, and keeps a copy there (#4427), up to 32 MB: more than the console gives away unmeasured
+static void table_look_note(uint64_t pages, uint64_t ns) {
+    static std::atomic<uint64_t> looks{0}, entries{0}, spent{0};
+    const uint64_t p = entries.fetch_add(pages, std::memory_order_relaxed) + pages, t = spent.fetch_add(ns, std::memory_order_relaxed) + ns;
+    const uint64_t n = looks.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n >= 1024 && (n & (n - 1)) == 0)
+        logf("vk: page table checks: %llu so far, %llu entries, %.1f us a check, %.1f ns an entry", (unsigned long long)n,
+             (unsigned long long)p, t / 1e3 / n, p ? (double)t / p : 0.0);
+}
 /// (longshot, RX_VK_GP_TABLE: page_table_census.h page_table_cover) A storage buffer bound at gpu, n bytes, that reads device address
 /// address: where the table does not give its pages that memory, the entries are written so (in this submission's table writes,
 /// as every change of the table). Then a stage that reads global memory through the table alone reads what the storage buffer
@@ -649,7 +659,9 @@ TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address) {
     }
     runs.insert(runs.end(), table_pending.begin(), table_pending.end());
     const auto look = [&](uint64_t lo, uint64_t hi) {
+        const auto t0 = std::chrono::steady_clock::now();
         const PageCover k = page_table_cover(guest_pages, runs.data(), runs.size(), lo, hi - lo, address + (lo - gpu));
+        table_look_note(k.pages, (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         c.pages += k.pages, c.wrong += k.wrong, c.conflicts += k.conflicts, c.outside |= k.outside;
         looked = true;
     };
@@ -809,7 +821,8 @@ uint64_t memory_guest_pages() {
     std::lock_guard pk(pools_mu);
     guest_pages = (uint64_t*)mapped;
     for (auto& kv : imported) guest_pages_set(kv.second.lo, kv.second.hi, kv.second.address);
-    logf("vk: page table of guest memory at %#llx (%zu pools)", (unsigned long long)guest_pages_address, imported.size());
+    logf("vk: page table of guest memory at %#llx (%zu pools), %s", (unsigned long long)guest_pages_address, imported.size(),
+         host_cached(a) ? "host cached" : "not host cached");
     return guest_pages_address;
 }
 
