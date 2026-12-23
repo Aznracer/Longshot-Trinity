@@ -656,10 +656,19 @@ static void realtime_step(int64_t now) {
         window = getenv("HOS_REALTIME_WINDOW") ? atoi(getenv("HOS_REALTIME_WINDOW")) : 5;
         window = window < 1 ? 1 : window > 5 ? 5 : window;
     }
+    /* (Longshot Trinity v0.8.73, as PC Longshot 4.3's #4387) A frame over 1/15 s steps 1/15 s, the most a step takes, and leaves the
+       average alone, which starts again after it: one of 200 ms at 40 fps gave the four after it a step of 60 ms each for their 25,
+       2.4 times the game's speed. HOS_REALTIME_STALL=0: averaged, as before */
+    static int stall_on = -1;
+    if (stall_on < 0) stall_on = env_on_or("HOS_REALTIME_STALL", 1);
+    const int stall = stall_on && dt > 4.0 / 60.0;
+    if (stall) count = next = 0;
     samples[next++ % window] = dt;
     if (count < (unsigned)window) count++;
     double sum = 0;
     for (unsigned i = 0; i < count; i++) sum += samples[i];
+    const double mean = sum / count;
+    if (stall) count = next = 0;
     /* (longshot) A cap above 60: the engine's own rate is 60 / <whole display intervals>, and its controller puts 60 back over a
        higher +0x2c8 before the step is made from it, so every frame still stepped 1/60 s and the game ran fps / 60 times too fast.
        The step is then the frames' own time at the two places the engine makes it (the hook sites frame.stepDivide and frame.globalStepDivide, hos_frame_seconds_bits):
@@ -670,7 +679,7 @@ static void realtime_step(int64_t now) {
     if (timed_step < 0) timed_step = env_on_or("HOS_FPS_STEP", 1);
     const int timed = fps_max() != 60 && timed_step && hos_step_probe;
     if (timed) {
-        const double secs = sum / count, shortest = 1.0 / (fps_max() > 240 ? fps_max() : 240);
+        const double secs = mean, shortest = 1.0 / (fps_max() > 240 ? fps_max() : 240);
         const float f = (float)(secs > 4.0 / 60.0 ? 4.0 / 60.0 : secs < shortest ? shortest : secs);
         uint32_t bits;
         memcpy(&bits, &f, 4);
@@ -679,7 +688,7 @@ static void realtime_step(int64_t now) {
         __atomic_store_n(&hos_frame_seconds_bits, 0, __ATOMIC_RELAXED);
     }
     const int top = timed ? 60 : fps_max();
-    const double ratio = sum / count * 60.0;
+    const double ratio = mean * 60.0;
     int *slot = (int *)GP(mod + 0x2c8);
     if (*slot < 15 || (*slot > (fps_max() < 60 ? 60 : fps_max()) && *slot != slot_set)) {
         static int logged;
