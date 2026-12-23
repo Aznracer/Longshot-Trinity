@@ -92,7 +92,7 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertLess(loop.index("if (it->pool_key) {"), loop.index(gone))
         self.assertIn("pool_put(*it);", loop[:loop.index("destroy_image_later(")])
         trim = frame.index("pool_trim();")
-        self.assertLess(trim, frame.index("if (!dead_targets::pass_due(frame_no)) {"))   # (every present, not every tenth)
+        self.assertLess(trim, frame.index("if (!dead_targets::pass_due(frame_no) && !fast_now) {"))   # (every present, not every tenth)
         # (the pool's pressure is the arbiter's level, from the lines this read before: pressure past 90% of the allowance, 1,
         # and the count past 97% of it, 2 (mem_account.h, tests/test_mem_account.py). #637 made the one "pressed" these two)
         self.assertIn("const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);", frame)

@@ -93,6 +93,7 @@
 #include "cxx_escape.h"   // (fork_join: a helper that cannot be started at the commit limit leaves its part to the caller)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 #include "tex_gov.h"   // (PS5: the textures' governor, RX_VK_TEX_GOV)
+#include "fast_release.h"  // (PS5: the release while free memory runs out, v0.8.71)
 #include "evict_slide.h"   // (PS5: the eviction's slide with free memory, from Longshot Oberon by way of Grapnel Shot)
 
 #ifdef __PROSPERO__
@@ -7964,7 +7965,23 @@ void texture_frame(uint64_t completed) {
     // may have (other programs use the GPU too). The least recently used go first, down to 7/8 of it; nothing the
     // last 8 presents used, nothing recorded work may still read.
     static uint64_t own = 0;
-    if (!dead_targets::pass_due(frame_no)) {
+#ifdef __PROSPERO__
+    // (Longshot Trinity v0.8.71, fast_release.h) free memory under RX_VK_FAST_RELEASE_MB (640; 0: off), and half of it a second away
+    // at the rate it falls or passed: what the last 8 presents did not use goes, every 8 presents, on the present that finds it
+    // (the pass below runs at every tenth: a warp takes ~100 MiB in that time). The floor's rescue is under that half, so it no
+    // longer waits for the tenth present nor out the 30 after the governor's release
+    static uint64_t short_at = 0;   // (the last release while memory was short, below)
+    static const uint64_t fast_line = [] {
+        const char* e = getenv("RX_VK_FAST_RELEASE_MB");
+        return (uint64_t)(e && *e ? std::max(0, atoi(e)) : 640) << 20;
+    }();
+    if (fast_line && ps5_gov_on()) (void)ps5_gov_cap();   // (the fall read again, every 100 ms at most)
+    const bool fast = fast_line && fast_release::wanted(hos_ps5_direct_room(), ps5_gov_fall.load(std::memory_order_relaxed), fast_line);
+    const bool fast_now = fast && frame_no > 60 && fast_release::due(frame_no, short_at, true);
+#else
+    constexpr bool fast_now = false;
+#endif
+    if (!dead_targets::pass_due(frame_no) && !fast_now) {
         // (longshot) the dead transient targets on the presents between the passes (dead_targets.h)
         static const bool evicting = !env_on("RX_VK_NO_EVICT");
         if (dead_targets::sweep_due(frame_no, dead_every_presents(), evicting)) dead_targets_sweep(completed);
@@ -8440,16 +8457,16 @@ void texture_frame(uint64_t completed) {
         }
         {   // (v0.8.60, rx_vk_memory_short: memory short, the textures the last 60 presents did not use go now, every 30 presents at most;
             // v0.8.65: in a quiet run, those not used since it began, if that is later: the area behind a fade and a load)
-            static uint64_t short_at = 0;
-            if (frame_no > 60 && (load_now || (ps5_short_asked.load(std::memory_order_relaxed) && (!short_at || frame_no - short_at >= 30)))) {
+            if (frame_no > 60 && (load_now || fast_now || (ps5_short_asked.load(std::memory_order_relaxed) && fast_release::due(frame_no, short_at, false)))) {
                 ps5_short_asked.store(false, std::memory_order_relaxed);
                 short_at = frame_no;
-                const uint64_t since = quiet_from ? std::max(quiet_from, frame_no - 60) : frame_no - 60;
+                const uint64_t since = fast_release::since(frame_no, quiet_from, fast);
                 static uint64_t told;
                 if (++told <= 40 || told % 50 == 0)
                     logf("vk: memory short (%llu MiB free): the textures not used since frame %llu let go (RX_VK_SHORT_RELEASE; %llu MB "
                          "held; %llu times%s)", (unsigned long long)(hos_ps5_direct_room() >> 20), (unsigned long long)since,
-                         (unsigned long long)(total_bytes >> 20), (unsigned long long)told, since != frame_no - 60 ? ", a quiet run" : "");
+                         (unsigned long long)(total_bytes >> 20), (unsigned long long)told,
+                         fast ? ", running out: RX_VK_FAST_RELEASE_MB" : since != frame_no - 60 ? ", a quiet run" : "");
                 return since;
             }
         }

@@ -72,9 +72,9 @@ int main() {
         ("RX_VK_LOAD_RELEASE_FALL_MB", "the fall's switch"), (": 48) << 20", "48 MiB by default"),
         ("if (quiet_from != seen) seen = quiet_from, room_at = room;", "the free memory at the run's start"),
         ("asked_for != quiet_from && room < line && room_at > room && room_at - room >= fall", "the load's test, once a run"),
-        ("load_now || (ps5_short_asked.load(std::memory_order_relaxed) && (!short_at || frame_no - short_at >= 30))",
+        ("load_now || fast_now || (ps5_short_asked.load(std::memory_order_relaxed) && fast_release::due(frame_no, short_at, false))",
          "a load's release at once, not behind the 30 presents"),
-        ("const uint64_t since = quiet_from ? std::max(quiet_from, frame_no - 60) : frame_no - 60;", "the later of the two"),
+        ("const uint64_t since = fast_release::since(frame_no, quiet_from, fast);", "the later of the two (fast_release.h)"),
         ("return since;", "the release by since"),
     ]
     for text, what in needs:
