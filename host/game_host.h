@@ -121,6 +121,14 @@ int hos_mem_mapped(uint64_t addr, uint64_t n);
 extern const uint64_t hos_main_base, hos_main_size, hos_main_code_end;
 
 /* ---- guest memory for the game's Rust (host/game_guest.c: game/crates/guest calls these, a64.h's are inline) */
+/* (Longshot Trinity v0.8.76) The game's texture heap compaction copies a texture's storage next, size bytes from src to dst. Any thread */
+void hos_texture_storage_copying(uint64_t src, uint64_t dst, uint64_t size);
+/* ... has copied a round's textures and gives them their new addresses next. Any thread */
+void hos_texture_storage_moves(void);
+/* ... gives one its new address next: its storage was copied from src to dst, into the work area (to_work 1) or to its new place
+   (0); it finalizes and initializes the texture on this thread then. size 0: it has. The renderer keeps the texture's image over
+   the move (host/rx_backend.c, gpu/vk/tex_move.h, RX_VK_TEX_MOVES) */
+void hos_texture_storage_moving(uint64_t src, uint64_t dst, uint64_t size, int to_work);
 uint64_t hos_guest_end(void);                                       /* the guest window's end: an address below it is in it */
 uint64_t hos_guest_load(Ctx *c, uint64_t a, unsigned size);         /* 1, 2, 4 or 8 bytes, as recomp_load* */
 void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v);   /* as recomp_store*: its pages marked */

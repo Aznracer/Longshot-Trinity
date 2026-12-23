@@ -237,6 +237,39 @@ int hos_oot_tex_compact_due(void);   /* (game/oot_tex_compact.c) */
    with the flag clear the tbz's own test takes it, and the host is not asked, as the patch's || had it */
 int hos_site_tex_compact_ask(Ctx *A64_NOESC c) { return ((c->x[8] >> 1) & 1) && !hos_oot_tex_compact_due(); }
 
+/* The compaction's moves, told to the renderer (host/game_host.h; Longshot Trinity v0.8.76, from PC Longshot #4485). A copy (x27):
+   how far it is at 0 (2 copied into the work area, 3 a texture made there, 7 copied back, 8 a texture made at the new place), its
+   bytes at 0x28, its new place at 0x38, its place in the work area at 0x40. A move (x8): where the storage was at 0, its copy at
+   0x28. A record that is not as expected is not told: the renderer then makes that texture anew */
+int hos_site_tex_compact_copy_out(Ctx *A64_NOESC c) {
+    const uint64_t src = c->x[8] + c->x[9], copy = c->x[27];
+    if (src && copy) hos_texture_storage_copying(src, recomp_load64(c, copy + 0x40), recomp_load64(c, copy + 0x28));
+    return 0;
+}
+int hos_site_tex_compact_copy_back(Ctx *A64_NOESC c) {
+    const uint64_t copy = c->x[27];
+    if (copy) hos_texture_storage_copying(recomp_load64(c, copy + 0x40), recomp_load64(c, copy + 0x38), recomp_load64(c, copy + 0x28));
+    return 0;
+}
+int hos_site_tex_compact_publish(Ctx *A64_NOESC c) {
+    (void)c;
+    hos_texture_storage_moves();
+    return 0;
+}
+int hos_site_tex_compact_move(Ctx *A64_NOESC c) {
+    const uint64_t move = c->x[8], copy = move ? recomp_load64(c, move + 0x28) : 0;
+    if (!copy) return 0;
+    const unsigned state = recomp_load8(c, copy);
+    if (state != 2 && state != 3 && state != 7 && state != 8) return 0;
+    hos_texture_storage_moving(recomp_load64(c, move), c->x[10], recomp_load64(c, copy + 0x28), state < 4);
+    return 0;
+}
+int hos_site_tex_compact_made(Ctx *A64_NOESC c) {
+    (void)c;
+    hos_texture_storage_moving(0, 0, 0, 0);
+    return 0;
+}
+
 uint32_t hos_oot_solver_steps(uint32_t game, uint32_t scaled_bits, uint32_t per_frame_bits);   /* (game/oot_high_fps.c) */
 
 /* physics.solverSteps and physics.solverStepsOther (after fcvtzs w1, s0): w1 the host's count, the game's at a cap of 60 */

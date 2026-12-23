@@ -30,7 +30,8 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
-FIXTURE = r'''#include <algorithm>
+FIXTURE = r'''#include "gpu/vk/tex_move.h"
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -130,6 +131,8 @@ void stamp_page(uint64_t p, uint32_t g) {
 const std::vector<std::pair<uint64_t, uint64_t>> captured{{8 << kPageShift, 16 << kPageShift}};   // (pages 8-15)
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() { return captured; }
 void cap_view_bump() {}
+tex_move::Watches move_watches;   // (the game's compaction: no texture is moving here)
+void memory_moves_stamp() {}
 void shadow_written_collected(const uint32_t*, int64_t) {}
 uint32_t early_check_collect_begin() { return 0; }   // (RX_VK_LOG_EARLY_CHECK off)
 void early_check_cpu_pages(const uint32_t*, int64_t, bool, uint32_t) {}
@@ -197,7 +200,7 @@ def main():
         exe = Path(tmp) / ("fixture.exe" if os.name == "nt" else "fixture")
         fixture = FIXTURE.replace("@WALK@", walk).replace("@COLLECT@", collect).replace("@SCAN@", scan)
         cpp.write_text(fixture, encoding="utf-8")
-        cmd = [a.cxx, "-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)]
+        cmd = [a.cxx, "-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(cpp), "-o", str(exe)]
         subprocess.run(cmd, check=True)
         subprocess.run([str(exe)], check=True, timeout=60)
 

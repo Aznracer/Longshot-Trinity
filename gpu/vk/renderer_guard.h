@@ -51,6 +51,9 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(output_trial_phase);
     MKWVK_GUARD(output_trial_publish);
     MKWVK_GUARD(nvn_present_trial);
+    MKWVK_GUARD(nvn_storage_copying);
+    MKWVK_GUARD(nvn_storage_moves);
+    MKWVK_GUARD(nvn_storage_moving);
 #undef MKWVK_GUARD
 }
 

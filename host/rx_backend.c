@@ -313,6 +313,11 @@ static int64_t host_collect(uint32_t **pages) {
 /* (only within the given guest ranges: the submit-time capture of the mirrored pools, a small part of the 20 ms the
    whole collection takes) */
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { return collect_in(ranges, n, pages); }
+/* (version 50) one page's mark, read and left as it is (the collection reads and clears them) */
+static int host_page_written(uint64_t page) {
+    if (page >= A64_DIRTY_PAGES || page >= (hos_guest_size() + 4095) >> 12) return -1;
+    return __atomic_load_n(&a64_dirty[page], __ATOMIC_ACQUIRE) ? 1 : 0;
+}
 #else
 static int64_t host_collect(uint32_t **pages) {
     int64_t n = -1;
@@ -320,6 +325,7 @@ static int64_t host_collect(uint32_t **pages) {
     return n;
 }
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
+static int host_page_written(uint64_t page) { (void)page; return -1; }   /* (no watch of its own: not known) */
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
 static void host_mark_written(const void *p, uint64_t n) {
@@ -536,6 +542,7 @@ static const MkwVkHost vk_host = {
     host_romfs_read, host_romfs_free,   /* (version 46, longshot: the RomFS through host/romfs.h; 47: its only way) */
     game_menu_rows,   /* (version 48, longshot: the game's Insert menu rows, game/menu/) */
     host_console_pro,   /* (version 49, longshot: the console's kind, for the render thread's Auto) */
+    host_page_written,   /* (version 50, longshot: gpu/vk/tex_move.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -852,6 +859,20 @@ void rx_nvn_texture_created(const nvn_tex *t) {
         if (keep_early(&c)) return;
     }
     if (vk && vk->nvn_texture_created) vk->nvn_texture_created(t);
+}
+void hos_texture_storage_copying(uint64_t src, uint64_t dst, uint64_t size) {   /* (game_host.h) */
+    if (started && vk && vk->nvn_storage_copying) vk->nvn_storage_copying(src, dst, size);
+}
+void hos_texture_storage_moves(void) {   /* (game_host.h) */
+    if (started && vk && vk->nvn_storage_moves) vk->nvn_storage_moves();
+}
+static _Thread_local uint64_t moving_to, moving_n;   /* (the new place of the texture the game moves on this thread; n 0: none the renderer follows) */
+void hos_texture_storage_moving(uint64_t src, uint64_t dst, uint64_t size, int to_work) {   /* (game_host.h) */
+    const int follows = started && vk && vk->nvn_storage_moving && vk->nvn_storage_moving(src, dst, size, to_work);
+    moving_to = dst, moving_n = follows ? size : 0;
+}
+int rx_nvn_storage_moving_to(uint64_t gpu, uint64_t n) {   /* [gpu, gpu + n) is in the new place of the texture this thread moves */
+    return moving_n && gpu >= moving_to && gpu - moving_to < moving_n && n <= moving_n - (gpu - moving_to);
 }
 void rx_nvn_program_released(const nvn_prog *p) { vk ? vk->nvn_program_released(p) : wgr_nvn_program_released(p); }
 void rx_nvn_program_created(const nvn_prog *p) {

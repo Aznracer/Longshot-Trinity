@@ -114,6 +114,11 @@ HOS_SITE_ENGINE(horse_jumpStep, "horse.jumpStep", hos_site_horse_jump_step)
 
 /* The texture heap's compaction once in a while: game/oot_sites.c over game/oot_tex_compact.c */
 HOS_SITE_ENGINE(texture_compactAsk, "texture.compactAsk", hos_site_tex_compact_ask)
+HOS_SITE_ENGINE(texture_compactCopyOut, "texture.compactCopyOut", hos_site_tex_compact_copy_out)
+HOS_SITE_ENGINE(texture_compactCopyBack, "texture.compactCopyBack", hos_site_tex_compact_copy_back)
+HOS_SITE_ENGINE(texture_compactPublish, "texture.compactPublish", hos_site_tex_compact_publish)
+HOS_SITE_ENGINE(texture_compactMove, "texture.compactMove", hos_site_tex_compact_move)
+HOS_SITE_ENGINE(texture_compactMade, "texture.compactMade", hos_site_tex_compact_made)
 
 /* The physics solver's steps above 60 fps: game/oot_sites.c over game/oot_high_fps.c */
 HOS_SITE_ENGINE(physics_solverSteps, "physics.solverSteps", hos_site_solver_steps)

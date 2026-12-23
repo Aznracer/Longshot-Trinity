@@ -14,8 +14,8 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 49   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows;
-                                  49: console_pro: the console's kind, for the render thread's Auto) */
+#define MKWVK_API_VERSION 50   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows;
+                                  49: console_pro: the console's kind, for the render thread's Auto; 50: page_written, nvn_storage_*) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -403,6 +403,8 @@ typedef struct MkwVkHost {
        replay behind the game reads memory the game has moved on from, which the Pro keeps right and on which a base PS5
        hung (docs/PS5.md, Threaded rendering). NULL off the console (the check then treats it as unknown) */
     int (*console_pro)(void);
+    /* (version 50, longshot) one page's write mark, read and left as it is: 1 set, 0 not, -1 not known */
+    int (*page_written)(uint64_t page);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };
@@ -490,6 +492,15 @@ typedef struct MkwVkRenderer {
     int (*output_trial_phase)(uint64_t serial, int cancel);
     int (*output_trial_publish)(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state);
     void (*nvn_present_trial)(const nvn_tex *t, const int crop[4], uint64_t generation);
+    /* (version 50, longshot: tex_move.h) the game's texture heap compaction copies a texture's storage next, n bytes from src to dst
+       (guest addresses). Any thread */
+    void (*nvn_storage_copying)(uint64_t src, uint64_t dst, uint64_t n);
+    /* ... has copied a round's textures and gives them their new addresses next. Any thread */
+    void (*nvn_storage_moves)(void);
+    /* ... gives one its new address next: its storage, n bytes, was copied from src to dst, into the work area (to_work) or to its
+       new place; the texture is finalized and initialized on this thread then. n 0: it is done. 1: the renderer follows the move
+       (the texture's own storage given to it as its data is no write then) */
+    int (*nvn_storage_moving)(uint64_t src, uint64_t dst, uint64_t n, int to_work);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

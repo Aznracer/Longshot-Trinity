@@ -387,7 +387,7 @@ def check_source():
          ["memory_check_expect_capture(memory_check_capture_seq());", "j.cap_seq = memory_check_capture_seq();"])
     need("vk_replay.cpp: event_signal_queued()", block(replay, "void event_signal_queued(uint64_t gpu, uint32_t value) {"),
          ["j.cap_seq = memory_check_capture_seq();"])
-    if replay.count("memory_check_expect_capture(j.cap_seq);") != 2:
+    if replay.count("memory_check_expect_capture(j.cap_seq);") != 3:   # (and the line of the game's moves: v0.8.76)
         raise SystemExit("FAIL: vk_replay.cpp: a submit's job and a CPU signal's job each say which capture their take expects")
     # (off, a hook is one test: no call into the check but behind the switch, in a function that is itself behind it)
     guarded = ("mem_check_on()", "void mem_check_", "mem_check::Check& mem_checker() {")

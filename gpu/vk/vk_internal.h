@@ -14,6 +14,7 @@
 #include "compat/longshot_env.h"
 #endif
 #include "device_policy.h"
+#include "tex_move.h"   // (RX_VK_TEX_MOVES: memory_move_close)
 #include "gpu_choice.h"
 
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -370,6 +371,12 @@ void memory_collect_written();
 /// RX_VK_CAPTURE (on with the mirrors; =0 off): at a submit, on the submitting thread, the pages the CPU wrote since the
 /// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy
 void memory_capture_submit();
+/// (Longshot Trinity v0.8.76, RX_VK_TEX_MOVES: tex_move.h) A texture the game moves: before its copy, as it gets its new address, at the replay's turn
+void memory_move_copying(uint64_t from, uint64_t to, uint64_t size);
+void memory_moves_take();
+void memory_moves_stamp();
+uint64_t memory_move_open(uint64_t from, uint64_t to, uint64_t size);
+tex_move::Watches::Written memory_move_close(uint64_t watch);
 /// The replay of the next submit: its capture (false: none, the pages are collected now as before)
 bool memory_take_capture(uint64_t value, uint64_t completed);
 int64_t memory_late_wait_ns();   // (longshot: RX_VK_FRAME_TRACE's late_wait_ms)

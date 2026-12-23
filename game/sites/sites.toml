@@ -482,6 +482,48 @@ shape = "data"
 thread = "worker"
 args = ["w8:u32:flags"]
 
+# The moves of that compaction, told to the renderer so a moved texture keeps its image (gpu/vk/tex_move.h, RX_VK_TEX_MOVES, through
+# game/oot_sites.c).
+[[site]]
+name = "texture.compactCopyOut"
+doc = "The Compaction thread copies a texture's storage into the work area next (x8 + x9 its address, x27 the copy)"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x8:u64:block", "x9:u64:offset", "x27:u64:copy"]
+
+[[site]]
+name = "texture.compactCopyBack"
+doc = "The Compaction thread copies a texture's storage from the work area to its new place next (x27 the copy)"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x27:u64:copy"]
+
+[[site]]
+name = "texture.compactPublish"
+doc = "The texture manager is about to give a compaction round's textures their new addresses; every copy of it is done"
+at = "after"
+shape = "data"
+thread = "worker"
+args = []
+
+[[site]]
+name = "texture.compactMove"
+doc = "The texture manager is about to give a moved texture its new address (x8 the move, x10 the address), then makes it again there"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x8:u64:move", "x10:u64:to"]
+
+[[site]]
+name = "texture.compactMade"
+doc = "The texture manager has made a moved texture again at its new address"
+at = "after"
+shape = "data"
+thread = "worker"
+args = []
+
 # The physics solver's step count above 60 fps (issue 1798; game/oot_high_fps.c hos_oot_solver_steps, through
 # game/oot_sites.c).
 [[site]]

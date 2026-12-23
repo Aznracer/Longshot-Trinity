@@ -507,6 +507,47 @@ offset = 0x38
 signature_offset = 0x34
 signature = "394f0268 36080008/fff8001f 910c2268"   # (ldrb w8, [x19, #0x3c0]; tbz w8, #1, *; add x8, x19, #0x308)
 
+# The texture heap's compaction (gpu/vk/tex_move.h). Before the copy into the work area, by memcpy or by the heap's copier
+# (ldr x8, [x8, #0x18]: the block's address).
+[[site]]
+name = "texture.compactCopyOut"
+function = "f_807dbd60"
+offset = 0xcc
+signature_offset = 0xbc
+signature = "79000378 f9400768 79404769 f9404aa0 f9400d08 b5000000/ff00001f"   # (strh w24, [x27]; ldr x8, [x27, #8]; ldrh w9, [x27, #0x22]; ldr x0, [x21, #0x90]; ldr x8, [x8, #0x18]; cbnz x0, *)
+
+# Before the copy back, by memcpy or by the heap's copier (ldr x0, [x22, #0x90]: the copier).
+[[site]]
+name = "texture.compactCopyBack"
+function = "f_807dbf90"
+offset = 0x6bc
+signature_offset = 0x6b4
+signature = "36000008/fff8001f 79000378 f9404ac0 b4000000/ff00001f f9400008"   # (tbz w8, #0, *; strh w24, [x27]; ldr x0, [x22, #0x90]; cbz x0, *; ldr x8, [x0])
+
+# f_80797da0: the round handed over and not empty, before its first texture (ldr x24, [x8, #0x78]).
+[[site]]
+name = "texture.compactPublish"
+function = "f_80797da0"
+offset = 0x74
+signature_offset = 0x6c
+signature = "b9807109 34000009/ff00001f f9403d18 5280003a 8b090f19"   # (ldrsw x9, [x8, #0x70]; cbz w9, *; ldr x24, [x8, #0x78]; mov w26, #1; add x25, x24, x9, lsl #3)
+
+# Before the address is stored in the texture (str x10, [x21, #0x18]) and f_807981f0 finalizes and initializes it.
+[[site]]
+name = "texture.compactMove"
+function = "f_80797da0"
+offset = 0xf0
+signature_offset = 0xe8
+signature = "f9400308 f940c6a9 f940050a f9000eaa b5000009/ff00001f"   # (ldr x8, [x24]; ldr x9, [x21, #0x188]; ldr x10, [x8, #8]; str x10, [x21, #0x18]; cbnz x9, *)
+
+# After the call of f_807981f0 (ldr x8, [x21, #0x190]: the next texture of the same storage).
+[[site]]
+name = "texture.compactMade"
+function = "f_80797da0"
+offset = 0x130
+signature_offset = 0x124
+signature = "91014261 aa1503e0 94000000/fc000000 f940caa8 d1062115"   # (add x1, x19, #0x50; mov x0, x21; bl *; ldr x8, [x21, #0x190]; sub x21, x8, #0x188)
+
 # The physics solver's step count above 60 fps (issue 1798; game/oot_high_fps.c hos_oot_solver_steps, through
 # game/oot_sites.c): f_838ceb80 and f_838cfc10 (the same code in both) cut frame step * steps a frame + 0.001 (s0; s1 the steps
 # a frame) to the solver's step count (fcvtzs w1, s0) and store it at +712 of the solver (x0). With the frames' own time the
