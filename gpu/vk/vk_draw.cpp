@@ -134,6 +134,8 @@ struct PointerEntry { uint64_t addr, size; };
 const PointerEntry* pointer_table(const NvnState& s, int stage);
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
 uint64_t sampler_registrations_generation();   // (vk_bank.cpp: sampler_for's cache)
+uint64_t state_dyn_gen(const NvnState& s);         // (vk_replay.cpp: moves with what dynamic_state is made from; 0: not known)
+uint64_t state_prog_vattr_gen(const NvnState& s);  // (vk_replay.cpp: moves with the program and the vertex attributes; 0: not known)
 namespace {
 // ---- (longshot) this file's per-thread objects that need a constructor or a destructor ----
 // With llvm-mingw every use of such a thread_local calls the file's TLS init function, which saves registers, finds the
@@ -4931,6 +4933,7 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     }
 }
 
+[[gnu::always_inline]] inline bool span_heat_wanted() { return dev.policy.mirrors != 0; }   // (mirrors_by_heat alone reads it)
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
 [[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
@@ -4938,7 +4941,7 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     if (ubo_ssbo_fast_mode == 1) {
         BufferRef b;
-        if (tl_read_span_table.lookup(addr, size, stamp, b, true, span_heat_plain)) return b;
+        if (tl_read_span_table.lookup(addr, size, stamp, b, span_heat_wanted(), span_heat_plain)) return b;   // (the heat: the mirrors')
         ReadSpan span{};
         b = gpu_buffer_bind_with_span(addr, size, &span);
         if (span.buf != VK_NULL_HANDLE) tl_read_span_table.insert(addr, span);
@@ -4965,6 +4968,24 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     }
     ubo_ssbo_fast_log_summary_if_due();
     return actual;
+}
+
+thread_local ReadSpan tl_geometry_span{};
+/// (Longshot Trinity v0.8.75, from PC Longshot 4.3's #4274) A draw's vertex, index and argument buffers: the pool the last one was
+/// in, which nearly every next one is in too, then fast_read_bind's table, then gpu_buffer_bind. The span stands for one
+/// submission (its stamp), so each pool is still noted as in use by the first binding of every submission
+[[gnu::always_inline]] inline BufferRef geometry_bind(uint64_t addr, uint64_t size) {
+    if (ubo_ssbo_fast_mode != 1 || !size) return gpu_buffer_bind(addr, size, false);
+    const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
+    const bool heat = span_heat_wanted();
+    const ReadSpan& g = tl_geometry_span;
+    if (!heat && ReadSpanTable::span_matches(g, addr, size, stamp)) return {g.buf, addr - g.pool_base, size, 0};
+    BufferRef b;
+    if (tl_read_span_table.lookup(addr, size, stamp, b, heat, span_heat_plain)) return b;
+    ReadSpan span{};
+    b = gpu_buffer_bind_with_span(addr, size, &span);
+    if (span.buf != VK_NULL_HANDLE) tl_geometry_span = span, tl_read_span_table.insert(addr, span);
+    return b;
 }
 
 thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
@@ -7357,6 +7378,10 @@ struct DynFast {
     uint8_t raw[160]{};
     int nb = 0;
     uint32_t wm0 = 0, wm_n = 0;
+    // (v0.8.75, dynamic_state_kept: the generations and the draw it was made at)
+    uint64_t dyn_gen = 0, rt_serial = ~0ull, tex_gen = 0, wm_sig = 0;
+    VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+    bool mesh = false;
 };
 /// What this thread's command buffer has bound, which the next draw does not bind or set again: the pipeline, the vertex
 /// streams, the index buffer, the dynamic state and the graphics descriptors. One object a recording thread (bound()), so
@@ -7512,6 +7537,29 @@ int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, boo
     return atb + 8;
 }
 
+/// (Longshot Trinity v0.8.75, from PC Longshot 4.3's #4274) Whether the dynamic state set last stands for this draw, asked of
+/// generations: nothing it is made from was set since (state_dyn_gen), the same targets, topology and write masks. dyn_pack puts
+/// ~350 bytes together and compares them to find the same out. RX_VK_DYN_GEN=0: that alone, as before
+bool dyn_gen_on() {
+    static const bool on = [] { const char* e = getenv("RX_VK_DYN_GEN"); return !(e && env_value_off(e)); }();
+    return on;
+}
+inline bool dynamic_state_kept(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, uint64_t wm_sig) {
+    CmdBound& cb = bound();
+    const DynFast& f = cb.dyn_fast;
+    if (!cb.dyn_valid || !f.on || !f.dyn_gen || f.dyn_gen != state_dyn_gen(s) || at.rt_serial == ~0ull || at.rt_serial != f.rt_serial ||
+        f.topo != topo || f.mesh != mesh || f.wm_sig != wm_sig || f.tex_gen != texture_destroy_generation() || dump_on() || !dyn_gen_on())
+        return false;
+    Pass& ps = pass();
+    ps.wm_or |= f.wm0, ps.wm_n = f.wm_n;   // (as dynamic_state's own)
+    FINE_N(FC_DYN_FAST, 1);
+    return true;
+}
+inline void dynamic_state_note(DynFast& f, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, uint64_t wm_sig) {
+    f.dyn_gen = state_dyn_gen(s), f.rt_serial = at.rt_serial, f.tex_gen = texture_destroy_generation();
+    f.wm_sig = wm_sig, f.topo = topo, f.mesh = mesh;
+}
+
 /// p: the draw's program, for its dynamic write masks
 void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, const Program& p) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
@@ -7523,6 +7571,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     if (!dump_on() && cb.dyn_valid && cb.dyn_fast.on && cb.dyn_fast.nb == nb &&
         dyn_same(df, kDynF, du, kDynU, db, nb, cb.dyn_fast.fp, cb.dyn_fast.up, cb.dyn_fast.raw)) {
         ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;   // (the pass trace still sees the masks)
+        dynamic_state_note(cb.dyn_fast, s, at, topo, mesh, program_wm_sig(p));   // (the same values set again: it stands from here on)
         FINE_N(FC_DYN_FAST, 1);
         return;
     }
@@ -7714,7 +7763,14 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     std::memcpy(cb.dyn_fast.up, du, sizeof du);
     std::memcpy(cb.dyn_fast.raw, db, (size_t)nb);
     cb.dyn_fast.wm0 = d.n ? (uint32_t)d.wm[0] : 0, cb.dyn_fast.wm_n = (uint32_t)d.n;
+    dynamic_state_note(cb.dyn_fast, s, at, topo, mesh, program_wm_sig(p));
     ps.wm_or |= cb.dyn_fast.wm0, ps.wm_n = cb.dyn_fast.wm_n;
+}
+/// (v0.8.75) dynamic_state, unless what it set last stands. A function of its own: draw() and dynamic_state keep the shape the play
+/// profile was recorded for (PS5_VK_PGO), and a function whose branches changed is built as without one
+[[gnu::always_inline]] inline void dynamic_state_of_draw(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
+                                                         bool mesh, const Program& p) {
+    if (!dynamic_state_kept(s, at, topo, mesh, program_wm_sig(p))) dynamic_state(cmd, s, at, topo, mesh, p);
 }
 #undef DYN_CHANGED
 
@@ -10810,6 +10866,8 @@ static bool fallback_list_held(uint64_t list) {
         call; \
         cond_draw_end(cmd, s); \
     } while (0)
+#include "prog_memo.h"   // (v0.8.75: program_for_fast)
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -10927,7 +10985,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
         HT_SCOPE_DRAW("program_for");   // (here, not in vk_shader.cpp: that file is part of the shader caches' stamp)
 #endif
-        cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+        cp = program_for_fast(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
     }
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
     {   // (longshot, a test) RX_VK_NO_MESH=1: task / mesh draws left out, to see what they draw; =2: the others left out
@@ -11550,7 +11608,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     {
         FINE_SCOPE(FT_DYN);
-        dynamic_state(cmd, s, at, topo, d.mesh && !p.fallback, p);
+        dynamic_state_of_draw(cmd, s, at, topo, d.mesh && !p.fallback, p);
     }
     if (trace_tex_hit && texture_frame_no() % 30 == 0) {
         static std::atomic<int> told{0};
@@ -11666,7 +11724,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
         }
         if (d.indirect) {
-            BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
+            BufferRef cnt = d.count_addr ? geometry_bind(d.count_addr, 4) : BufferRef{};
             if (mesh_conv_buf) {   // (EvilOOT: the records as {count, 1, 1}, mesh_indirect_convert)
                 // (longshot: as many records as mesh_indirect_convert wrote, not the game's maximum)
                 const uint32_t conv_n = (uint32_t)std::clamp(d.max, 1, 4096);
@@ -11682,7 +11740,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             }
             if (d.max < 0 || d.stride < 0) SKIP_HERE();   // (longshot: the game's ints; a negative count was ~4e9 draws)
             if (!mesh_args.buffer) {
-                mesh_args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * std::max(d.stride, 12), false);
+                mesh_args = geometry_bind(d.indirect, (uint64_t)std::max(d.max, 1) * std::max(d.stride, 12));
                 if (!mesh_args) SKIP_HERE();
             }
             const uint32_t step = mesh_args.buffer == mesh_args_buffer && mesh_args_buffer ? 16u : (uint32_t)std::max(d.stride, 12);
@@ -11743,7 +11801,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
                 r = kept_vb[b].ref;
             else {
-                r = gpu_buffer_bind(vb_addr, vb_size, false);
+                r = geometry_bind(vb_addr, vb_size);
                 kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
             }
             if (!r) {
@@ -11824,11 +11882,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // negative count or stride from the game is no draw
         if (d.max < 0 || d.stride < 0) SKIP_HERE();
         const int ind_stride = std::max(d.stride, d.indexed ? 20 : 16);
-        BufferRef args = gpu_buffer_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride, false);
-        BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
+        BufferRef args = geometry_bind(d.indirect, (uint64_t)std::max(d.max, 1) * (uint64_t)ind_stride);
+        BufferRef cnt = d.count_addr ? geometry_bind(d.count_addr, 4) : BufferRef{};
         if (!args) SKIP_HERE();
         if (d.indexed) {
-            BufferRef ib = gpu_buffer_bind(d.ibuf, 4, false);
+            BufferRef ib = geometry_bind(d.ibuf, 4);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             occ.issue();
@@ -11845,7 +11903,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef ib;
         {
             FINE_SCOPE(FT_VERTEX);
-            ib = gpu_buffer_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit, false);
+            ib = geometry_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
             // (the index buffer bound at its buffer's start and the draw's own place given as its first index: a pool's
@@ -14650,7 +14708,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     const uint8_t types[8]{};
     ProgramUse use(s.prog, s.has_prog, true);   // (the program's first dispatch, for the census: vk_programs.h)
-    const Program* cp = program_for(s, ProgramKind::Compute, types);
+    const Program* cp = program_for_fast(s, ProgramKind::Compute, types);
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
     dclock.t_prog = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // (a program still being translated is waited for, as a draw's is: a dispatch left out is work never done again.

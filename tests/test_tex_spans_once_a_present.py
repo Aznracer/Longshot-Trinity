@@ -57,18 +57,22 @@ int main() {
     publish_tex_spans(100);
     CHECK(tex_cap_ranges.size() == 3 && tex_merged_bytes == 0x4000 && cap_ranges_ver == 2 && dropped.empty());
     const int same_present = tex_spans.walks;
-    publish_tex_spans(101);   // (the next present: looked over again, once)
-    publish_tex_spans(101);
+    for (int f = 101; f < 164; f++) publish_tex_spans(f);   // (v0.8.75: the next 63 presents: not looked over)
+    CHECK(tex_spans.walks == same_present && cap_ranges_ver == 2);
+    publish_tex_spans(164);   // (the 64th: once)
+    publish_tex_spans(164);
     CHECK(tex_spans.walks == same_present + 1 && cap_ranges_ver == 2);
     tex_spans[0x8000].second = 1500;   // (used again later than the others)
     publish_tex_spans(1900);   // (1800 presents after 100: kept, the bound is past 1800)
     CHECK(dropped.empty() && tex_cap_ranges.size() == 3);
-    publish_tex_spans(1901);   // (the spans last used at 100 go, with their shadow pages; the one used at 1500 stays)
+    publish_tex_spans(1963);   // (63 presents on: not looked over)
+    CHECK(dropped.empty());
+    publish_tex_spans(1964);   // (the spans last used at 100 go, with their shadow pages; the one used at 1500 stays)
     CHECK(dropped.size() == 2 && dropped[0] == std::make_pair(uint64_t(0x1000), uint64_t(0x3000)) &&
           dropped[1] == std::make_pair(uint64_t(0x20000), uint64_t(0x21000)));
     CHECK(tex_spans.size() == 1 && tex_cap_ranges.size() == 1 && tex_cap_ranges[0].first == 0x8000 && tex_merged_bytes == 0x1000 &&
           cap_ranges_ver == 3 && !tex_spans_changed);
-    std::puts("PASS: spans aged once a present, a span noted mid-present published, unused spans dropped after 1800");
+    std::puts("PASS: spans aged every 64th present, a span noted mid-present published, unused spans dropped after 1800");
 }
 '''
     with tempfile.TemporaryDirectory(prefix='tex-spans-') as tmp:

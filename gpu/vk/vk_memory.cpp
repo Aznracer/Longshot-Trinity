@@ -1782,9 +1782,10 @@ void shadow_drop_range(uint64_t lo, uint64_t hi) {   // (shadow_mu held)
 void publish_tex_spans(uint64_t frame) {
     std::lock_guard lk(shadow_mu);
     // (a span ages by the present: looked over once a present, not at each of its ~20 submissions, which walked
-    // the ~300 spans every time, 1 ms a frame on a Steam Deck)
+    // the ~300 spans every time, 1 ms a frame on a Steam Deck. v0.8.75, PC Longshot 4.3's #4274: every 64th present, of the 1800 it
+    // lives; a new or grown one is published at once, below)
     static uint64_t swept = ~0ull;
-    if (frame != swept) {
+    if (swept == ~0ull || frame < swept || frame - swept >= 64) {
         swept = frame;
         for (auto it = tex_spans.begin(); it != tex_spans.end();) {
             if (frame > it->second.second + 1800) {

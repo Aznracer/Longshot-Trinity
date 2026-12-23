@@ -84,7 +84,7 @@ def main():
     cxx = parser.parse_args().cxx
     src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     draw = src.index("void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    helpers = src[src.index("static bool writes_memory"):draw]
+    helpers = src[src.index("static bool writes_memory"):src.index('#include "prog_memo.h"')]   # (v0.8.75: the program table, right before draw)
     at = draw
     for step in STEPS:
         at = src.index(step, at)   # (ValueError: missing, or out of order)

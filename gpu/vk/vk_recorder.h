@@ -196,9 +196,10 @@ inline std::atomic<bool> g_parts{false};
 /// (THREAD) RX_VK_RECORDER_FAST: compact POD fast-path encoding, exact-size ring reservation, and direct switch dispatch
 /// (on by default; 0 = legacy closure path; HOS_AB may flip between recordings in vk_replay.cpp begin_recording)
 inline std::atomic<bool> g_fast{true};
-/// (THREAD, parts) a part's packets published in chunks of this many bytes while it is translated (a part of 512 draws is
-/// ~100-200 KB: most go over at their end, in one batch; a longer one is begun on by the recorder before its end). Tests change it
-inline size_t g_chunk_bytes = size_t(256) << 10;
+/// (THREAD, parts) a part's packets published in chunks of this many bytes while it is translated: a part of 512 draws is ~100-200 KB,
+/// which 256 KB left whole until its end. With 48 (v0.8.75, PC Longshot 4.3's #4274) the recorder is at it meanwhile, on what is still
+/// in the cache. RX_VK_RECORDER_CHUNK_KB=<4 to 4096>. Tests change it
+inline size_t g_chunk_bytes = size_t(48) << 10;
 constexpr uint64_t kPartsSpin = 10000;   // (parts: the recorder's spin with nothing to run before it waits on W, ns)
 /// (set by vk_replay.cpp: WaitOnAddress and WakeByAddressSingle, which need windows.h; tests set fakes)
 inline bool (*g_wait_on_address)(volatile void* addr, void* compare, size_t size, uint32_t ms) = nullptr;
@@ -230,6 +231,8 @@ inline int mode_init() {
     if (m == THREAD) {
         if (const char* mb = getenv("RX_VK_RECORDER_RING_MB"))
             if (atoi(mb) > 0) g_ring_bytes = size_t(std::min(atoi(mb), 1024)) << 20;
+        if (const char* kb = getenv("RX_VK_RECORDER_CHUNK_KB"))
+            if (atoi(kb) > 0) g_chunk_bytes = size_t(std::clamp(atoi(kb), 4, 4096)) << 10;
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
         if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(1, atoi(s)) * 1000;
         g_own = env_on("RX_VK_RECORDER_OWN");

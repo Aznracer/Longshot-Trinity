@@ -3964,12 +3964,17 @@ uint64_t destroy_gen = 1;   // (bumped when textures go: what was resolved to th
 // every draw of the next frame look its textures up again and build its descriptors again whenever any texture went, 11 ms
 // of lookups and 12 ms of descriptors in the frame after the pause menu's own targets went, with the render thread 30-40 ms
 // behind for the frames after it. The slot is written before the generation that names it is, so a reader that saw the
-// generation sees the slot.
-constexpr uint32_t kGoneLog = 16384, kGoneAll = 0xFFFFFFFFu;   // (a power of two; a sweep takes ~1,400 at once at most)
-std::atomic<uint32_t> gone_log[kGoneLog];
+// generation sees the slot. (Longshot Trinity v0.8.75, from PC Longshot 4.3's #4274: the generation each texture went at, by the low 16
+// bits of its number, where a log of the numbers by generation was walked at every question: thousands of steps after a sweep. Two
+// textures that share the bits: the other's going counts for both, a look-up more)
+constexpr uint32_t kGoneAll = 0xFFFFFFFFu, kGoneSlots = 65536;
+std::atomic<uint16_t> gone_at[kGoneSlots];     // (the generation's low 16 bits; 0: none went)
+std::atomic<uint64_t> gone_all_at{0};
 void gone_note(uint32_t id) {
-    gone_log[(destroy_gen + 1) & (kGoneLog - 1)].store(id, std::memory_order_release);
-    destroy_gen++;
+    const uint64_t g = destroy_gen + 1;
+    if (id == kGoneAll) gone_all_at.store(g, std::memory_order_release);
+    else gone_at[id & (kGoneSlots - 1)].store((uint16_t)g, std::memory_order_release);
+    destroy_gen = g;
 }
 
 /// (`completed`: the newest submission the GPU has finished. A render target's image it is done with goes to the pool now, not
@@ -4980,7 +4985,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
             mk.is_linear = linear ? ((t->d.flags & 0x40) ? 2 : 1) : 0;
         }
         if (mode == 1 && can_memo) {
-            if (Texture* hit = tex_get_memo.lookup(mk, destroy_gen)) {
+            if (Texture* hit = tex_get_memo.lookup_exact(mk, destroy_gen, texture_still_resolved)) {
                 static const bool cpu_over_gpu = env_on("RX_VK_CPU_OVER_GPU");
                 static const bool reupload_dim = [] {
                     unsigned rw = 0, rh = 0;
@@ -5049,7 +5054,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     }
     if (mode != 0 && can_memo) {
         if (mode == 2) {
-            Texture* memo_tex = tex_get_memo.lookup(mk, destroy_gen);
+            Texture* memo_tex = tex_get_memo.lookup_exact(mk, destroy_gen, texture_still_resolved);
             chk_checks.fetch_add(1, std::memory_order_relaxed);
             if (memo_tex) {
                 chk_hits.fetch_add(1, std::memory_order_relaxed);
@@ -5063,7 +5068,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
                 }
             }
         }
-        tex_get_memo.store(mk, tex, destroy_gen);
+        tex_get_memo.store_exact(mk, tex, tex->id, destroy_gen, texture_still_resolved);
     }
     return texture_touch(tex, for_sampling);
 }
@@ -5071,13 +5076,12 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
 uint64_t texture_destroy_generation() {
     return destroy_gen;
 }
-bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now) {   // (RX_VK_EXACT_STALE; the log by gone_note)
-    if (!id || now - since >= kGoneLog / 2) return false;   // (nothing resolved; or further back than the log holds)
-    for (uint64_t g = since + 1; g <= now; g++) {
-        const uint32_t went = gone_log[g & (kGoneLog - 1)].load(std::memory_order_acquire);
-        if (went == id || went == kGoneAll) return false;
-    }
-    return true;
+bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now) {   // (RX_VK_EXACT_STALE; what gone_note wrote)
+    if (!id || since > now || now - since >= 32768) return false;   // (nothing resolved; or further back than 16 bits tell)
+    if (since == now) return true;
+    if (gone_all_at.load(std::memory_order_acquire) > since) return false;
+    const uint16_t after = (uint16_t)(gone_at[id & (kGoneSlots - 1)].load(std::memory_order_acquire) - (uint16_t)since);
+    return after == 0 || after > (uint16_t)(now - since);   // (went after since, and by now: gone)
 }
 
 bool texture_alive(uint64_t gpu, const Texture* t, VkImage image) {

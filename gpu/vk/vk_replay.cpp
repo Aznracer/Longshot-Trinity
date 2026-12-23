@@ -1527,13 +1527,18 @@ void ensure_upload_begun(Recording& r) {
 
 // ---- NVN state (the draw path's, vk_state.h) ----
 NvnState state;
-std::array<uint64_t, 8> state_ubo_gen_arr{};
+// (Longshot Trinity v0.8.75, from PC Longshot 4.3's #4274) a queue's generations kept beside its state (vk_state.h is in the shader
+// caches' stamp): 0 to 7 each stage's uniform buffers, then what dynamic_state is made from, then the program and the vertex
+// attributes. The last two move only when what is set differs from what was: the game sets the same again before most draws
+constexpr size_t kDynGen = 8, kProgGen = 9, kSideGens = 10;
+using SideGens = std::array<uint64_t, kSideGens>;
+SideGens state_ubo_gen_arr{0, 0, 0, 0, 0, 0, 0, 0, 1, 1};
 // (each of the game's queues has one of its own, as the console's channels do: their command buffers are replayed in
 // turns at their event waits (submit_job), and one's draws went on with what another's had set. A queue seen first
 // starts from the state the replay was at, as all of them did before. The queue-less replays (RX_VK_ASYNC=0, the
 // bench) keep the one above.)
 std::unordered_map<uint64_t, NvnState> qstates;
-std::unordered_map<const NvnState*, std::array<uint64_t, 8>> q_ubo_gens;
+std::unordered_map<const NvnState*, SideGens> q_ubo_gens;
 NvnState* cur_state = &state;
 uint64_t* cur_ubo_gen = state_ubo_gen_arr.data();
 uint64_t* ubo_gen_for(const NvnState& s) {
@@ -1556,8 +1561,8 @@ void use_queue_state(uint64_t queue) {
     if (queue) {
         auto it = qstates.find(queue);
         if (it == qstates.end()) {
-            std::array<uint64_t, 8> prev_ubo{};
-            std::copy_n(cur_ubo_gen, 8, prev_ubo.begin());
+            SideGens prev_ubo{};
+            std::copy_n(cur_ubo_gen, kSideGens, prev_ubo.begin());
             it = qstates.emplace(queue, *cur_state).first;
             q_ubo_gens.emplace(&it->second, prev_ubo);
             occ_state_copied(it->second);   // (longshot: the other queue's open occlusion run is not this one's)
@@ -1572,7 +1577,7 @@ void use_queue_state(uint64_t queue) {
     gen_base += 1ull << 32;
     s->bind_gen = gen_base, s->rt_serial = gen_base;
     for (int k = 0; k < kNvnStages; k++) s->tex_gen[k] = gen_base, s->ssbo_gen[k] = gen_base;
-    for (int k = 0; k < 8; k++) ug[k] = gen_base;
+    for (size_t k = 0; k < kSideGens; k++) ug[k] = gen_base;
 }
 
 /// payload's copy of a payload shorter than its type, rare: a function of its own, so that the compiler can't merge it with the
@@ -1590,6 +1595,57 @@ T payload(const uint8_t* a, uint32_t bytes) {
     else
         payload_short(&v, a, bytes);
     return v;
+}
+
+/// (v0.8.75, #4274) A payload that ends in an array: its first head bytes, then n elements of the array at arr. payload<T> zeroed and
+/// copied the whole of it, up to 280 bytes, for the one or two elements most binds have. What is past avail reads as zeros, as there
+template <class T>
+[[gnu::always_inline]] inline void payload_head(T& v, size_t head, const uint8_t* a, uint32_t avail) {
+    if (avail >= head) [[likely]] {
+        std::memcpy(&v, a, head);
+    } else {
+        std::memset(&v, 0, head);
+        if (avail) payload_short(&v, a, avail);
+    }
+}
+template <class E>
+[[gnu::always_inline]] inline void payload_array(E* to, int n, const uint8_t* a, uint32_t avail, size_t arr) {
+    if (n <= 0) return;
+    const size_t need = (size_t)n * sizeof(E), have = avail > arr ? avail - arr : 0;
+    if (have >= need) [[likely]] {
+        std::memcpy(to, a + arr, need);
+    } else {
+        std::memset(to, 0, need);
+        if (have) payload_short(to, a + arr, (uint32_t)have);
+    }
+}
+// (v0.8.75) The state commands' own parts, out of replay(): it keeps the shape the play profile was recorded for (PS5_VK_PGO; a function
+// whose branches changed is built as without one)
+/// n bytes of s that dynamic_state reads set: its generation moves when they differ from what was there
+[[gnu::always_inline]] inline void set_dyn(const NvnState& s, void* to, const void* from, size_t n) {
+    if (std::memcmp(to, from, n) == 0) return;
+    std::memcpy(to, from, n);
+    ubo_gen_for(s)[kDynGen]++;
+}
+inline void dyn_moved(const NvnState& s) { ubo_gen_for(s)[kDynGen]++; }
+inline void prog_moved(const NvnState& s) { ubo_gen_for(s)[kProgGen]++; }
+/// The vertex attributes: n of them (all 16 words, those past n zeros)
+[[gnu::always_inline]] inline void set_vattr(NvnState& s, const uint32_t (&v)[16], int n) {
+    if (std::memcmp(s.vattr, v, sizeof v) == 0 && s.nvattr == n) return;
+    std::memcpy(s.vattr, v, sizeof v);
+    s.nvattr = n;
+    ubo_gen_for(s)[kProgGen]++;
+}
+/// The binds of many: as payload<T>, but for the elements past n, which nothing reads and which are left as they are
+[[gnu::always_inline]] inline void payload_bufs(nvn_p_bind_bufs& b, const uint8_t* a, uint32_t avail) {
+    payload_head(b, offsetof(nvn_p_bind_bufs, r), a, avail);
+    b.n = std::clamp(b.n, 0, 16);
+    payload_array(b.r, b.n, a, avail, offsetof(nvn_p_bind_bufs, r));
+}
+[[gnu::always_inline]] inline void payload_handles(nvn_p_bind_handles& b, const uint8_t* a, uint32_t avail) {
+    payload_head(b, offsetof(nvn_p_bind_handles, h), a, avail);
+    b.n = std::clamp(b.n, 0, 32);
+    payload_array(b.h, b.n, a, avail, offsetof(nvn_p_bind_handles, h));
 }
 
 int64_t st_barriers, st_ub_updates, st_ub_overlays, st_submits;
@@ -1800,6 +1856,14 @@ const uint64_t* state_ubo_gen(const NvnState& s) {
     if (&s == &state) return state_ubo_gen_arr.data();
     auto it = q_ubo_gens.find(&s);
     return it != q_ubo_gens.end() ? it->second.data() : nullptr;
+}
+uint64_t state_dyn_gen(const NvnState& s) {
+    const uint64_t* g = state_ubo_gen(s);
+    return g ? g[kDynGen] : 0;
+}
+uint64_t state_prog_vattr_gen(const NvnState& s) {
+    const uint64_t* g = state_ubo_gen(s);
+    return g ? g[kProgGen] : 0;
 }
 void ub_thread_off() {
     ub_limit = 0;
@@ -2362,24 +2426,25 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         case NOP_SET_RT: s.rt = payload<nvn_p_set_rt>(a, avail), s.rt_serial++; break;
         case NOP_VIEWPORTS: {
             const auto v = payload<nvn_p_viewports>(a, avail);
-            for (int i = 0; i < v.n && v.first + i < 16; i++) std::memcpy(s.viewport[v.first + i], v.v[i], 16);
+            for (int i = 0; i < v.n && v.first + i < 16; i++) set_dyn(s, s.viewport[v.first + i], v.v[i], 16);
             break;
         }
         case NOP_SCISSOR: {
             const auto c = payload<nvn_p_scissor>(a, avail);
-            s.scissor[0] = c.x, s.scissor[1] = c.y, s.scissor[2] = c.w, s.scissor[3] = c.h;
+            const int32_t to[4] = {c.x, c.y, c.w, c.h};
+            set_dyn(s, s.scissor, to, sizeof s.scissor);
             break;
         }
         case NOP_DEPTH_RANGE: {
             const auto d = payload<nvn_p_depth_range>(a, avail);
-            s.depth_near = d.n, s.depth_far = d.f;
+            s.depth_near = d.n, s.depth_far = d.f, dyn_moved(s);
             break;
         }
         case NOP_BIND_PROGRAM: {
             const auto b = payload<nvn_p_bind_program>(a, avail);
             // (the same program bound again: its descriptors already stand)
             const bool same = b.prog && s.has_prog ? std::memcmp(&s.prog, b.prog, sizeof s.prog) == 0 : !b.prog && !s.has_prog;
-            if (!same) s.bind_gen++;
+            if (!same) s.bind_gen++, prog_moved(s);
             if (b.prog) s.prog = *b.prog;
             s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
             break;
@@ -2390,23 +2455,23 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             case 0: {
                 nvn_blend_st st;
                 std::memcpy(&st, b.bytes, sizeof st);
-                s.blend[st.target & 7] = st;
+                set_dyn(s, &s.blend[st.target & 7], &st, sizeof st);
                 break;
             }
-            case 1: std::memcpy(&s.color, b.bytes, sizeof s.color); break;
-            case 2: std::memcpy(&s.chmask, b.bytes, sizeof s.chmask); break;
-            case 3: std::memcpy(&s.ms, b.bytes, sizeof s.ms); break;
-            case 4: std::memcpy(&s.poly, b.bytes, sizeof s.poly); break;
-            case 5: std::memcpy(&s.ds, b.bytes, sizeof s.ds); break;
+            case 1: set_dyn(s, &s.color, b.bytes, sizeof s.color); break;
+            case 2: set_dyn(s, &s.chmask, b.bytes, sizeof s.chmask); break;
+            case 3: set_dyn(s, &s.ms, b.bytes, sizeof s.ms); break;
+            case 4: set_dyn(s, &s.poly, b.bytes, sizeof s.poly); break;
+            case 5: set_dyn(s, &s.ds, b.bytes, sizeof s.ds); break;
             default: break;
             }
             break;
         }
         case NOP_BIND_VATTR: {
             const auto v = payload<nvn_p_bind_vattr>(a, avail);
-            std::memset(s.vattr, 0, sizeof s.vattr);
-            for (int i = 0; i < v.n && i < 16; i++) s.vattr[i] = v.st[i];
-            s.nvattr = std::min(v.n, 16);
+            uint32_t to[16]{};
+            for (int i = 0; i < v.n && i < 16; i++) to[i] = v.st[i];
+            set_vattr(s, to, std::min(v.n, 16));
             break;
         }
         case NOP_BIND_VSTREAM: {
@@ -2420,7 +2485,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             break;
         }
         case NOP_BIND_BUFS: {
-            auto b = payload<nvn_p_bind_bufs>(a, avail);
+            nvn_p_bind_bufs b;
+            payload_bufs(b, a, avail);
             // (deferred binds: the ranges as the game's array held them at the submit, which the host copied into
             // the recording then (nvn_native.c resolve_deferred). Read again here, at the replay, the array was
             // often the next frame's already (MKW refills it as soon as the submit returns): the terrain patches
@@ -2482,8 +2548,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {
             nvn_p_bind_handles b;
-            std::memset(&b, 0, sizeof b);
-            std::memcpy(&b, a, std::min<size_t>(sizeof b, h.size - 8));
+            payload_handles(b, a, avail);
             // (deferred: the handles as of the submit, as the ranges above)
             if (b.stage >= kNvnStages) log_stage_bind(h.op, b.stage);
             if (b.stage < 0 || b.stage >= kNvnStages || b.first < 0) break;
@@ -2506,21 +2571,22 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 else if (st.which == 1) s.stencil_mask[f] = (uint32_t)st.mask;
                 else s.stencil_ref[f] = (uint32_t)st.ref;
             }
+            dyn_moved(s);
             break;
         }
         case NOP_POLY_OFFSET: {
             const auto o = payload<nvn_p_poly_offset>(a, avail);
-            s.poly_offset[0] = o.factor, s.poly_offset[1] = o.units, s.poly_offset[2] = o.clamp;
+            s.poly_offset[0] = o.factor, s.poly_offset[1] = o.units, s.poly_offset[2] = o.clamp, dyn_moved(s);
             break;
         }
-        case NOP_BLEND_COLOR: std::memcpy(s.blend_color, payload<nvn_p_blend_color>(a, avail).rgba, 16); break;
+        case NOP_BLEND_COLOR: set_dyn(s, s.blend_color, payload<nvn_p_blend_color>(a, avail).rgba, 16); break;
         case NOP_PRIMITIVE_RESTART: {
             const auto r = payload<nvn_p_restart>(a, avail);
-            s.restart = r.enable != 0, s.restart_index = (uint32_t)r.index;
+            s.restart = r.enable != 0, s.restart_index = (uint32_t)r.index, dyn_moved(s);
             break;
         }
-        case NOP_DEPTH_CLAMP: s.depth_clamp = payload<nvn_p_flag>(a, avail).value != 0; break;
-        case NOP_RASTER_DISCARD: s.raster_discard = payload<nvn_p_flag>(a, avail).value != 0; break;
+        case NOP_DEPTH_CLAMP: s.depth_clamp = payload<nvn_p_flag>(a, avail).value != 0, dyn_moved(s); break;
+        case NOP_RASTER_DISCARD: s.raster_discard = payload<nvn_p_flag>(a, avail).value != 0, dyn_moved(s); break;
         case NOP_RENDER_ENABLE:
             s.render_enabled = payload<nvn_p_flag>(a, avail).value != 0;
             cond_gpu_off(s);
