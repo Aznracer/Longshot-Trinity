@@ -385,6 +385,7 @@ struct Evicted {
 std::mutex evicted_mu;
 std::unordered_map<uint64_t, Evicted> evicted_at;   // (storage, size and format -> when it went)
 std::unordered_map<const Texture*, uint64_t> remade;   // (made again: how many frames after it went)
+bool carried_whole_take(uint64_t key);   // (below, with the restored textures: v0.8.72)
 uint64_t evicted_key(uint64_t gpu, uint32_t w, uint32_t h, uint32_t fmt) {
     return gpu ^ ((uint64_t)w << 48) ^ ((uint64_t)h << 32) ^ ((uint64_t)fmt << 20);
 }
@@ -4191,7 +4192,8 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             // (the governor's cap, RX_VK_TEX_GOV, or the line: 128 under the reserve, 32 under half of it)
             const bool gov = ps5_gov_on();
             const uint32_t cap = gov ? ps5_gov_cap() : room < reserve / 2 ? 32 : 128;
-            const bool press = gov ? cap != 0 : room < reserve;
+            const bool whole = carried_whole_take(evicted_key(t->gpu, d.width, d.height, d.format));   // (v0.8.72)
+            const bool press = !whole && (gov ? cap != 0 : room < reserve);
             while (press && x.skip + 1 < x.levels && (std::max(x.width, x.height) >> x.skip) > cap) x.skip++, x.pressed = true;
             if (x.pressed) {
                 x.pressed_cap = (uint16_t)cap;
@@ -5103,10 +5105,24 @@ namespace {
 // sky in Kokiri Forest
 std::mutex restored_mu;
 std::unordered_set<uint64_t> restored_keys;
+// (Longshot Trinity v0.8.72, PS5) what the fast release (fast_release.h) let go within 60 presents of its last use: seen a moment
+// before, and what comes through a warp with the player is among them (Link's shield, 128 texels across at Lake Hylia until 650 MiB
+// were free). By the game's own size, not the image's, which the memory-short cap changes. carried: made small since, it comes back
+// first; carried_whole: made again now, at its own size whatever the cap. Both under restored_mu
+std::unordered_set<uint64_t> carried_keys, carried_whole;
+void carried_note(uint64_t key) {
+    if (carried_keys.size() > 4096) carried_keys.clear();
+    carried_keys.insert(key);
+}
 bool restored_take(const Texture& tex) {
     std::lock_guard lk(restored_mu);
     if (restored_keys.empty()) return false;
-    return restored_keys.erase(evicted_key(tex.gpu, tex.width, tex.height, tex.nvn_format)) != 0;
+    // (v0.8.72: by the game's size. By the image's, small when it was noted and whole here, none was ever found)
+    return restored_keys.erase(evicted_key(tex.gpu, tex.d.width, tex.d.height, tex.d.format)) != 0;
+}
+bool carried_whole_take(uint64_t key) {
+    std::lock_guard lk(restored_mu);
+    return !carried_whole.empty() && carried_whole.erase(key) != 0;
 }
 bool upload_defer(const Texture& tex) {
     // Terrain materials (layer arrays > 1 or very large surfaces) must always upload synchronously
@@ -8788,6 +8804,12 @@ void texture_frame(uint64_t completed) {
     // (with the governor: once its cap is above the one a texture was made under, six a pass)
     const bool gov = ps5_gov_on();
     const uint32_t gov_cap = gov ? ps5_gov_cap() : 0;
+    const auto carried_key = [](const Texture& t) { return evicted_key(t.gpu, t.d.width, t.d.height, t.d.format); };
+    if (fast && area_from) {   // (v0.8.72: what goes now that was on the screen a moment ago)
+        std::lock_guard lk(restored_mu);
+        for (const Evict& e : evict)
+            if (e.tex->astc && !e.tex->gpu_written && frame_no - e.tex->last_frame < 60) carried_note(carried_key(*e.tex));
+    }
     // (v0.8.47: with the governor, only while memory is above its high line: v0.8.46 made them again faster than the budget let
     // them go, 2.7 GB of textures, 246 MiB free in 4 MiB pieces as the menu opened, and the heap's next segment refused)
     // (v0.8.48: from halfway between the governor's low and high lines (RX_VK_TEX_RESTORE_ABOVE_MB): late in a long session the
@@ -8801,9 +8823,15 @@ void texture_frame(uint64_t completed) {
     // in Kokiri Forest took textures from 2.5 to 3.0 GB in ten seconds, made again at their own size as the memory fell, and the
     // title closed at the floor)
     static const long long restore_fall = (long long)(getenv("RX_VK_TEX_RESTORE_FALL_MB") ? atoll(getenv("RX_VK_TEX_RESTORE_FALL_MB")) : 16) << 20;
-    if (gov ? gov_cap != 32 && gov_cap != 128 && hos_ps5_direct_room() >= above &&
-                  ps5_gov_fall.load(std::memory_order_relaxed) <= restore_fall
-            : hos_ps5_direct_room() > ps5_tex_reserve() / 4 * 5) {
+    const bool restore_all = gov ? gov_cap != 32 && gov_cap != 128 && hos_ps5_direct_room() >= above &&
+                                       ps5_gov_fall.load(std::memory_order_relaxed) <= restore_fall
+                                 : hos_ps5_direct_room() > ps5_tex_reserve() / 4 * 5;
+    // (v0.8.72) those the fast release took off the screen come back first and at their own size, from RX_VK_TEX_CARRIED_MB (96; 0:
+    // off) over the governor's low line, under a cap of 128 too, two a pass
+    static const uint64_t carried_over = (uint64_t)(getenv("RX_VK_TEX_CARRIED_MB") ? std::max(0, atoi(getenv("RX_VK_TEX_CARRIED_MB"))) : 96) << 20;
+    const bool carried_now = gov && carried_over && gov_cap != 32 && hos_ps5_direct_room() >= ps5_gov_low() + carried_over &&
+                             ps5_gov_fall.load(std::memory_order_relaxed) <= restore_fall;
+    if (restore_all || carried_now) {
         int n = 0, live = 0;
         // (Longshot Trinity v44) and one the GPU may still be reading, two a pass at most (RX_VK_TEX_RESTORE_LIVE, 2; 0: none, as
         // before): a texture drawn every frame is always behind the GPU's completed value, so Kokiri Forest's road, in view the
@@ -8813,20 +8841,29 @@ void texture_frame(uint64_t completed) {
         // (v45: twelve a pass with the governor at its own size, six under a cap: 2,800 made small and 1,273 made again in a run.
         // RX_VK_TEX_RESTORE_PASS=<n>: that many at its own size)
         static const int at_full = getenv("RX_VK_TEX_RESTORE_PASS") ? std::max(1, atoi(getenv("RX_VK_TEX_RESTORE_PASS"))) : 12;
-        const int per_pass = gov ? (gov_cap == 0 ? at_full : 6) : 2;
+        const int per_pass = !restore_all ? 2 : gov ? (gov_cap == 0 ? at_full : 6) : 2;
         for (auto it = order.rbegin(); it != order.rend() && n < per_pass; ++it) {
             Texture* tex = it->second;
             if (!tex->pressed || tex->gpu_written || tex->released) continue;
             const bool in_use = tex->last_value > completed;
             if (in_use && (live >= live_max || tex->retiring)) continue;
-            if (gov && !tex_gov::larger(gov_cap, tex->pressed_cap)) continue;
+            bool carried = false;
+            if (carried_now) {
+                std::lock_guard lk(restored_mu);
+                carried = carried_keys.count(carried_key(*tex)) != 0;
+            }
+            if (!carried && (!restore_all || (gov && !tex_gov::larger(gov_cap, tex->pressed_cap)))) continue;
             if (std::any_of(evict.begin(), evict.end(), [&](const Evict& e) { return e.tex == tex; })) continue;
             evict.push_back({tex, false, false, false});
             n++, ps5_restored_n++, live += in_use;
             {
                 std::lock_guard lk(restored_mu);
+                if (carried) {
+                    if (carried_whole.size() > 4096) carried_whole.clear();
+                    carried_whole.insert(carried_key(*tex)), carried_keys.erase(carried_key(*tex));
+                }
                 if (restored_keys.size() > 4096) restored_keys.clear();   // (a bound: the next look at each comes within frames)
-                restored_keys.insert(evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format));
+                restored_keys.insert(carried_key(*tex));
             }
         }
     }

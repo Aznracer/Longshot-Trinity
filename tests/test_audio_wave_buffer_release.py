@@ -60,7 +60,9 @@ static int16_t adpcm_sample(Voice *v, const WB *w, int64_t s) { (void)v; (void)w
     actual.append(helper.block(source, "static void aux_reset("))
     actual.extend(helper.block(source, marker) for marker in (
         "static void put_handle(", "static int get_handle(", "static int voice_index(", "static Voice *voice_of(",
-        "static WB read_wb(", "static int wb_in_guest(", "static void release_wb(", "static int next_source_frame("))
+        "static WB read_wb(", "static int wb_in_guest(", "static void release_wb("))
+    actual.append(source[source.index("enum { STREAM_FED"):source.index("static void starve_fed(")])   # (v0.8.72)
+    actual.extend(helper.block(source, marker) for marker in ("static void starve_fed(", "static int next_source_frame("))
     actual.extend([queue, helper.block(source, "static void apply("), helper.block(source, "static void submit("),
                    helper.block(source, "static void commit(")])
     actual.extend(helper.block(source, "HLE(" + name + ")") for name in (APPEND, RELEASED, COUNT, STATE))

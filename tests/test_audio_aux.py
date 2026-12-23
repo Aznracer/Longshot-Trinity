@@ -35,6 +35,7 @@ def main():
     chunks = [
         source[source.index('#define FRAME'):source.index('/* ---- wave buffers')],
         function(source, 'static void release_wb('),
+        source[source.index('enum { STREAM_FED'):source.index('/* the next source frame of the voice into v->cur')],   # (v0.8.72: starve_fed)
         source[source.index('/* ---- I3DL2 reverb ('):source.index('/* ---- the mixer')],
         source[source.index('/* ---- parameter updates'):source.index("/* The mixer's next deadline.")],
         size_api,

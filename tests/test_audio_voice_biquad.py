@@ -58,6 +58,7 @@ static void release_wb(Voice *voice, uint64_t buffer) { (void)voice; (void)buffe
         actual.append(source[aux_start:source.index("static void aux_ring_reset(")])
         actual.extend(helper.block(source, marker) for marker in (
             "static void aux_ring_reset(", "static void aux_reset("))
+    actual.append(source[source.index("enum { STREAM_FED"):source.index("/* the next source frame of the voice into v->cur")])   # (v0.8.72: starve_fed)
     actual.extend([queue, helper.block(source, "static void apply("), helper.block(source, "static void submit("),
                    helper.block(source, "static void commit("), helper.block(runtime, "A64_WEAK void a64_unimplemented(")])
     for marker in ("static void read_float_biquad(", "static void biquad_frame("):

@@ -114,6 +114,7 @@ typedef struct {
     float split_bq_z[MAX_SPLIT_DESTS][2][MAX_CH][2];
     uint64_t split_bq_epoch[MAX_SPLIT_DESTS][2];
     int dropped;
+    int fed, hungry;                           /* (v0.8.72: the buffers since its start; the frames it wanted one and had none) */
     int source;                                /* the class of the sound it plays (audio_source.h: 0 none), for the controller speaker */
 } Voice;
 
@@ -270,6 +271,22 @@ static void release_wb(Voice *v, uint64_t wb) {
         if (v->nrel_seen) v->nrel_seen--;
     }
     v->rel[v->nrel++] = wb;
+}
+
+/* (Longshot Trinity v0.8.72) The voices the game feeds buffer by buffer (its own mix for the speakers: aal's sound thread) that
+   ran out and were fed again within half a second: a hole in the sound that starts in the game's thread, not in the output's.
+   Counted under the lock, told every 10 s with any (starve_report). A voice of fewer than STREAM_FED buffers is a sound that
+   ended, and one fed again later a new sound on the same voice */
+enum { STREAM_FED = 16, HUNGRY_MOST = 100 };
+static unsigned starve_n, starve_frames, starve_worst;
+static void starve_fed(Voice *v) {   /* (a buffer applied to v) */
+    if (!v->nwb && v->hungry && v->hungry <= HUNGRY_MOST && v->fed >= STREAM_FED && v->state == PLAY_STARTED) {
+        starve_n++, starve_frames += (unsigned)v->hungry;
+        if ((unsigned)v->hungry > starve_worst) starve_worst = (unsigned)v->hungry;
+    }
+    if (v->hungry > HUNGRY_MOST) v->fed = 0;
+    v->hungry = 0;
+    if (v->fed < STREAM_FED) v->fed++;
 }
 
 /* the next source frame of the voice into v->cur; 0 when it ran out of wave buffers */
@@ -620,7 +637,7 @@ static void render_voice(Voice *v) {
     float out[MAX_CH][FRAME];
     int pad[FRAME];
     int any = 0;
-    int last_source = -1, pad_mode = HOS_PAD_SPEAKER_OFF, ocarina = 0;
+    int last_source = -1, pad_mode = HOS_PAD_SPEAKER_OFF, ocarina = 0, hungry = 0;
     /* volumes ramp from the last frame's to the new ones over the frame, as the console's DSP does (a jump clicks) */
     const float vol0 = v->ramp_volume, dvol = (v->volume - v->ramp_volume) / FRAME;
     for (int i = 0; i < FRAME; i++) {
@@ -628,7 +645,7 @@ static void render_voice(Voice *v) {
         while (v->frac >= 1.0) {
             v->frac -= 1.0;
             memcpy(v->prev, v->cur, sizeof v->prev);
-            if (!next_source_frame(v)) memset(v->cur, 0, sizeof v->cur);
+            if (!next_source_frame(v)) memset(v->cur, 0, sizeof v->cur), hungry = 1;
             else any = 1;
         }
         if (speaker_on && v->source != last_source) {
@@ -642,6 +659,7 @@ static void render_voice(Voice *v) {
     }
     if (ocarina) hos_pad_speaker_ocarina_seen();
     v->ramp_volume = v->volume;
+    v->hungry += hungry && v->hungry <= HUNGRY_MOST;
     (void)any;
     /* the biquad filters (transposed direct form II, as the DSP's) */
     for (int f = 0; f < 2; f++) {
@@ -1420,6 +1438,7 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
                 memset(v->prev, 0, sizeof v->prev);
                 memset(v->cur, 0, sizeof v->cur);
                 v->yn1 = v->yn2 = 0;
+                v->fed = v->hungry = 0;
             }
             if (k->i0 == PLAY_STARTED && v->state != PLAY_STARTED) v->snap = 1;
             v->state = k->i0;
@@ -1427,6 +1446,7 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
         case OP_VOICE_APPEND:
             if (v->pending_wb > 0) v->pending_wb--;
             if (v->nwb < MAX_WB) {
+                starve_fed(v);
                 v->wbc[v->nwb] = k->wb;
                 v->wbc[v->nwb].source = k->i0;
                 v->wb[v->nwb++] = k->wbp;
@@ -1600,6 +1620,19 @@ static volatile int renderer_running;
 static volatile int64_t elapsed_frames;
 static HANDLE renderer_thread;
 
+/* (v0.8.72: the mixer's thread, a frame each call) */
+static void starve_report(void) {
+    static int frames;
+    if (++frames < 2000) return;   /* (10 s) */
+    frames = 0;
+    au_lock();
+    const unsigned n = starve_n, all = starve_frames, worst = starve_worst;
+    starve_n = starve_frames = starve_worst = 0;
+    au_unlock();
+    if (n) hos_log("audio: the game fed its own mix late %u times in the last 10 s: %u ms missing over its voices, %u ms at worst", n,
+                   all * 5, worst * 5);
+}
+
 static DWORD WINAPI renderer_main(void *p) {
     (void)p;
     hos_thread_boost(2);
@@ -1631,6 +1664,7 @@ static DWORD WINAPI renderer_main(void *p) {
             memset(pcm, 0, sizeof(int16_t) * FRAME * (size_t)out_channels);
         }
         output_frame(pcm);
+        starve_report();
         elapsed_frames++;
         if (renderer_event) hos_system_event_signal(renderer_event);
     }
