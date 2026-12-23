@@ -449,7 +449,10 @@ pad_light_bar(uint8_t r, uint8_t g, uint8_t b)
 
 /* --------------------------------------------------------------- the sound */
 
-#define AUDIO_GRAIN 256
+/* (Longshot Trinity v0.8.70) 512 frames, 10.7 ms: with 256 the next grain had to be there within 5.3 ms, from a thread at the
+ * game's own priority, and a busy console was later than that now and then: a gap in the sound. HOS_PS5_AUDIO_GRAIN: 256 to
+ * 2048, in steps of 256 (the sizes the port takes) */
+static int audio_grain = 512;
 #define AUDIO_ALREADY_INITIALISED ((int)0x8026000e)
 
 static int32_t audio_port = -1;
@@ -457,15 +460,52 @@ static pthread_t audio_thread;
 static atomic_bool audio_running;
 static audio_fill_fn audio_fill;
 static void *audio_user;
+static atomic_uint audio_late, audio_late_worst;
+
+int scePthreadGetprio(pthread_t thread, int *priority) __attribute__((weak));
+int scePthreadSetprio(pthread_t thread, int priority) __attribute__((weak));
+
+/* (v0.8.70, as Longshot Oberon's PR1 does for its pacing thread) SetThreadPriority only lowers on the console, so the mixer
+ * and the output ran at the game's threads' priority and waited behind them. Both sleep nearly all the time. A lower number
+ * is a higher priority, 256 the highest a title may take. */
+void
+platform_raise_sound_thread(const char *name)
+{
+   const char *e = getenv("HOS_PS5_AUDIO_PRIO");
+   const int steps = e && *e ? atoi(e) : 64;
+   int was = 0;
+   if (steps <= 0 || !scePthreadGetprio || !scePthreadSetprio || scePthreadGetprio(pthread_self(), &was) != 0)
+      return;
+   const int to = was - steps < 256 ? 256 : was - steps;
+   const int r = scePthreadSetprio(pthread_self(), to);
+   say("audio: the %s at priority %d (was %d)%s", name, r == 0 ? to : was, was, r == 0 ? "" : ": not raised");
+}
+
+unsigned
+audio_late_take(unsigned *worst_us)
+{
+   *worst_us = atomic_exchange(&audio_late_worst, 0);
+   return atomic_exchange(&audio_late, 0);
+}
 
 static void *
 audio_main(void *unused)
 {
    (void)unused;
-   static int16_t grain[AUDIO_GRAIN * 2] __attribute__((aligned(64)));
+   static int16_t grain[AUDIO_GRAIN_MAX * 2] __attribute__((aligned(64)));
    unsigned errors = 0;
+   platform_raise_sound_thread("output");
+   double taken = 0.0; /* (when the last grain was taken) */
    while (atomic_load(&audio_running)) {
-      audio_fill(grain, AUDIO_GRAIN, audio_user);
+      audio_fill(grain, audio_grain, audio_user);
+      if (taken > 0.0) { /* (the console plays the grain before this one meanwhile: past its length, nothing was left) */
+         const double us = (now_seconds() - taken) * 1e6;
+         if (us > audio_grain * 1e6 / 48000.0) {
+            atomic_fetch_add(&audio_late, 1);
+            if (us > atomic_load(&audio_late_worst))
+               atomic_store(&audio_late_worst, (unsigned)us);
+         }
+      }
       /* Blocks for one grain: this is what paces the thread. An output that
        * stops taking grains is said once, not left to stall the program. */
       if (sceAudioOutOutput(audio_port, grain) < 0) {
@@ -473,6 +513,7 @@ audio_main(void *unused)
             say("audio: sceAudioOutOutput failed");
          sceKernelUsleep(5000);
       }
+      taken = now_seconds();
    }
    (void)sceAudioOutOutput(audio_port, NULL); /* drain the grain still queued */
    return NULL;
@@ -488,8 +529,19 @@ audio_start(audio_fill_fn fill, void *user)
       say("audio: sceAudioOutInit 0x%08x", (unsigned)init);
       return false;
    }
-   /* The system user's main port: 256 frames, 48 kHz, 16-bit stereo. */
-   audio_port = sceAudioOutOpen(0xff, 0, 0, AUDIO_GRAIN, 48000, 1);
+   const char *want = getenv("HOS_PS5_AUDIO_GRAIN");
+   audio_grain = want && *want ? atoi(want) / 256 * 256 : 512;
+   if (audio_grain < 256)
+      audio_grain = 256;
+   if (audio_grain > AUDIO_GRAIN_MAX)
+      audio_grain = AUDIO_GRAIN_MAX;
+   /* The system user's main port: 48 kHz, 16-bit stereo. */
+   audio_port = sceAudioOutOpen(0xff, 0, 0, (uint32_t)audio_grain, 48000, 1);
+   if (audio_port < 0 && audio_grain != 256) { /* (the size every build before took) */
+      say("audio: a grain of %d frames not taken (0x%08x): 256", audio_grain, (unsigned)audio_port);
+      audio_grain = 256;
+      audio_port = sceAudioOutOpen(0xff, 0, 0, (uint32_t)audio_grain, 48000, 1);
+   }
    if (audio_port < 0) {
       say("audio: sceAudioOutOpen 0x%08x", (unsigned)audio_port);
       audio_port = -1;
@@ -505,7 +557,7 @@ audio_start(audio_fill_fn fill, void *user)
       audio_port = -1;
       return false;
    }
-   say("audio: 48 kHz stereo on port %d", (int)audio_port);
+   say("audio: 48 kHz stereo on port %d, %d frames at a time (HOS_PS5_AUDIO_GRAIN)", (int)audio_port, audio_grain);
    return true;
 }
 

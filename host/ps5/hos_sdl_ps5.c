@@ -168,16 +168,16 @@ int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms) {
     return 0;
 }
 
-/* ---- sound: the platform's thread asks for 256 frames at a time; the game's stream is pulled in its own format and
+/* ---- sound: the platform's thread asks for AUDIO_GRAIN_MAX frames at most at a time; the game's stream is pulled in its own format and
    brought to 48 kHz stereo 16-bit (the first two channels; the game is asked for stereo: hos_sdl_audio_channels) ---- */
 static void (*audio_pull)(void *user, uint8_t *out, int len);
 static void *audio_user;
 static int audio_channels, audio_s16;
 static void audio_fill(int16_t *frames, int count, void *user) {
     (void)user;
-    static uint8_t buf[256 * 8 * 4];
+    static uint8_t buf[AUDIO_GRAIN_MAX * 8 * 4];
     const int frame_bytes = audio_channels * (audio_s16 ? 2 : 4);
-    if (count > 256) count = 256;
+    if (count > AUDIO_GRAIN_MAX) count = AUDIO_GRAIN_MAX;
     audio_pull(audio_user, buf, count * frame_bytes);
     for (int i = 0; i < count; i++)
         for (int c = 0; c < 2; c++) {

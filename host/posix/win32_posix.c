@@ -1812,11 +1812,36 @@ typedef struct {
     int head, count;
     DWORD pos;
     void *audio;
+    DWORD ahead;        /* (v0.8.70: the bytes queued before the sound starts, and starts again after it ran dry; 0: none) */
+    int playing;        /* (that many were there: the queue plays till it is empty) */
+    unsigned dry;       /* (the times it ran dry since the last report, and the silence they and the refills made) */
+    uint64_t silent;
 } WaveOut;
+/* (Longshot Trinity v0.8.70) The console's sound kept a little ahead. The mixer makes 10 ms every 10 ms and the output took each
+   block as it came, so the queue held next to nothing: a mixer a few ms late was a gap in the sound. Now the first 40 ms are
+   gathered before it plays, and again after it ran dry. HOS_PS5_AUDIO_AHEAD_MS (0 to 80; 0: as before). The PC's SDL keeps its own */
+static DWORD wave_ahead(DWORD bytes_a_second) {
+#if defined(__PROSPERO__) || defined(WAVE_AHEAD_TEST)
+    const char *e = getenv("HOS_PS5_AUDIO_AHEAD_MS");
+    const int ms = e && *e ? atoi(e) : 40;
+    return (DWORD)((uint64_t)bytes_a_second * (uint64_t)(ms < 0 ? 0 : ms > 80 ? 80 : ms) / 1000);   /* (nn_audio.c has 100 ms of blocks) */
+#else
+    (void)bytes_a_second;
+    return 0;
+#endif
+}
+/* (under mu) whether the queue may play: always without a cushion, else once it has gathered it */
+static int wave_ready(WaveOut *w) {
+    if (!w->ahead || w->playing) return 1;
+    uint64_t queued = 0;
+    for (int i = 0; i < w->count; i++) queued += w->q[(w->head + i) % 64]->dwBufferLength;
+    return w->playing = queued >= w->pos + (uint64_t)w->ahead;
+}
 static void wave_pull(void *user, uint8_t *out, int len) {
     WaveOut *w = (WaveOut *)user;
     pthread_mutex_lock(&w->mu);
-    while (len > 0 && w->count) {
+    const int ready = wave_ready(w);
+    while (ready && len > 0 && w->count) {
         WAVEHDR *h = w->q[w->head];
         DWORD k = h->dwBufferLength - w->pos;
         if (k > (DWORD)len) k = (DWORD)len;
@@ -1826,6 +1851,11 @@ static void wave_pull(void *user, uint8_t *out, int len) {
             __atomic_store_n(&h->dwFlags, (h->dwFlags & ~(DWORD)WHDR_INQUEUE) | WHDR_DONE, __ATOMIC_RELEASE);
             w->head = (w->head + 1) % 64, w->count--, w->pos = 0;
         }
+    }
+    if (len > 0 && w->ahead) {   /* (behind: gathered again first) */
+        w->dry += w->playing != 0;
+        w->silent += (uint64_t)len;
+        w->playing = 0;
     }
     pthread_mutex_unlock(&w->mu);
     if (len > 0) memset(out, 0, (size_t)len);   /* (behind: silence) */
@@ -1837,6 +1867,7 @@ MMRESULT waveOutOpen(HWAVEOUT *out, UINT device, const WAVEFORMATEX *f, DWORD_PT
     WaveOut *w = (WaveOut *)calloc(1, sizeof *w);
     if (!w) return MMSYSERR_ERROR;
     if (pthread_mutex_init(&w->mu, NULL)) { free(w); return MMSYSERR_ERROR; }
+    w->ahead = wave_ahead(f->nSamplesPerSec * f->nChannels * (f->wBitsPerSample / 8u));
     w->audio = hos_sdl_audio_open(device, (int)f->nSamplesPerSec, (int)f->nChannels, f->wBitsPerSample == 16, 0, wave_pull, w);
     if (!w->audio) {
         pthread_mutex_destroy(&w->mu);
@@ -1863,6 +1894,27 @@ MMRESULT waveOutWrite(HWAVEOUT hw, WAVEHDR *h, UINT size) {
     h->dwFlags = (h->dwFlags & ~(DWORD)WHDR_DONE) | WHDR_INQUEUE;
     w->q[(w->head + w->count) % 64] = h;
     w->count++;
+#ifdef __PROSPERO__
+    {   /* (v0.8.70: every 10 s in which the sound had gaps, how many and where: the mixer late, or the output's own thread) */
+        unsigned audio_late_take(unsigned *worst_us);
+        static uint64_t at;
+        const uint64_t now = GetTickCount64();
+        if (!at) at = now;
+        if (now - at >= 10000) {
+            const unsigned dry = w->dry;
+            const uint64_t silent = w->silent;
+            w->dry = 0, w->silent = 0, at = now;
+            pthread_mutex_unlock(&w->mu);
+            unsigned worst = 0;
+            const unsigned late = audio_late_take(&worst);
+            if (dry || late)
+                fprintf(stderr, "[ps5] sound: gaps in the last 10 s: the mixer late %u times (%.0f ms of silence), the output late "
+                                "%u times (%.1f ms at worst) (HOS_PS5_AUDIO_AHEAD_MS, HOS_PS5_AUDIO_GRAIN)\n", dry,
+                        w->ahead ? (double)silent * 1000.0 / 192000.0 : 0.0, late, worst / 1000.0);
+            return MMSYSERR_NOERROR;
+        }
+    }
+#endif
     pthread_mutex_unlock(&w->mu);
     return MMSYSERR_NOERROR;
 }

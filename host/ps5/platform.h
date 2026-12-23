@@ -109,13 +109,20 @@ void pad_light_bar(uint8_t r, uint8_t g, uint8_t b);
 void pad_player_light_bar(int player, uint8_t r, uint8_t g, uint8_t b);
 
 /* Sound: one 48 kHz output of interleaved stereo 16-bit samples. A thread of
- * its own calls fill for 256 frames at a time and blocks while the console
- * plays them, so fill paces itself and must never wait on the render loop.
+ * its own calls fill for AUDIO_GRAIN_MAX frames at most at a time (512;
+ * HOS_PS5_AUDIO_GRAIN) and blocks while the console plays them, so fill paces
+ * itself and must never wait on the render loop.
  * false when there is no output (the host reference build has none). */
+#define AUDIO_GRAIN_MAX 2048
 typedef void (*audio_fill_fn)(int16_t *frames, int count, void *user);
 bool audio_start(audio_fill_fn fill, void *user);
 /* Stops the thread and closes the output; call it before what fill uses goes. */
 void audio_stop(void);
+/* (Longshot Trinity v0.8.70) The grains handed over later than the one before lasted, a gap in the sound, since the last
+ * call, and the longest such time in microseconds. */
+unsigned audio_late_take(unsigned *worst_us);
+/* The calling thread's priority raised by HOS_PS5_AUDIO_PRIO of the kernel's steps (64; 0: left as it is). */
+void platform_raise_sound_thread(const char *name);
 
 #ifdef __cplusplus
 }

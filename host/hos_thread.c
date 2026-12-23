@@ -175,6 +175,9 @@ void hos_thread_boost(int level) {
     static int off = -1;
     if (off < 0) off = env_on("HOS_NO_PRIORITIES");
     if (!off) SetThreadPriority(GetCurrentThread(), level >= 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL);
+#elif defined(__PROSPERO__)   /* (v0.8.70: the sound's mixer, the only caller at 2; host/ps5/platform.c) */
+    void platform_raise_sound_thread(const char *name);
+    if (level >= 2) platform_raise_sound_thread("mixer");
 #else
     (void)level;
 #endif
