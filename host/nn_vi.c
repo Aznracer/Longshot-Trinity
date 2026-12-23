@@ -26,7 +26,8 @@ static int fps_max(void);   /* (below: HOS_FPS_MAX) */
    the console takes its 119.88 Hz mode (host/ps5/hos_sdl_ps5.c), so the cap of 40 is three of its refreshes, 25.025 ms, not 25: paced
    that much faster than the screen shows them, the frames filled the swapchain's queue and each waited behind two or three others
    (Oberon measured ~30 ms less delay at 59.94 Hz). A cap that is a whole number of refreshes, within half a percent, takes that many
-   of them (40 and 60 and 120 at 119.88; 30 and 60 at 59.94); any other cap, and HOS_VI_SCREEN_RATE=0, its round period */
+   of them (40 and 60 and 120 at 119.88; 30 and 60 at 59.94); any other cap its round period. v0.8.74: with HOS_VI_SCREEN_RATE=1 only,
+   the round period otherwise, as v0.8.66, whose sound had no stutter */
 #ifdef __PROSPERO__
 int hos_sdl_refresh_mhz(void *window);
 #endif
@@ -34,7 +35,7 @@ static int64_t period_of(int fps) {
     if (fps <= 0) fps = 60;
 #ifdef __PROSPERO__
     static int on = -1, told;
-    if (on < 0) on = !(getenv("HOS_VI_SCREEN_RATE") && atoi(getenv("HOS_VI_SCREEN_RATE")) == 0);
+    if (on < 0) on = getenv("HOS_VI_SCREEN_RATE") && atoi(getenv("HOS_VI_SCREEN_RATE")) != 0;
     const int64_t mhz = hos_sdl_refresh_mhz(NULL);
     if (on && mhz > 0) {
         const int64_t n = (mhz + (int64_t)fps * 500) / ((int64_t)fps * 1000);   /* (refreshes a frame, rounded) */
@@ -658,9 +659,9 @@ static void realtime_step(int64_t now) {
     }
     /* (Longshot Trinity v0.8.73, as PC Longshot 4.3's #4387) A frame over 1/15 s steps 1/15 s, the most a step takes, and leaves the
        average alone, which starts again after it: one of 200 ms at 40 fps gave the four after it a step of 60 ms each for their 25,
-       2.4 times the game's speed. HOS_REALTIME_STALL=0: averaged, as before */
+       2.4 times the game's speed. v0.8.74: with HOS_REALTIME_STALL=1 only; averaged otherwise, as v0.8.66 */
     static int stall_on = -1;
-    if (stall_on < 0) stall_on = env_on_or("HOS_REALTIME_STALL", 1);
+    if (stall_on < 0) stall_on = env_on_or("HOS_REALTIME_STALL", 0);
     const int stall = stall_on && dt > 4.0 / 60.0;
     if (stall) count = next = 0;
     samples[next++ % window] = dt;

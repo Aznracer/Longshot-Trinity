@@ -451,8 +451,8 @@ pad_light_bar(uint8_t r, uint8_t g, uint8_t b)
 
 /* (Longshot Trinity v0.8.70) 512 frames, 10.7 ms: with 256 the next grain had to be there within 5.3 ms, from a thread at the
  * game's own priority, and a busy console was later than that now and then: a gap in the sound. HOS_PS5_AUDIO_GRAIN: 256 to
- * 2048, in steps of 256 (the sizes the port takes) */
-static int audio_grain = 512;
+ * 2048, in steps of 256 (the sizes the port takes). v0.8.74: 256 unless set, as v0.8.66 */
+static int audio_grain = 256;
 #define AUDIO_ALREADY_INITIALISED ((int)0x8026000e)
 
 static int32_t audio_port = -1;
@@ -472,7 +472,7 @@ void
 platform_raise_sound_thread(const char *name)
 {
    const char *e = getenv("HOS_PS5_AUDIO_PRIO");
-   const int steps = e && *e ? atoi(e) : 64;
+   const int steps = e && *e ? atoi(e) : 0;   /* (v0.8.74: left alone unless set, as v0.8.66; it was 64) */
    int was = 0;
    if (steps <= 0 || !scePthreadGetprio || !scePthreadSetprio || scePthreadGetprio(pthread_self(), &was) != 0)
       return;
@@ -530,7 +530,7 @@ audio_start(audio_fill_fn fill, void *user)
       return false;
    }
    const char *want = getenv("HOS_PS5_AUDIO_GRAIN");
-   audio_grain = want && *want ? atoi(want) / 256 * 256 : 512;
+   audio_grain = want && *want ? atoi(want) / 256 * 256 : 256;
    if (audio_grain < 256)
       audio_grain = 256;
    if (audio_grain > AUDIO_GRAIN_MAX)

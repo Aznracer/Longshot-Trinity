@@ -620,7 +620,8 @@ Pool* pool_of(uint64_t guest, uint64_t size);
 VkDeviceAddress buffer_address(VkBuffer buffer);
 }   // namespace
 /// (Longshot Trinity v0.8.69) What memory_table_cover's reads of the table cost: the PC measured ~160 ns an entry where the table is
-/// in memory the CPU does not cache, and keeps a copy there (#4427), up to 32 MB: more than the console gives away unmeasured
+/// in memory the CPU does not cache, and keeps a copy there (#4427), up to 32 MB: more than the console gives away unmeasured.
+/// Measured with RX_VK_TABLE_COST=1 only (v0.8.74: the measuring is two clock reads a check)
 static void table_look_note(uint64_t pages, uint64_t ns) {
     static std::atomic<uint64_t> looks{0}, entries{0}, spent{0};
     const uint64_t p = entries.fetch_add(pages, std::memory_order_relaxed) + pages, t = spent.fetch_add(ns, std::memory_order_relaxed) + ns;
@@ -659,9 +660,10 @@ TableCover memory_table_cover(uint64_t gpu, uint64_t n, uint64_t address) {
     }
     runs.insert(runs.end(), table_pending.begin(), table_pending.end());
     const auto look = [&](uint64_t lo, uint64_t hi) {
-        const auto t0 = std::chrono::steady_clock::now();
+        static const bool cost = getenv("RX_VK_TABLE_COST") && atoi(getenv("RX_VK_TABLE_COST")) != 0;
+        const auto t0 = cost ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         const PageCover k = page_table_cover(guest_pages, runs.data(), runs.size(), lo, hi - lo, address + (lo - gpu));
-        table_look_note(k.pages, (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        if (cost) table_look_note(k.pages, (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         c.pages += k.pages, c.wrong += k.wrong, c.conflicts += k.conflicts, c.outside |= k.outside;
         looked = true;
     };

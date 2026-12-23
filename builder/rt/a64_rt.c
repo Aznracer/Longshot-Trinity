@@ -300,7 +300,7 @@ uint32_t recomp_stxp(GuestContext *c, uint64_t addr, uint32_t size, uint64_t lo,
 
 void recomp_clrex(GuestContext *c) { c->excl_valid = 0; }
 
-/* ---- CNTPCT_EL0: the 31.25 MHz counter ------------------------------------------------------------------------ */
+/* ---- CNTPCT_EL0: the 19.2 MHz counter ------------------------------------------------------------------------- */
 A64_WEAK uint64_t a64_cntpct_host(void) {
 #if defined(_WIN32)
     static LARGE_INTEGER base;
@@ -311,7 +311,7 @@ A64_WEAK uint64_t a64_cntpct_host(void) {
         QueryPerformanceFrequency(&f);
         QueryPerformanceCounter(&b);
         base = b;
-        __atomic_store_n(&mult, (31250000ULL << 32) / (uint64_t)f.QuadPart, __ATOMIC_RELEASE);
+        __atomic_store_n(&mult, (19200000ULL << 32) / (uint64_t)f.QuadPart, __ATOMIC_RELEASE);
     }
     QueryPerformanceCounter(&now);
     const uint64_t d = (uint64_t)(now.QuadPart - base.QuadPart);
@@ -322,7 +322,7 @@ A64_WEAK uint64_t a64_cntpct_host(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     const uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
     if (!base) base = ns;
-    return (ns - base) / 32;
+    return (ns - base) * 192ULL / 10000ULL;
 #endif
 }
 

@@ -6808,19 +6808,15 @@ uint64_t present_id_next(VkSwapchainKHR sc, uint64_t floor = 0) {
 // (v0.8.68, from Longshot Oberon 4.0.2's QL1) The swapchain's queue kept short. With HOS_PS5_HZ=120 the console's screen runs at
 // 119.88 Hz, and frame generation's pacing thread presented as fast as it made frames: the swapchain's queue filled, and each frame
 // waited behind two or three others to be shown (Oberon at 59.94 Hz: ~30 ms of input delay; host/nn_vi.c QL1 matches the caps to
-// the screen too). With VK_KHR_present_wait each of its presents first waits until at most RX_VK_ANTILAG_QUEUE (0 on the console:
-// none; 1, 2; off: as before) of the presents before it are still waiting for the screen. FIFO only; not with NVIDIA Reflex's ids
+// the screen too). With VK_KHR_present_wait each of its presents first waits until at most RX_VK_ANTILAG_QUEUE (0: none;
+// 1, 2; unset or off: as before) of the presents before it are still waiting for the screen. FIFO only; not with NVIDIA Reflex's ids
 // on present_out's presents. The presenter thread's presents share the ids (present_id_next) and wait for their own as before. A
 // driver whose waits never end turns it off after three waits given up (50 ms each)
 int present_queue_limit() {
     static const int limit = [] {
         const char* e = getenv("RX_VK_ANTILAG_QUEUE");
         if (e && *e) return e[0] >= '0' && e[0] <= '9' ? std::clamp(atoi(e), 0, 2) : -1;   // (off, no, false: -1)
-#ifdef __PROSPERO__
-        return 0;   // (Oberon's QL1b: 0, as its user ran it)
-#else
-        return -1;
-#endif
+        return -1;   // (v0.8.74: on the console too, as v0.8.66; v0.8.68 to v0.8.73 had Oberon's QL1b there, 0)
     }();
     return limit;
 }

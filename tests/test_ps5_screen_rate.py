@@ -3,11 +3,11 @@
 
 1. host/nn_vi.c period_of compiled with the console's branch beside stand-ins for the screen's refresh and the log: a cap that is
    a whole number of the screen's refreshes (within half a percent) takes that many of them (40 at 119.88 Hz: 25.025 ms; 30 and
-   60 at 59.94), any other its round period, HOS_VI_SCREEN_RATE=0 the round periods; the three places that paced by
+   60 at 59.94), any other its round period, HOS_VI_SCREEN_RATE unset the round periods (v0.8.74); the three places that paced by
    1000000000 / fps_max() now pace by it.
 2. gpu/vk: present_out gives its presents ids, the presenter thread's from the same count (present_id_next: a swapchain's ids go
    up across both); frame generation's pacing thread waits for room before each present (present_wait_room); RX_VK_ANTILAG_QUEUE
-   0 by default on the console only."""
+   off by default (v0.8.74)."""
 import re
 import subprocess
 import sys
@@ -43,6 +43,7 @@ static void want(int mhz, int fps, int64_t ns) {
     if (got != ns) printf("%d Hz/1000, cap %d: %lld ns, want %lld\n", mhz, fps, (long long)got, (long long)ns), bad++;
 }
 int main(void) {
+    setenv("HOS_VI_SCREEN_RATE", "1", 1);
     want(119880, 40, 3 * 1000000000000LL / 119880);   /* 25.025 ms */
     want(119880, 60, 2 * 1000000000000LL / 119880);
     want(119880, 120, 1000000000000LL / 119880);
@@ -66,9 +67,8 @@ int hos_sdl_refresh_mhz(void *w) { (void)w; return 119880; }
 static void hos_log(const char *f, ...) { (void)f; }
 FN
 int main(void) {
-    setenv("HOS_VI_SCREEN_RATE", "0", 1);
     const int64_t got = period_of(40);
-    if (got != 25000000) { printf("HOS_VI_SCREEN_RATE=0: %lld\n", (long long)got); return 1; }
+    if (got != 25000000) { printf("HOS_VI_SCREEN_RATE unset: %lld\n", (long long)got); return 1; }
     printf("ok\n");
     return 0;
 }
@@ -113,8 +113,8 @@ def main():
     if "std::max(present_ids.last + 1, floor)" not in nid or "std::lock_guard" not in nid:
         bad.append("present_id_next: ids that may not go up, or without its lock")
     lim = body(rp, "int present_queue_limit() {")
-    if not re.search(r"#ifdef __PROSPERO__\s*return 0;[^\n]*\n#else\s*return -1;", lim):
-        bad.append("RX_VK_ANTILAG_QUEUE: 0 on the console and off elsewhere by default")
+    if not re.search(r"\n\s*return -1;[^\n]*\n\s*\}\(\);", lim) or "__PROSPERO__" in lim:
+        bad.append("RX_VK_ANTILAG_QUEUE: not off by default (v0.8.74)")
     fg = (ROOT / "gpu" / "vk" / "vk_framegen.cpp").read_text()
     m = re.search(r"while \(now_ns\(\) < due\) SwitchToThread\(\);\s*present_wait_room\(\);", fg)
     if not m or fg.index("present_commit(s.pending[k])") < m.start():

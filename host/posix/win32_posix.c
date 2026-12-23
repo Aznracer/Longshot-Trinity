@@ -1819,11 +1819,12 @@ typedef struct {
 } WaveOut;
 /* (Longshot Trinity v0.8.70) The console's sound kept a little ahead. The mixer makes 10 ms every 10 ms and the output took each
    block as it came, so the queue held next to nothing: a mixer a few ms late was a gap in the sound. Now the first 40 ms are
-   gathered before it plays, and again after it ran dry. HOS_PS5_AUDIO_AHEAD_MS (0 to 80; 0: as before). The PC's SDL keeps its own */
+   gathered before it plays, and again after it ran dry. HOS_PS5_AUDIO_AHEAD_MS (0 to 80; v0.8.74: 0 unless
+   set, as v0.8.66). The PC's SDL keeps its own */
 static DWORD wave_ahead(DWORD bytes_a_second) {
 #if defined(__PROSPERO__) || defined(WAVE_AHEAD_TEST)
     const char *e = getenv("HOS_PS5_AUDIO_AHEAD_MS");
-    const int ms = e && *e ? atoi(e) : 40;
+    const int ms = e && *e ? atoi(e) : 0;
     return (DWORD)((uint64_t)bytes_a_second * (uint64_t)(ms < 0 ? 0 : ms > 80 ? 80 : ms) / 1000);   /* (nn_audio.c has 100 ms of blocks) */
 #else
     (void)bytes_a_second;

@@ -71,14 +71,16 @@ static long run(const char *ahead, int stall, unsigned *dry, long *order) {
 int main(void) {
     unsigned dry;
     long order = 0;
-    const long before = run("0", 0, &dry, &order);
-    const long with = run(NULL, 0, &dry, &order);
+    const long before = run(NULL, 0, &dry, &order);
+    const long with = run("40", 0, &dry, &order);
     printf("a block late now and then: %.1f ms of gaps as before, %.1f ms with 40 ms ahead (dry %u times)\n", before / 48.0, with / 48.0, dry);
     if (!before || with || dry || order) return 1;
     const long stall = run("40", 60, &dry, &order);
     printf("a 60 ms stall: %.1f ms of gaps, dry %u times\n", stall / 48.0, dry);
     if (!stall || stall > 100 * 48 || dry != 1 || order) return 1;
     unsetenv("HOS_PS5_AUDIO_AHEAD_MS");
+    if (wave_ahead(192000) != 0) return 1;   /* (v0.8.74: none unless asked for, as v0.8.66) */
+    setenv("HOS_PS5_AUDIO_AHEAD_MS", "40", 1);
     if (wave_ahead(192000) != 7680) return 1;
     setenv("HOS_PS5_AUDIO_AHEAD_MS", "500", 1);
     if (wave_ahead(192000) != 15360) return 1;
@@ -110,6 +112,8 @@ def main():
             raise SystemExit("FAIL: audio_start has no: " + need)
     if 'platform_raise_sound_thread("output");' not in plat[plat.index("\naudio_main("):plat.index("\naudio_start(")]:
         raise SystemExit("FAIL: the output's thread keeps the game's priority")
+    if "static int audio_grain = 256;" not in plat or "atoi(e) : 0;" not in plat or "/ 256 * 256 : 256;" not in start:
+        raise SystemExit("FAIL: the output's block and priority are not v0.8.66's by default")
     boost = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     boost = boost[boost.index("void hos_thread_boost(int level) {"):]
     if 'if (level >= 2) platform_raise_sound_thread("mixer");' not in boost[:boost.index("\n}\n")]:
@@ -117,7 +121,7 @@ def main():
     sdl = (ROOT / "host/ps5/hos_sdl_ps5.c").read_text(encoding="utf-8")
     if "static uint8_t buf[AUDIO_GRAIN_MAX * 8 * 4];" not in sdl or "count > AUDIO_GRAIN_MAX" not in sdl:
         raise SystemExit("FAIL: audio_fill's buffer is not the largest grain's")
-    print("PASS: the console's sound is kept ahead, and its threads raised")
+    print("PASS: the console's sound as v0.8.66 by default, kept ahead and its threads raised when asked")
 
 
 if __name__ == "__main__":
