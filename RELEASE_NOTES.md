@@ -7,6 +7,15 @@
 - Fixed: preparing shaders on a slow computer or disk could be stopped as if the graphics driver were stuck (from PC Longshot)
 - For Lossless Scaling frame generation, put your own `Lossless.dll` in `/data/longshottrinity/lossless/`, then choose it under **Frame generation by** in the menu. It isn't included
 
+**Upgrading from v0.8.84 or later**
+- Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
+- Keep your shaders: they have not changed. Leave `cache/` and `radv-shader-cache/` where they are
+- Your saves (`user/`) and settings stay as they are
+
+**First time, or from Longshot Plus**
+- Back up `user/` and `longshot_env.txt` from `/data/homebrew/PPSA99198/`, then copy the whole folder the builder made there
+- Shaders: tick **Prepare shaders on this computer** before you build (experimental, PS5 Pro) and copy `cache/` and `radv-shader-cache/` with the rest. Or leave it, and the PS5 makes them at its first start, about an hour
+
 **Builders** (you need your own copy of the game)
 - Windows: the windows-x64 zip
 - Linux: the AppImage

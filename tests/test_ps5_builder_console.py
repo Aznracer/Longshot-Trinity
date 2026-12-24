@@ -115,11 +115,19 @@ def main():
             (built / name).write_bytes(b"" if name.endswith("empty") else name.encode() * 5000)
         ftp = saves.console.connect("127.0.0.1", server.port)
         seen = []
-        saves.console.send_folder(ftp, str(built), "/data/homebrew/PPSA99198", ("eboot.bin", "sce_sys/param.json"), lambda a, b: seen.append((a, b)))
+        saves.console.send_folder(ftp, str(built), "/data/homebrew/PPSA99198", ("eboot.bin", "sce_sys/param.json"),
+                                  progress=lambda a, b: seen.append((a, b)))
         saves.console.close(ftp)
         check(game.tree(ps5 / "data" / "homebrew" / "PPSA99198") == game.tree(built), "the title folder is sent whole")
         check([a for c, a in server.log if c == "STOR"][-2:] == ["/data/homebrew/PPSA99198/eboot.bin", "/data/homebrew/PPSA99198/sce_sys/param.json"], "what starts it goes last")
         check(seen[-1][0] == seen[-1][1] == sum(len(d) for d in game.tree(built).values()), "the progress ends at the whole")
+        settings = ps5 / "data" / "homebrew" / "PPSA99198" / "longshot_env.txt"
+        for text in (b"the builder's", b"another build's"):   # (a first send, then an update: the player's settings stay)
+            (built / "longshot_env.txt").write_bytes(text)
+            ftp = saves.console.connect("127.0.0.1", server.port)
+            saves.console.send_folder(ftp, str(built), "/data/homebrew/PPSA99198", keep=("longshot_env.txt",))
+            saves.console.close(ftp)
+            check(settings.read_bytes() == b"the builder's", "the settings are sent once, then kept")
         app = (ROOT / "ps5" / "builder" / "app.py").read_text(encoding="utf-8")
         check("saves.console.send_folder(ftp, self.folder" in app and "STOR" not in app, "the window sends with it")
         # a save, from everything a player has, taken in by the game's own code

@@ -97,13 +97,17 @@ def read(ftp, path):
     return data.getvalue()
 
 
-def send_folder(ftp, folder, root, last=(), progress=lambda sent, total: None, said=lambda text: None):
-    """folder's files into root on the console, the ones named in last at the end"""
+def send_folder(ftp, folder, root, last=(), keep=(), progress=lambda sent, total: None, said=lambda text: None):
+    """folder's files into root on the console, the ones named in last at the end; one named in keep only where there is none"""
+    there = {n for n, _ in listing(ftp, root) or ()} & set(keep)
+    for n in sorted(there):
+        said("the console's own %s is kept" % n)
     files = []
     for base, _, names in os.walk(folder):
         for n in names:
             p = os.path.join(base, n)
             files.append((p, os.path.relpath(p, folder).replace(os.sep, "/")))
+    files = [f for f in files if f[1] not in there]
     files.sort(key=lambda f: (f[1] in last, f[1]))
     total = sum(os.path.getsize(p) for p, _ in files)
     sent, made = 0, set()

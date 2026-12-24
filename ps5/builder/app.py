@@ -128,6 +128,7 @@ class Sender(QThread):
             title = os.path.basename(self.folder.rstrip("/\\"))
             ftp = saves.console.connect(self.host, self.port, self.said.emit)
             saves.console.send_folder(ftp, self.folder, "/data/homebrew/" + title, ("eboot.bin", "sce_sys/param.json"),
+                                      ("longshot_env.txt",),   # (the player's settings: the builder's are a first start's)
                                       lambda sent, total: self.progress.emit(sent >> 10, max(1, total >> 10)), self.said.emit)
             saves.console.close(ftp)
             self.ended.emit("")

@@ -69,6 +69,9 @@ Without the file, MihawkGen makes the frames.
 
 **Never share the folder the builder makes:** it is made from your game.
 
+**Updating:** each [release](https://github.com/Aznracer/Longshot-Trinity/releases) says what to replace: usually only `eboot.bin` in
+`/data/homebrew/PPSA99198/`, and the shaders (`cache/` and `radv-shader-cache/`, same place) when they changed.
+
 **Back up `user/` in the title folder before you update:** it holds your saves. The builder's **Back up my saves** copies them.
 
 More: [the PS5 port](docs/PS5.md), [the port's working notes](ps5/README.md), and

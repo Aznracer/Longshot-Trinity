@@ -36,7 +36,8 @@ A job that failed or found no machine is run again alone, within the 3 days the 
 workflow of the day it first ran: to finish a release with today's, Run workflow with **Finish a release** ticked makes the four
 again for `VERSION`'s release and attaches them in place of what is there.
 
-To make one: write the version's text in `RELEASE_NOTES.md` (its first line `# ` and what `VERSION` says), push, then Actions >
+To make one: write the version's text in `RELEASE_NOTES.md` (its first line `# ` and what `VERSION` says, and the
+**Upgrading** part `python3 ps5/tools/upgrade_note.py <the last version>` prints), push, then Actions >
 Builder release > Run workflow, with **Publish a release** ticked. Not ticked, nothing is published and the packages are kept as
 the run's artifacts: a rehearsal. No game file is used anywhere in it.
 
