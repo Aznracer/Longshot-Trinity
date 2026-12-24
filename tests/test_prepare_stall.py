@@ -74,6 +74,7 @@ struct NvnState { int unused = 0; };
 struct Targets {};
 struct PipeNote { uint64_t key, prog, variant; uint32_t topo; NvnState s; };
 struct Program { uint64_t key; uint64_t variant; bool mesh = false, fallback = false; };
+struct BorrowTplGuard { const Program& p; ~BorrowTplGuard() { (void)p; } };   // (vk_draw.cpp: the borrowed program's update templates)
 // (the prediction's own parts, beside the stall guard: its counts, the unfinished-run marker, the sample, the driver cache's size,
 // the pool's size, and the duplicate check's key, one per note here (each note its own pipeline))
 struct PredictCounts { size_t vertex_types = 0, output_types = 0, variants_unfit = 0, notes_unfit = 0, refit = 0; };
@@ -235,6 +236,8 @@ bool prepare_compiling() {
     return compiling;
 }
 bool prepare_long_compiles() { return long_compiles; }
+static std::atomic<bool> saving{false};
+bool prepare_saving() { return saving; }
 std::string skipped_path() { return std::getenv("FIXTURE_SKIPPED"); }
 '''
 
@@ -260,6 +263,15 @@ int main(int argc, char** argv) {
     if (c == "compiling") {   // (the count stands, but the driver's compiles end: a compute program's variants, one worker each)
         prepare_moved(0, 5, 100);
         for (int i = 0; i < 25; i++) prepare_compiled_seen(), Sleep(300);
+        return 0;
+    }
+    if (c == "reads-quietly") {   // (PC #4637: the prediction reads every kept program before its first count and first line)
+        prepare_moved(1, 0, 0);
+        for (int i = 0; i < 25; i++) prepare_compiled_seen(), Sleep(300);
+        return 0;
+    }
+    if (c == "save-in-step") {   // (and the noted pipelines' step writes the pipeline cache itself, its count standing at its end)
+        prepare_moved(2, 10, 10), saving = true, Sleep(7000), prepare_compiled_seen(), saving = false;
         return 0;
     }
     if (c == "ends-between-reads") {
@@ -370,6 +382,8 @@ def check_watchdog(cxx, tmp):
              []),
             ("moving", 0, ["still working on the shader programs"], ["STOPPED", "waiting:"]),
             ("compiling", 0, [], ["STOPPED", "waiting:"]),
+            ("reads-quietly", 0, ["still working on the predicted pipelines"], ["STOPPED", "waiting:"]),
+            ("save-in-step", 0, ["still writing the pipeline cache's save", "this is the disk"], ["STOPPED", "waiting:"]),
             # (a compile under way that uses no CPU: stuck, stopped at the ordinary limit, as before, on every driver)
             ("stuck-compile", 4, ["Stopped at 4 s", "STOPPED: nothing moved for 4 s"], ["a CPU busy", "Stopped at 12 s"]),
             ("busy-compile", 4, ["Stopped at 12 s", "which is compiling (a CPU busy)", "STOPPED: nothing moved for 12 s"],
@@ -407,6 +421,13 @@ def check_watchdog(cxx, tmp):
 
 def check_sources():
     main = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
+    # (PC #4637: the steps with no count of their own, or one that stands for long, tell the watchdog of each item that ends)
+    code = {n: (ROOT / "gpu/vk" / n).read_text(encoding="utf-8") for n in ("vk_draw.cpp", "vk_progcache.cpp")}
+    for file, where in (("vk_draw.cpp", "    VkResult end(VkResult r) {"), ("vk_draw.cpp", "    const auto report_done = [&] {"),
+                        ("vk_draw.cpp", "void state_list_prepare("), ("vk_progcache.cpp", "size_t program_cache_load_some("),
+                        ("vk_progcache.cpp", "void program_cache_each(")):
+        if "prepare_compiled();" not in block(code[file], where):
+            raise SystemExit("the watchdog is not told of what ends in " + where.strip())
     only = main[main.index("if (prepare_only()) {"):]
     only = only[:only.index("\n        return true;\n    }\n")]
     for need, why in (("prepare_watchdog();", "the --prepare-shaders run has no watchdog"),

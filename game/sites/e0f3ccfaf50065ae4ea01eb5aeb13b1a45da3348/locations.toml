@@ -1526,6 +1526,13 @@ signature_offset = 0x7c
 signature = "d63f0100 9100c280 9429de57 91002260 9429de55"
 guards = [{ offset = 0x5c, signature = "9100c280 9429de5c" }]
 
+# f_8119d100, the set-up of the text flags' containers. A dozen other kinds of flag have the same code: only the list's allocator
+# it calls, f_8119d200 (88 bytes a change), tells it from theirs.
+[[site]]
+name = "flags.textSetUp"
+function = "f_8119d100"
+fingerprint = { calls = ["f_8119d200"], words = "b900381f 2a0403f4 aa0103f6 aa0003f3" }   # (str wzr, [x0, #0x38]; mov w20, w4; mov x22, x1; mov x19, x0)
+
 [[site]]
 name = "foliage.impostorFlags"
 function = "f_80587c80"

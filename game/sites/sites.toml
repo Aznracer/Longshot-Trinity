@@ -1448,6 +1448,14 @@ shape = "data"
 thread = "worker"
 args = ["x20:ptr:box"]
 
+# The text flags' list of a frame's changes made longer (PC Longshot #4640; Longshot Trinity v0.8.88).
+[[site]]
+name = "flags.textSetUp"
+doc = "A container of text flags is about to be set up (w3 the changes a frame's list holds, w4 the flags its ring tells of): the callback may raise both"
+shape = "data"
+thread = "worker"
+args = ["w3:u32:changes", "w4:u32:told"]
+
 [[site]]
 name = "foliage.impostorFlags"
 doc = "Build the performance-mode foliage flags while preserving the scene's impostor transition setting"

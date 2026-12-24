@@ -679,6 +679,20 @@ int hos_site_fixed_scale_flags(Ctx *A64_NOESC c) {
     return 0;
 }
 
+/* flags.textSetUp (PC Longshot #4640, its #4380): the game keeps the text flags changed in a frame in a list of 96, and stops itself
+   when one more comes. Leaving the Trial of the Hero puts the whole pouch back in one frame, one to three changes a thing: a very
+   full pouch filled the list, and the game closed before the win was saved. Room for 640, more than every kind of thing the pouch
+   can hold (183) with three each: 50 KB of the 3 MB free in the flags' own heap. 0 (no list) and a negative length (worked out from
+   the flags) are left as they are */
+int hos_site_flags_text_set_up(Ctx *A64_NOESC c) {
+    enum { ROOM = 640 };
+    for (int r = 3; r <= 4; r++) {
+        const int32_t asked = (int32_t)c->x[r];
+        if (asked > 0 && asked < ROOM) c->x[r] = ROOM;
+    }
+    return 0;
+}
+
 uint64_t hos_oot_ocb_pick(Ctx *c, uint64_t mgr, uint64_t chosen);   /* (game/oot_ocb_hold.c: HOS_OCB_HOLD_MS) */
 
 /* preload.choice (before the update's test of its choice, tbnz w21, #31): x21 = the unit the update goes on with, the

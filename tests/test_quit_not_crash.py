@@ -100,6 +100,7 @@ void precompile_built_write(size_t n, uint64_t) {
 }
 void precompile_built_whole() {}
 void pcache_init() {}
+void prepare_compiled() {}   // (vk_main.cpp: the preparation's watchdog, which has none to tell here)
 void driver_env_note() {}   // (vk_draw.cpp: a completed build records its driver environment; nothing to record here)
 void pipeline_cache_save(bool) {}
 std::atomic<bool> prepare_saving_now{false};   // (vk_draw.cpp, main's #721: precompile_warm says its pipeline cache save is under way)
