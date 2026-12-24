@@ -2820,6 +2820,23 @@ namespace {
 struct {
     int64_t at_pass_end = 0, ceiling = 0;
 } part_st;
+/// (Longshot Trinity v0.8.77, RX_VK_PART_ADAPTIVE=5: PartFeedback; replay_mu) The step of the ramp a part takes, by the recordings the
+/// GPU still has. Only submits made or held count (note_seq_sent); without the hand-off by part they were made on this thread
+int feedback_index(uint64_t part, int parts) {
+    static part_adaptive_fast::PartFeedback feedback;
+    return feedback.choose(part, parts, [](uint64_t& sent, uint64_t& done) {
+        if (!rec_timeline) return false;
+        sent = rec::parts_wanted() ? rec_seq_sent.load(std::memory_order_acquire) : rec_seq;
+        // (the driver's own call: a look at the count needs no boundary of the recorder's)
+        return (::vkx::vkGetSemaphoreCounterValue)(dev.device, rec_timeline, &done) == VK_SUCCESS;
+    });
+}
+/// The draws or dispatches the part being recorded needs before it may end. (Apart from maybe_split, whose shape the play profile knows.
+/// Asked at each draw: the GPU is looked at once a part, and only by one that is long enough to end)
+[[gnu::always_inline]] inline int64_t part_need(int mode, int64_t first, int64_t min, int64_t max, bool ramp) {
+    const bool look = mode == 5 && rec_cur && rec_parts >= 2 && rec_parts + 1 < kMaxParts && part_work + 1 >= min && !dump_on();
+    return part_adaptive_fast::part_threshold(look ? feedback_index(rec_cur->part, rec_parts) : rec_parts, first, min, max, ramp || mode == 5);
+}
 void maybe_split(VkCommandBuffer& cmd) {
     static const int64_t kPartMin = std::max<int64_t>(1, env_int("RX_VK_PART_MIN", 120)),
                          kPartMax = std::max<int64_t>(kPartMin, env_int("RX_VK_PART_MAX", 512));
@@ -2828,7 +2845,7 @@ void maybe_split(VkCommandBuffer& cmd) {
     // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other. An RX 580 was even with it, 19 Nov)
     static const int64_t kPartFirst = std::clamp<int64_t>(env_int("RX_VK_PART_FIRST", 32), 0, kPartMin);
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
-    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 1);
+    const int64_t need = part_need(mode, kPartFirst, kPartMin, kPartMax, mode == 1);
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
@@ -8509,7 +8526,10 @@ void do_program_released(const nvn_prog* p) {
 // waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized textures and programs
 // are queued too, in order with the work that may still use them.
 enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEASED, JOB_REGISTER_TEXTURE, JOB_REGISTER_SAMPLER,
-               JOB_EVENT_SIGNAL, JOB_MOVES_LINE, JOB_TEXTURE_MOVED };
+               JOB_EVENT_SIGNAL };
+/// (longshot, RX_VK_TEX_MOVES) Job::moves: a sampler's job that is one of the moves' instead (sampler_job). Not kinds of their own:
+/// the shape of replay_thread_main is the play profile's (v0.8.77)
+enum MoveKind { NO_MOVE, JOB_MOVES_LINE, JOB_TEXTURE_MOVED };
 struct Job {
     JobKind kind;
     std::vector<uint64_t> handles;
@@ -8522,6 +8542,7 @@ struct Job {
     uint64_t ev_gpu = 0;        // (a CPU signal: the event and its value)
     uint32_t ev_value = 0;
     uint64_t value = 0;         // (a submit's or present's timeline value: its fence, handed out as it came)
+    MoveKind moves = NO_MOVE;
     uint64_t move_from = 0;     // (a moved texture: where it was, and memory_move_open's)
     uint64_t move_watch = 0;
     uint64_t queue = 0;         // (a submit's queue)
@@ -8880,6 +8901,20 @@ uint64_t fastest_kind_cpus() {
     return mask;
 }
 #endif
+/// A sampler registered, or (RX_VK_TEX_MOVES) one of the moves' jobs in its place among the submits
+void sampler_job(const Job& j) {
+    switch (j.moves) {
+    case NO_MOVE: return register_sampler_copy(j.id, j.samp);
+    case JOB_MOVES_LINE: {   // (the marks of the game's copies, before the textures it moved: tex_move.h)
+        std::lock_guard lk(replay_mu);
+        memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK)
+        memory_take_capture(j.queue, completed());
+        memory_moves_stamp();
+        return;
+    }
+    case JOB_TEXTURE_MOVED: return do_texture_moved(&j.tex, j.move_from, j.move_watch);
+    }
+}
 void replay_thread_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk replay");
 #ifdef TRACY_ENABLE
@@ -9043,15 +9078,7 @@ void replay_thread_main() {
             do_program_released(&j.prog);
             break;
         case JOB_REGISTER_TEXTURE: register_texture_copy(j.id, j.tex, j.has_view ? &j.view : nullptr); break;
-        case JOB_REGISTER_SAMPLER: register_sampler_copy(j.id, j.samp); break;
-        case JOB_MOVES_LINE: {   // (the marks of the game's copies, before the textures it moved: tex_move.h)
-            std::lock_guard lk(replay_mu);
-            memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK)
-            memory_take_capture(j.queue, completed());
-            memory_moves_stamp();
-            break;
-        }
-        case JOB_TEXTURE_MOVED: do_texture_moved(&j.tex, j.move_from, j.move_watch); break;
+        case JOB_REGISTER_SAMPLER: sampler_job(j); break;
         case JOB_EVENT_SIGNAL:   // (the CPU set an event: the stopped ones may go on)
             {
                 std::lock_guard ek(ev_cpu_mu);
@@ -9379,7 +9406,8 @@ void texture_released_of(const nvn_tex* t) {
 /// addresses next: the marks its copies left are taken here, by a capture in order with the submits (tex_move.h: the line)
 void storage_moves_of() {
     if (!tex_moves_on()) return;
-    Job j{JOB_MOVES_LINE};
+    Job j{JOB_REGISTER_SAMPLER};
+    j.moves = JOB_MOVES_LINE;
     std::lock_guard lk(submit_order_mu);
     const auto t0 = std::chrono::steady_clock::now();
     memory_capture_submit();
@@ -9399,7 +9427,8 @@ void texture_move_queued(const nvn_tex* t, uint64_t from, const tex_move::Place&
         memory_move_close(p.watch);
         return;
     }
-    Job j{JOB_TEXTURE_MOVED};
+    Job j{JOB_REGISTER_SAMPLER};
+    j.moves = JOB_TEXTURE_MOVED;
     j.tex = *t, j.has_tex = true;
     j.move_from = from, j.move_watch = p.watch;
     // (a submit that took the marks before the move was opened is queued before it: its pages are stamped by the move's turn)

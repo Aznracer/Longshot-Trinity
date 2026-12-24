@@ -40,6 +40,9 @@ MUST_FAIL = (
     "lazy_ignores_ensure",
     "end_skips_begun",
     "allow_lazy_in_thread",
+    "feedback_asks_each_draw",
+    "feedback_grows_early",
+    "feedback_never_shrinks",
 )
 
 HARNESS = r"""#include <cassert>
@@ -60,9 +63,9 @@ static int failures = 0;
     } while (0)
 
 static void test_parser() {
-    CHECK(parse_part_adaptive_mode(nullptr) == 1, "nullptr -> 1");
-    CHECK(parse_part_adaptive_mode("") == 1, "empty -> 1");
-    CHECK(parse_part_adaptive_mode("   \t\r\n ") == 1, "whitespace -> 1");
+    CHECK(parse_part_adaptive_mode(nullptr) == 5, "nullptr -> 5");
+    CHECK(parse_part_adaptive_mode("") == 5, "empty -> 5");
+    CHECK(parse_part_adaptive_mode("   \t\r\n ") == 5, "whitespace -> 5");
     CHECK(parse_part_adaptive_mode("1") == 1, "1 -> 1");
     CHECK(parse_part_adaptive_mode("on") == 1, "on -> 1");
     CHECK(parse_part_adaptive_mode("TRUE") == 1, "TRUE -> 1");
@@ -120,6 +123,33 @@ static void test_thresholds() {
     const int64_t big = std::numeric_limits<int64_t>::max() - 10;
     CHECK(part_threshold(2, 32, big, std::numeric_limits<int64_t>::max(), true) == std::numeric_limits<int64_t>::max(),
           "overflow-safe part 2 doubling");
+}
+
+static void test_feedback() {   // (Longshot Trinity v0.8.77: PC Longshot #3903's check)
+    CHECK(parse_part_adaptive_mode("  FEEDBACK ") == 5, "feedback -> 5");
+    CHECK(parse_part_adaptive_mode("5") == 5, "5 -> 5");
+    PartFeedback f;
+    int reads = 0;
+    uint64_t backlog = 2;
+    const auto sample = [&](uint64_t& sent, uint64_t& done) { return ++reads, sent = 10 + backlog, done = 10, true; };
+    CHECK(f.choose(1, 0, sample) == 0 && f.choose(2, 1, sample) == 1 && reads == 0, "a submission's first two parts ask nothing");
+    CHECK(f.choose(3, 2, sample) == 1, "two left: short");
+    backlog = 3;
+    CHECK(f.choose(3, 2, sample) == 1 && reads == 1, "asked once a part");
+    CHECK(f.choose(4, 3, sample) == 2, "three left: longer");
+    backlog = 4;
+    CHECK(f.choose(5, 4, sample) == 2, "four left, after a middle one: the same");
+    backlog = 5;
+    CHECK(f.choose(6, 5, sample) == 3, "five left: the longest");
+    backlog = 4;
+    CHECK(f.choose(7, 6, sample) == 3, "four left, after a longest one: the same");
+    backlog = 2;
+    CHECK(f.choose(8, 7, sample) == 2, "two left, after a longest one: the middle");
+    CHECK(f.choose(11, 2, sample) == 1, "another submission starts short");
+    backlog = 5;
+    CHECK(f.choose(14, 2, sample) == 2, "the third part is never the longest");
+    CHECK(f.choose(15, 3, [](uint64_t&, uint64_t& done) { return done = 1, true; }) == 1, "done past what was sent: nothing left");
+    CHECK(f.choose(16, 4, [](uint64_t&, uint64_t&) { return false; }) == 2, "not known: the middle");
 }
 
 static void test_lazy_upload_state_machine() {
@@ -206,6 +236,7 @@ static void test_lazy_upload_state_machine() {
 int main() {
     test_parser();
     test_thresholds();
+    test_feedback();
     test_lazy_upload_state_machine();
     if (failures) return 1;
     std::printf("PASS: part_adaptive_fast unit + state-machine tests\n");
@@ -240,7 +271,11 @@ def source_checks(src):
     if '#include "part_adaptive_fast.h"' not in replay:
         fail('gpu/vk/vk_replay.cpp does not #include "part_adaptive_fast.h"')
     ms = block(replay, "void maybe_split(VkCommandBuffer& cmd) {")
-    if "part_adaptive_fast::part_threshold(" not in ms or "part_adaptive_fast::verify_part_thresholds(" not in ms:
+    need = block(replay, "int64_t part_need(int mode, int64_t first, int64_t min, int64_t max, bool ramp) {")
+    ask = block(replay, "int feedback_index(uint64_t part, int parts) {")
+    if "rec_parts >= 2 && rec_parts + 1 < kMaxParts && part_work + 1 >= min" not in need or "(::vkx::vkGetSemaphoreCounterValue)(" not in ask:
+        fail("the GPU is asked for a part too short to end, or for the last one, or through the recorder's boundary")
+    if "part_need(mode, kPartFirst, kPartMin, kPartMax, mode == 1)" not in ms or "part_adaptive_fast::part_threshold(" not in need or "part_adaptive_fast::verify_part_thresholds(" not in ms:
         fail("maybe_split does not call part_threshold and verify_part_thresholds")
     br = block(replay, "Recording& begin_recording(uint64_t value) {")
     if "part_adaptive_fast::lazy_upload_allowed(" not in br or "part_adaptive_fast::plan_begin_recording(" not in br:
@@ -328,6 +363,9 @@ def mutate_header(text, variant):
             'inline bool take_upload_end(UploadSlotState& st) noexcept {\n'
             '    const bool was_begun = false;',
         ),
+        "feedback_asks_each_draw": ("        if (part == last_part) return level;\n", ""),
+        "feedback_grows_early": ("(pending == 2 && prior == 1)", "false"),
+        "feedback_never_shrinks": ("        if (pending < 4 || (pending == 4 && prior <= 2)) return level = 2;", "        if (pending < 4 || (pending == 4 && prior <= 2)) return level = std::max(prior, 2);"),
         "allow_lazy_in_thread": (
             '    return mode != 0 && !gprof_active && !fo_active && !recorder_thread_or_defer;',
             '    (void)recorder_thread_or_defer; return mode != 0 && !gprof_active && !fo_active;',

@@ -30,21 +30,24 @@ inline bool ascii_eq_icase(const char* s, size_t len, const char* lit) noexcept 
 /// Parses RX_VK_PART_ADAPTIVE:
 ///   "0", "off", "false", "no" (trimmed, case-insensitive) -> 0 (off)
 ///   "2", "check"              (trimmed, case-insensitive) -> 2 (parity check)
-///   unset, empty, or anything else                        -> 1 (on)
+///   "5", "feedback"           (trimmed, case-insensitive) -> 5 (by what the GPU still has: PartFeedback)
+///   unset or blank -> 5 (feedback), anything else         -> 1 (the ramp)
 inline int parse_part_adaptive_mode(const char* s) noexcept {
-    if (!s) return 1;
+    if (!s) return 5;
     size_t len = std::strlen(s);
     size_t lo = 0;
     while (lo < len && is_ascii_space(s[lo])) ++lo;
     while (len > lo && is_ascii_space(s[len - 1])) --len;
     const char* p = s + lo;
     const size_t n = len - lo;
-    if (n == 0) return 1;
+    if (n == 0) return 5;
     if (ascii_eq_icase(p, n, "0") || ascii_eq_icase(p, n, "off") ||
         ascii_eq_icase(p, n, "false") || ascii_eq_icase(p, n, "no"))
         return 0;
     if (ascii_eq_icase(p, n, "2") || ascii_eq_icase(p, n, "check"))
         return 2;
+    if (ascii_eq_icase(p, n, "5") || ascii_eq_icase(p, n, "feedback"))
+        return 5;
     return 1;
 }
 
@@ -62,6 +65,30 @@ inline int64_t part_threshold(int rec_parts, int64_t kPartFirst, int64_t kPartMi
     }
     return kPartMax;
 }
+
+/// (Longshot Trinity v0.8.77, from PC Longshot #3903.) How long a part is by what the GPU still has to do, from a submission's third
+/// part on: the ramp let parts grow to 512 draws whatever it had, and it ran out of work while the next long one was recorded (4 to 5 ms
+/// a frame idle in Hyrule Field at 4K). One choice a part, made once the part has work enough to end. A recording can be done
+/// while it is asked for: a count past the last submit reported is an empty queue
+struct PartFeedback {
+    uint64_t last_part = 0;
+    int level = 1;
+
+    template <class Read>
+    int choose(uint64_t part, int parts, Read read) {
+        if (parts < 2) return parts;
+        if (part == last_part) return level;
+        const int prior = parts == 2 || last_part + 1 != part ? 1 : level;
+        last_part = part;
+        uint64_t sent = 0, done = 0;
+        if (!read(sent, done)) return level = std::min(parts, 2);
+        const uint64_t pending = sent > done ? sent - done : 0;
+        // (longer at 3 and 5 recordings the GPU still has, shorter below 2 and 4: a small change at an edge does not switch each part)
+        if (pending < 2 || (pending == 2 && prior == 1)) return level = 1;
+        if (pending < 4 || (pending == 4 && prior <= 2)) return level = 2;
+        return level = std::min(parts, 3);
+    }
+};
 
 struct UploadSlotState {
     bool begun = false;

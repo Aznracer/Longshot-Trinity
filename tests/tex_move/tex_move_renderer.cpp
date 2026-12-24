@@ -149,11 +149,13 @@ int64_t st_moves[(size_t)tex_move::Why::Count], st_moves_bytes;
 #include "cut/tm_texture.inc"
 
 // ---- the jobs ----
-enum JobKind { JOB_SUBMIT, JOB_MOVES_LINE, JOB_TEXTURE_MOVED };
+enum JobKind { JOB_SUBMIT, JOB_REGISTER_SAMPLER };
+enum MoveKind { NO_MOVE, JOB_MOVES_LINE, JOB_TEXTURE_MOVED };
 struct Job {
     JobKind kind;
     nvn_tex tex{};
     bool has_tex = false;
+    MoveKind moves = NO_MOVE;
     uint64_t move_from = 0, move_watch = 0, cap_seq = 0, queue = 0;
     std::vector<nvn_tex> draws{};   // (a submit's: the textures it draws with, and its time)
     uint64_t when = 0;
@@ -236,10 +238,10 @@ void replay_one() {
     if (jobs.empty()) return;
     Job j = std::move(jobs.front());
     jobs.pop_front();
-    if (j.kind == JOB_TEXTURE_MOVED) return texture_moved(&j.tex, j.move_from, j.move_watch, stopped);
+    if (j.moves == JOB_TEXTURE_MOVED) return texture_moved(&j.tex, j.move_from, j.move_watch, stopped);
     take(captures.front());
     captures.pop_front();
-    if (j.kind == JOB_MOVES_LINE) return memory_moves_stamp();
+    if (j.moves == JOB_MOVES_LINE) return memory_moves_stamp();
     memory_collect_written();
     if (before_draws) std::exchange(before_draws, nullptr)();
     for (const nvn_tex& t : j.draws) draw(t, j.when);

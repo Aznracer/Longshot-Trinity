@@ -210,8 +210,15 @@ void hos_ab_end(void) {   /* (once, at the end of the run) */
 static DWORD WINAPI ab_main(void *arg) {
     (void)arg;
     hos_host_thread_register_self("A/B");
+    int64_t said = hos_now_ns();
     for (;;) {
         const int64_t now = hos_now_ns(), next = hos_ab_tick(now), ms = (next - now + 999999) / 1000000;
+        if (now - said >= 60000000000LL && now >= ab.t0 + ab.warm) {   /* (Longshot Trinity v0.8.77: the sums so far, once a minute: a console's run is closed with no last line) */
+            char line[768];
+            said = now;
+            hos_ab_summary(line, sizeof line);
+            hos_log("%s", line);
+        }
         Sleep((DWORD)(ms < 1 ? 1 : ms > 60000 ? 60000 : ms));
     }
     return 0;

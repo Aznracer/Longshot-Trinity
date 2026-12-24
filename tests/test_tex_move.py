@@ -120,9 +120,12 @@ def run(tmp, name, source, parts, change=None):
 
 def wiring():
     rp = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    for line in ("case JOB_MOVES_LINE: {", "case JOB_TEXTURE_MOVED: do_texture_moved(&j.tex, j.move_from, j.move_watch); break;", "    tex_moves_released(t);\n",
+    for line in ("case JOB_MOVES_LINE: {", "case JOB_TEXTURE_MOVED: return do_texture_moved(&j.tex, j.move_from, j.move_watch);", "case JOB_REGISTER_SAMPLER: sampler_job(j); break;", "    tex_moves_released(t);\n",
                  "t.nvn_storage_copying = storage_copying_of;", "t.nvn_storage_moves = storage_moves_of;", "t.nvn_storage_moving = storage_moving_of;"):
         assert line in rp, line
+    tx = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
+    keys = [between(block(tx, f), "    Key k{};", e) for f, e in (("Key texture_key(", "    return k;"), ("Texture* texture_get(const nvn_tex* t, bool for_sampling) {", "    Texture* tex;"))]
+    assert keys[0] == keys[1], "texture_get and texture_key make different keys"
     sites = (ROOT / "game/sites/sites.toml").read_text(encoding="utf-8")
     table = (ROOT / "game/sites.def").read_text(encoding="utf-8")
     at = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "game/sites").glob("*/locations.toml"))
