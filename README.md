@@ -23,7 +23,7 @@ adds:
 - **Shaders prepared on a PC or Mac** instead of at the console's first start ([`ps5/prep`](ps5/prep/README.md))
 - **Fixes:** many of PC Longshot's later ones, with their authors kept in the history
 
-Frame generation (MihawkGen, or Lossless Scaling with your own `Lossless.dll`) is Plus's, kept. FSR 4 Lite is optional
+Frame generation (MihawkGen, or Lossless Scaling with [your own `Lossless.dll`](#lossless-scaling-frame-generation)) is Plus's, kept. FSR 4 Lite is optional
 ([`docs/PS5_FSR4.md`](docs/PS5_FSR4.md)).
 
 It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trinity's changes.
@@ -41,6 +41,19 @@ The console prepares the game's shaders at the first start, about an hour. The b
 
 Settings are lines in `longshot_env.txt` in the title folder. The builder writes a careful set (1080p, textures up to 1024); the
 4K, 120 Hz setup Trinity is played with is in [`ps5/settings`](ps5/settings/README.md).
+
+### Lossless Scaling frame generation
+
+Optional, and it needs your own copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/): its
+`Lossless.dll` is not included here and must not be shared.
+
+1. Find `Lossless.dll` on your PC: in Steam, right-click Lossless Scaling > Manage > Browse local files.
+2. On the console, make a folder named `lossless` and copy the file into it:
+   `/data/longshottrinity/lossless/Lossless.dll`
+3. In the game's menu, set **Frame generation by** to **Lossless Scaling**. No rebuild is needed.
+
+It stays there through updates. `/data/homebrew/PPSA99198/lossless/` works too, but goes when you replace the title folder.
+Without the file, MihawkGen makes the frames.
 
 **Never share the folder the builder makes:** it is made from your game.
 
