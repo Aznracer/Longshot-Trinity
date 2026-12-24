@@ -265,6 +265,7 @@ void hos_ps5_tls_thread_starts(void) {
     }
 }
 
+#ifdef PS5_TLS_TEST   /* (the thread pointer is not used on the console: only the test tries it) */
 /* ---- the title's start ---- */
 static sigjmp_buf out;
 static void on_fault(int sig) { (void)sig, siglongjmp(out, 1); }
@@ -290,6 +291,7 @@ void hos_ps5_tls_probe(void) {
     sigaction(SIGBUS, &bus, NULL);
     sigaction(SIGSEGV, &segv, NULL);
 }
+#endif
 /* The settings read: from here the fast way (HOS_PS5_TLS_FAST=0: not). What was decided, in a line for the log */
 void hos_ps5_tls_start(char *line, size_t cap) {
     const char *e = getenv("HOS_PS5_TLS_FAST");

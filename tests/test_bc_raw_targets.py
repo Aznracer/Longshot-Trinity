@@ -42,7 +42,7 @@ class BcRawTargetTests(unittest.TestCase):
         self.assertGreaterEqual(begin, 0)
         chain = self.tex[begin:]
         chain = chain[:chain.index("logf(\"vk: image %ux%ux%u")]
-        self.assertIn("!create_image(ci, x.image, x.allocation", chain)
+        self.assertIn("!create_image_room(ci, x.image, x.allocation", chain)
         attach = chain.index("ci.usage &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT")
         storage = chain.index("ci.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT")
         self.assertLess(attach, storage)

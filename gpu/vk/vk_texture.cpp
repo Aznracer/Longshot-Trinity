@@ -7185,7 +7185,7 @@ struct Compact {
     uint64_t give_back_at = 0;   // (PS5: the present from which a run for the memory left may start)
 } compact;
 #ifdef __PROSPERO__
-bool compact_pass_open() { return compact.in_pass; }
+namespace { bool compact_pass_open() { return compact.in_pass; } }   // (room_for_image, far above)
 #endif
 const Texture* present_source = nullptr;   // (what the present shows this frame: do_present holds its image and view)
 void compact_step(uint64_t completed) {

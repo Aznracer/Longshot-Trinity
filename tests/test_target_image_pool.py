@@ -47,7 +47,7 @@ class TargetImagePoolTests(unittest.TestCase):
         get = block(self.tex, "Texture* texture_get(const nvn_tex* t, bool for_sampling)")
         self.assertIn("create(k, t, fi.format, fi.astc, bw, bh, bpb, !for_sampling)", get)
         make = block(self.tex, "Texture* create(const Key& key")
-        self.assertIn("create_image(ci, x.image, x.allocation, false, as_target && !is_bc(x.format) && !is_astc(x.format), false, "
+        self.assertIn("create_image_room(ci, x.image, x.allocation, false, as_target && !is_bc(x.format) && !is_astc(x.format), false, "
                       "&need)", make)
         vma = (ROOT / "gpu" / "vk" / "vk_vma.cpp").read_text(encoding="utf-8")
         image = block(vma, "bool create_image(const VkImageCreateInfo& ci")
@@ -72,7 +72,7 @@ class TargetImagePoolTests(unittest.TestCase):
     def test_a_pooled_image_is_taken_before_one_is_made_and_still_cleared_from_undefined(self):
         make = block(self.tex, "Texture* create(const Key& key")
         take = make.index("pool_take(pool_key, x.image, x.allocation, x.views)")
-        self.assertLess(take, make.index("!create_image(ci, x.image, x.allocation, false, as_target"))
+        self.assertLess(take, make.index("!create_image_room(ci, x.image, x.allocation, false, as_target"))
         after = make[take:]
         self.assertIn("b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;", after)
         self.assertIn("vkCmdClearColorImage", after)
