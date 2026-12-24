@@ -1,4 +1,4 @@
-"""PS5 Longshot Trinity Builder, the window."""
+"""Longshot Trinity Builder, the window."""
 import ftplib
 import os
 import signal
@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PIPELINE = os.environ.get("LONGSHOT_PS5_PIPELINE", os.path.join(HERE, "pipeline.py"))
 STEPS = ["Reading the game's program", "Translating the game's code", "Compiling for the console", "Linking", "Making the title folder",
          "Listing the game's shaders"]
+PREPARE_STEP = "Preparing the shaders on this computer"   # (shown and run when it is chosen: ps5/prep)
 ABOUT = {
     1: "A few seconds.",
     2: "5 to 15 minutes. About 2 GB of memory, more to go faster where it is free.",
@@ -21,12 +22,18 @@ ABOUT = {
     4: "Under a minute.",
     5: "A few seconds.",
     6: "A minute or two.",
+    7: "It uses every core and can take a while.",
 }
 
 STYLE = """
 QWidget { background-color: #0D1117; color: #E6EDF3; font-size: 13px; }
 QFrame#Card { background-color: #161B22; border: 1px solid #30363D; border-radius: 10px; }
 QLabel { background: transparent; }
+QCheckBox { background: transparent; spacing: 8px; }
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #6E7681; border-radius: 4px; background-color: #0D1117; }
+QCheckBox::indicator:checked { background-color: #1F6FEB; border-color: #1F6FEB; }
+QCheckBox::indicator:disabled { border-color: #30363D; }
+QCheckBox:disabled { color: #6E7681; }
 QLabel#FieldLabel { color: #C9D1D9; font-weight: 600; }
 QLabel#SubTitle { color: #8B949E; font-size: 12px; }
 QLabel#Badge { background-color: #1F3A5F; color: #58A6FF; border: 1px solid #388BFD; border-radius: 6px; padding: 3px 8px; font-weight: bold; font-size: 11px; }
@@ -204,7 +211,7 @@ def _builder_version():
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PS5 Longshot Trinity Builder")
+        self.setWindowTitle("Longshot Trinity Builder")
         icon_path = os.path.join(HERE, "longshot.png")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
@@ -226,7 +233,7 @@ class Window(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
         title_line = QHBoxLayout()
-        head = QLabel("PS5 Longshot Trinity Builder")
+        head = QLabel("Longshot Trinity Builder")
         f = QFont(self.font())
         f.setPointSize(f.pointSize() + 6)
         f.setBold(True)
@@ -264,7 +271,7 @@ class Window(QWidget):
         grid.addWidget(self.game, 0, 1, 1, 3)
         grid.addWidget(self.game_pick, 0, 4)
 
-        self.out = QLineEdit(self.settings.value("out", os.path.join(os.path.expanduser("~"), "PS5-Longshot-Plus")))
+        self.out = QLineEdit(self.settings.value("out", os.path.join(os.path.expanduser("~"), "Longshot-Trinity")))
         self.out.setPlaceholderText("Destination folder on this computer")
         self.out_pick = QPushButton("Choose…")
         self.out_pick.setFixedWidth(105)
@@ -306,15 +313,26 @@ class Window(QWidget):
         grid.setColumnStretch(1, 2)
         grid.setColumnStretch(3, 2)
 
+        self.prepare = QCheckBox("Prepare shaders on this computer (experimental, PS5 Pro)")
+        self.prepare.setChecked(self.settings.value("prepare", "0") == "1")
+        self.prepare.setToolTip("Does here what the console does at its first start, about an hour there. It takes this computer a while "
+                                "too, and a few GB of disk. Linux: nothing more is needed. Windows: WSL2 (wsl --install). Mac: Lima "
+                                "(brew install lima). If it can't run, the title folder is made all the same and the console "
+                                "prepares its shaders as usual.")
+        self.prepare.toggled.connect(self.show_prepare)
+        self.model.currentIndexChanged.connect(self.show_prepare)
+        grid.addWidget(self.prepare, 3, 1, 1, 4)
+
         prog_card = QFrame()
         prog_card.setObjectName("Card")
         steps_box = QVBoxLayout(prog_card)
         steps_box.setContentsMargins(16, 14, 16, 14)
         steps_box.setSpacing(6)
         self.steps = []
-        for i, name in enumerate(STEPS, 1):
+        for i, name in enumerate(STEPS + [PREPARE_STEP], 1):
             l = QLabel()
             l.setTextFormat(Qt.TextFormat.RichText)
+            l.setWordWrap(True)
             self.steps.append(l)
             steps_box.addWidget(l)
 
@@ -375,6 +393,13 @@ class Window(QWidget):
                                 "<b>/data/longshottrinity/oot.nup</b>.")
         self.send_note.setWordWrap(True)
         self.send_note.setTextFormat(Qt.TextFormat.RichText)
+        ftp_card = QFrame()   # (without it the window did not open: Plus's v0.3.6 source names it and never makes it)
+        ftp_card.setObjectName("Card")
+        ftp_box = QVBoxLayout(ftp_card)
+        ftp_box.setContentsMargins(16, 14, 16, 14)
+        ftp_box.setSpacing(8)
+        ftp_box.addLayout(send_row)
+        ftp_box.addWidget(self.send_note)
 
         box = QVBoxLayout(self)
         box.setContentsMargins(18, 16, 18, 16)
@@ -385,13 +410,20 @@ class Window(QWidget):
         box.addLayout(buttons)
         box.addWidget(self.log, 1)
         box.addWidget(ftp_card)
-        self.resize(820, 620)
+        self.resize(820, 650)
         self.setMinimumWidth(760)
+        self.show_prepare()
         self.show_steps(0)
+
+    def show_prepare(self, *_):
+        """The choice is there for a PS5 Pro, its step shown while it is chosen"""
+        pro = self.model.currentData() == "pro"
+        self.prepare.setEnabled(pro)
+        self.steps[-1].setVisible(pro and self.prepare.isChecked())
 
     def show_steps(self, current, failed=False, done=False):
         for i, l in enumerate(self.steps, 1):
-            name = STEPS[i - 1]
+            name = (STEPS + [PREPARE_STEP])[i - 1]
             if done or i < current:
                 l.setText("<span style='color:#3FB950; font-weight:bold'>✓</span> <span style='color:#E6EDF3'>%s</span>" % name)
             elif i == current:
@@ -413,8 +445,10 @@ class Window(QWidget):
             self.out.setText(path)
 
     def busy(self, on):
-        for w in (self.game, self.out, self.jobs, self.memory, self.model):
+        for w in (self.game, self.out, self.jobs, self.memory, self.model, self.prepare):
             w.setEnabled(not on)
+        if not on:
+            self.show_prepare()
         self.go.setText("Stop Build" if on else "Build Title")
         self.go.setObjectName("StopBtn" if on else "PrimaryBtn")
         self.go.style().unpolish(self.go)
@@ -456,7 +490,7 @@ class Window(QWidget):
             QMessageBox.warning(self, "No console", "Choose your console: PS5 / PS5 Slim, or PS5 Pro.")
             return
         for k, v in (("game", game), ("out", out), ("jobs", self.jobs.value()), ("memory", self.memory.currentData()),
-                     ("model", model)):
+                     ("model", model), ("prepare", "1" if self.prepare.isChecked() else "0")):
             self.settings.setValue(k, v)
         os.makedirs(out, exist_ok=True)
         self.log.clear()
@@ -474,7 +508,10 @@ class Window(QWidget):
             args += ["--jobs", str(self.jobs.value())]
         if self.memory.currentData():
             args += ["--memory", str(self.memory.currentData())]
+        if model == "pro" and self.prepare.isChecked():
+            args.append("--prepare-shaders")
         self.error = ""
+        self.note = ""
         self.proc = Build(args)
         self.proc.line.connect(self.line)
         self.proc.ended.connect(self.finished)
@@ -482,11 +519,11 @@ class Window(QWidget):
 
     def line(self, line):
         if line.startswith("@@step "):
-            parts = line.split(" ", 2)
+            parts = line.split(" ", 3)   # (@@step <number> <of> <name>)
             if len(parts) > 1 and parts[1].isdigit():
                 self.show_steps(int(parts[1]))
-            if len(parts) > 2:
-                self.status.setText(parts[2])
+            if len(parts) > 3:
+                self.status.setText(parts[3])
         elif line.startswith("@@progress "):
             nums = line.split()[1:3]
             if len(nums) == 2 and all(x.isdigit() for x in nums):
@@ -495,6 +532,9 @@ class Window(QWidget):
                 self.bar.setValue(a)
         elif line.startswith("@@done "):
             self.built = line.split(" ", 1)[1].strip()
+        elif line.startswith("@@note "):
+            self.note = line.split(" ", 1)[1].strip()
+            self.log.appendPlainText(self.note)
         elif line.startswith("@@error "):
             self.error = line.split(" ", 1)[1].strip()
         else:
@@ -518,7 +558,9 @@ class Window(QWidget):
         self.proc = None
         self.busy(False)
         if self.built and code == 0:
-            self.show_steps(len(STEPS) + 1, done=True)
+            self.show_steps(len(STEPS) + 2, done=True)
+            if self.note:   # (chosen, and not done: the console does it)
+                self.steps[-1].setText("<span style='color:#D29922'>–</span> <span style='color:#8B949E'>%s</span>" % self.note)
             self.bar.setRange(0, 1)
             self.bar.setValue(1)
             self.status.setStyleSheet("color: #3FB950; font-weight: 600;")
@@ -578,7 +620,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    app.setApplicationName("PS5 Longshot Trinity Builder")
+    app.setApplicationName("Longshot Trinity Builder")
     w = Window()
     w.show()
     if "--self-test" in sys.argv:

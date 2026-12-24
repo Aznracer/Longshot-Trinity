@@ -1,4 +1,4 @@
-# PS5 Longshot Plus Builder: the AppImage (Linux) and the portable Windows folder, built and attached to a release when one is
+# Longshot Trinity Builder: the AppImage (Linux) and the portable Windows folder, built and attached to a release when one is
 # published. Nothing here has or makes game content: the kit is what the title is made of besides the game, and players
 # add their own game on their own PC.
 #
@@ -34,7 +34,7 @@ jobs:
   kit:
     name: The kit (no game)
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
         with:
@@ -48,12 +48,13 @@ jobs:
           path: |
             .local/projects
             .local/ps5-deps
+            .local/prep
             ps5/deps/PS5_Vulkan/.deps
           key: kit-deps-v3-${{ hashFiles('ps5/builder/build_kit.sh', 'ps5/tools/build-ffmpeg.sh', 'ps5/tools/build-zstd.sh', '.gitmodules', 'ps5/deps/PS5_Vulkan') }}-${{ github.sha }}
           restore-keys: |
             kit-deps-v3-${{ hashFiles('ps5/builder/build_kit.sh', 'ps5/tools/build-ffmpeg.sh', 'ps5/tools/build-zstd.sh', '.gitmodules', 'ps5/deps/PS5_Vulkan') }}-
       - name: Build the kit
-        run: bash ps5/builder/build_kit.sh
+        run: bash ps5/builder/build_kit.sh --prepare
       - name: The logs, when it failed
         if: failure()
         uses: actions/upload-artifact@v5
@@ -141,8 +142,8 @@ jobs:
           (cd dist/builder && shasum -a 256 -c *-macos-x64.zip.sha256)
           mkdir -p /tmp/mac-x64
           ditto -x -k dist/builder/*-macos-x64.zip /tmp/mac-x64
-          /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/MacOS/PS5LongshotPlusBuilder --cli --check
-          QT_QPA_PLATFORM=offscreen /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-x64/PS5LongshotPlusBuilder-Intel.app/Contents/Resources/app/app.py --self-test
+          /tmp/mac-x64/LongshotTrinityBuilder-Intel.app/Contents/MacOS/LongshotTrinityBuilder --cli --check
+          QT_QPA_PLATFORM=offscreen /tmp/mac-x64/LongshotTrinityBuilder-Intel.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-x64/LongshotTrinityBuilder-Intel.app/Contents/Resources/app/app.py --self-test
       - uses: actions/upload-artifact@v5
         with:
           name: builder-macos-x64
@@ -171,8 +172,8 @@ jobs:
           (cd dist/builder && shasum -a 256 -c *-macos-arm64.zip.sha256)
           mkdir -p /tmp/mac-arm64
           ditto -x -k dist/builder/*-macos-arm64.zip /tmp/mac-arm64
-          /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/MacOS/PS5LongshotPlusBuilder --cli --check
-          QT_QPA_PLATFORM=offscreen /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-arm64/PS5LongshotPlusBuilder-AppleSilicon.app/Contents/Resources/app/app.py --self-test
+          /tmp/mac-arm64/LongshotTrinityBuilder-AppleSilicon.app/Contents/MacOS/LongshotTrinityBuilder --cli --check
+          QT_QPA_PLATFORM=offscreen /tmp/mac-arm64/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-arm64/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/app/app.py --self-test
       - uses: actions/upload-artifact@v5
         with:
           name: builder-macos-arm64

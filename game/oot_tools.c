@@ -1198,28 +1198,26 @@ static void oot_infinite_magic(Ctx *c, uint64_t actor) {
 #undef OOT_MAGIC_WHY
 }
 
-/* (Longshot Trinity) The Debug tab's Infinite items and Infinite rupees (HOS_OPT_CHEAT_ITEMS, HOS_OPT_CHEAT_RUPEES): what
-   Link holds never goes down. The items through the game's own pouch, as the Inventory page edits them (oot_pouch_count,
-   oot_pouch_change by the content's actor name); the rupees through the same value accessors as the magic, by
-   PlayerStatus.CurrentRupee's hash (0xa77921d7). Each count is kept from read to read: a lower one is put back, a higher
-   one kept. Started again with the switch, and after 3 s without Link's update (a load, the title, another save) */
+/* (Longshot Trinity) The Debug tab's Infinite items (HOS_OPT_CHEAT_ITEMS): what Link holds never goes down, through the game's
+   own pouch, as the Inventory page edits it (oot_pouch_count, oot_pouch_change by the content's actor name). Each count is kept
+   from read to read: a lower one is put back, a higher one kept. Started again with the switch, and after 3 s without Link's
+   update (a load, the title, another save) */
 static void oot_infinite_items(Ctx *c) {
     int rx_option(int id, int otherwise);
     static const char *const names[] = {"Item_DekuStick", "Item_DekuNut", "Item_Bomb", "Item_Bombchu", "Item_DekuSeed",
                                         "Item_Arrow_Normal", "Item_MagicBean"};
     enum { N = sizeof names / sizeof names[0] };
-    static int kept[N + 1];   /* (the items', then the rupees': -1 not read yet) */
-    static int items_on, rupees_on, said;
+    static int kept[N];   /* (-1 not read yet) */
+    static int items_on, said;
     static unsigned updates;
     static int64_t last;
-    const int items = rx_option(HOS_OPT_CHEAT_ITEMS, 0) > 0, rupees = rx_option(HOS_OPT_CHEAT_RUPEES, 0) > 0;
+    const int items = rx_option(HOS_OPT_CHEAT_ITEMS, 0) > 0;
     const int64_t now = hos_now_ns();
     if (!items_on || !items || now - last > 3000000000LL)
         for (int i = 0; i < N; i++) kept[i] = -1;
-    if (!rupees_on || !rupees || now - last > 3000000000LL) kept[N] = -1;
-    items_on = items, rupees_on = rupees, last = now;
-    if ((!items && !rupees) || updates++ % 8) return;
-    for (int i = 0; items && i < N; i++) {
+    items_on = items, last = now;
+    if (!items || updates++ % 8) return;
+    for (int i = 0; i < N; i++) {
         const int n = oot_pouch_count(c, names[i]);
         if (n < 0) continue;
         if (kept[i] > n) {
@@ -1229,19 +1227,46 @@ static void oot_infinite_items(Ctx *c) {
             kept[i] = n;
         }
     }
-    if (rupees && game_has(OOT_MAGIC_GET) && game_has(OOT_MAGIC_SET)) {
-        const uint64_t mgr = game_flags_mgr(), manager = recomp_load64(c, OOT_MAGIC_POUCH);
-        int n;
-        if (mgr && manager && oot_magic_value(c, mgr, manager + OOT_MAGIC_CONTEXT, 0xa77921d7u, &n) && n >= 0 && n < 100000) {
-            if (kept[N] > n) {
-                game_call(c, OOT_MAGIC_SET, 0, 5,
-                          (const uint64_t[]){mgr, (uint64_t)(uint32_t)kept[N], manager + OOT_MAGIC_CONTEXT, 0xa77921d7u, 0}, NULL);
-                if (said++ < 6) hos_log("cheats: Infinite rupees: %d back to %d", n, kept[N]);
-            } else {
-                kept[N] = n;
-            }
-        }
+}
+
+/* (Longshot Trinity) The Debug tab's Infinite rupees (HOS_OPT_CHEAT_RUPEES): the wallet kept full, whichever one Link has.
+   Until v0.8.84 it did nothing: it asked the magic's getter, which takes a member's hash (MP, and here CurrentRupee,
+   0xc995bbb8), for the flag's (PlayerStatus.CurrentRupee, 0xa77921d7), and that found none. Now as PC Longshot's Inventory page
+   does it (#2717, #3475; game_core::debug inventory_edit): the rupees and the wallet's size read as the
+   flags they are, and the difference given to the game's own Int adder (f_80fe42d0: the GameDataMgr, the change, the flag),
+   which queues it for the live value and the save's copy. Queued, so the count is still the old one until the game takes it:
+   no second add before it has moved, or 2 s have passed */
+#define OOT_RUPEES 0xa77921d7u       /* PlayerStatus.CurrentRupee (Int) */
+#define OOT_RUPEES_MAX 0xe0010a50u   /* the wallet's size (Int; its name is not known, f_80a876a0 compares the rupees with it): 0 until the game has set it */
+#define OOT_FLAG_ADD_INT 0x80fe42d0ULL
+static void oot_infinite_rupees(Ctx *c) {
+    int rx_option(int id, int otherwise);
+    static unsigned updates;
+    static int said, why_said;
+    static int64_t asked_at, asked_from = -1;
+    if (rx_option(HOS_OPT_CHEAT_RUPEES, 0) <= 0) {
+        asked_from = -1;
+        return;
     }
+    if (updates++ % 8) return;
+    const uint64_t mgr = game_flags_mgr();
+    int64_t have, most;
+    if (!game_has(OOT_FLAG_ADD_INT) || !mgr || !game_flag_number(mgr, GAME_FLAG_INT, OOT_RUPEES, &have) ||
+        !game_flag_number(mgr, GAME_FLAG_INT, OOT_RUPEES_MAX, &most) || most <= 0 || most > 9999 || have < 0) {
+        if (why_said++ < 3) hos_log("cheats: Infinite rupees: the wallet can't be read yet (the adder %s, the flags %#llx)",
+                                    game_has(OOT_FLAG_ADD_INT) ? "is there" : "is not in this build", (unsigned long long)mgr);
+        return;
+    }
+    if (have >= most) {
+        asked_from = -1;
+        return;
+    }
+    const int64_t now = hos_now_ns();
+    if (have == asked_from && now - asked_at < 2000000000LL) return;
+    asked_from = have, asked_at = now;
+    const int ok = game_call(c, OOT_FLAG_ADD_INT, 0, 3,
+                             (const uint64_t[]){mgr, (uint64_t)(uint32_t)(int32_t)(most - have), OOT_RUPEES}, NULL);
+    if (said++ < 6) hos_log("cheats: Infinite rupees: %d filled to the wallet's %d%s", (int)have, (int)most, ok ? "" : " (the call failed)");
 }
 
 static void oot_invincible(Ctx *c, uint64_t components) {
@@ -1350,7 +1375,8 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_player_speed(c, components);
     oot_invincible(c, components);   /* (Longshot #3255: the Debug tab's Invincible) */
     oot_infinite_magic(c, actor);   /* (the Debug tab's Infinite magic) */
-    oot_infinite_items(c);   /* (the Debug tab's Infinite items and rupees) */
+    oot_infinite_items(c);   /* (the Debug tab's Infinite items) */
+    oot_infinite_rupees(c);   /* (the Debug tab's Infinite rupees) */
     oot_map_refresh(c, now);
     if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
         oot_inventory_edit(c, action);

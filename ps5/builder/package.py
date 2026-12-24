@@ -1,13 +1,13 @@
-"""PS5 Longshot Plus Builder, packaged for players: nothing to install, its own Python, compiler and kit inside.
+"""Longshot Trinity Builder, packaged for players: nothing to install, its own Python, compiler and kit inside.
 
-    python3 -I ps5/builder/package.py --system linux-x64     dist/builder/PS5LongshotPlusBuilder-<version>-x86_64.AppImage
-    python3 -I ps5/builder/package.py --system windows-x64   dist/builder/PS5LongshotPlusBuilder-<version>-windows-x64.zip
+    python3 -I ps5/builder/package.py --system linux-x64     dist/builder/LongshotTrinityBuilder-<version>-x86_64.AppImage
+    python3 -I ps5/builder/package.py --system windows-x64   dist/builder/LongshotTrinityBuilder-<version>-windows-x64.zip
 
 Both are made on Linux (the Windows one is cross-built: no Windows PC is needed), from the kit (--kit, ps5/builder/
 make_kit.py or build_kit.sh) and the PS5_Vulkan submodule's sources. What goes in:
 
-    PS5LongshotPlusBuilder/
-      PS5LongshotPlusBuilder.exe | ps5-longshot-plus-builder    the start (Windows: launcher.c; Linux: a shell script, the AppImage's AppRun)
+    LongshotTrinityBuilder/
+      LongshotTrinityBuilder.exe | longshot-trinity-builder    the start (Windows: launcher.c; Linux: a shell script, the AppImage's AppRun)
       app/                      the window and the build (app.py, pipeline.py)
       python/                   CPython (python-build-standalone) with PyQt6
       tools/                    clang, ld.lld and llvm-nm (llvm-mingw's LLVM, whose clang has the PS5's target), ps5-native-tool
@@ -59,16 +59,16 @@ LLVM_KEEP = {
 }
 NATIVE_SOURCES = ("native_app_builder.cpp", "self_container.cpp", "elf_object.cpp", "sce_module_writer.cpp")
 ZLIB_SOURCES = ("adler32.c", "crc32.c", "inffast.c", "inflate.c", "inftrees.c", "zutil.c", "trees.c", "deflate.c", "compress.c", "uncompr.c")
-README = """PS5 Longshot Plus Builder %(version)s
+README = """Longshot Trinity Builder %(version)s
 
-Builds the PlayStation 5 title folder of PS5 Longshot Plus from your own copy of the game.
+Builds the PlayStation 5 title folder of Longshot Trinity from your own copy of the game.
 
 1. Start %(start)s.
 2. Choose your game file (.nup), the folder to build into and your console (PS5 / PS5 Slim, or PS5 Pro), then Build.
    The build takes 40 to 70 minutes and 12 GB of disk. On a computer with little memory free, set Memory to use
    (2 GB at the least): the build keeps within it, more slowly.
-3. Copy the folder it makes (LGSH00001) to /data/homebrew on the console, or send it from the window over FTP.
-   Your game file goes to the console as /data/longshot/oot.nup.
+3. Copy the folder it makes (PPSA99198) to /data/homebrew on the console, or send it from the window over FTP.
+   Your game file goes to the console as /data/longshottrinity/oot.nup.
 
 The folder it makes comes from your game: never share it. This builder holds no game files.
 What the builder is made of, and the licences: kit/NOTICE.md and LICENSE.
@@ -208,8 +208,8 @@ def stage(system, a):
     macos = system.startswith("macos-")
     base_out = os.path.join(a.out, system)
     shutil.rmtree(base_out, ignore_errors=True)
-    app_name = "PS5LongshotPlusBuilder-AppleSilicon.app" if system == "macos-arm64" else "PS5LongshotPlusBuilder-Intel.app"
-    dir_name = "PS5LongshotPlusBuilder-Windows-x64" if system == "windows-x64" else "PS5LongshotPlusBuilder-Linux-x64"
+    app_name = "LongshotTrinityBuilder-AppleSilicon.app" if system == "macos-arm64" else "LongshotTrinityBuilder-Intel.app"
+    dir_name = "LongshotTrinityBuilder-Windows-x64" if system == "windows-x64" else "LongshotTrinityBuilder-Linux-x64"
     top = os.path.join(base_out, app_name, "Contents", "Resources") if macos else os.path.join(base_out, dir_name)
     os.makedirs(top)
     vulkan = os.environ.get("PS5_VULKAN") or os.path.join(ROOT, "ps5", "deps", "PS5_Vulkan")
@@ -282,10 +282,10 @@ def stage(system, a):
     if linux or macos:
         macos_bin_dir = os.path.join(os.path.dirname(top), "MacOS") if macos else top
         os.makedirs(macos_bin_dir, exist_ok=True)
-        launcher = os.path.join(macos_bin_dir, "PS5LongshotPlusBuilder" if macos else "ps5-longshot-plus-builder")
+        launcher = os.path.join(macos_bin_dir, "LongshotTrinityBuilder" if macos else "longshot-trinity-builder")
         res_rel = "../Resources" if macos else "."
         with open(launcher, "w") as f:
-            f.write('#!/bin/sh\n# PS5 Longshot Plus Builder: the window. "--cli ..." runs the build without it (app/pipeline.py\'s options).\n'
+            f.write('#!/bin/sh\n# Longshot Trinity Builder: the window. "--cli ..." runs the build without it (app/pipeline.py\'s options).\n'
                     'here=$(cd -- "$(dirname -- "$0")" && pwd)\n'
                     f'res="$here/{res_rel}"\n'
                     'export PYTHONDONTWRITEBYTECODE=1\n'
@@ -305,30 +305,30 @@ def stage(system, a):
             subprocess.run(["sips", "-s", "format", "png", "-z", str(sz), str(sz), src_png, "--out", os.path.join(iconset, "icon_%dx%d.png" % (sz, sz))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["sips", "-s", "format", "png", "-z", str(sz * 2), str(sz * 2), src_png, "--out", os.path.join(iconset, "icon_%dx%d@2x.png" % (sz, sz))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(res_dir, "longshot.icns")], check=False)
-        open(os.path.join(contents, "Info.plist"), "w").write('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>PS5LongshotPlusBuilder</string><key>CFBundleIconFile</key><string>longshot</string><key>CFBundleIdentifier</key><string>dev.longshot.ps5builder</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>%s</string><key>LSMinimumSystemVersion</key><string>12.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>\n' % ("PS5 Longshot Plus Builder (Apple Silicon)" if system == "macos-arm64" else "PS5 Longshot Plus Builder (Intel)", ver))
+        open(os.path.join(contents, "Info.plist"), "w").write('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>LongshotTrinityBuilder</string><key>CFBundleIconFile</key><string>longshot</string><key>CFBundleIdentifier</key><string>dev.longshot.ps5builder</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>%s</string><key>LSMinimumSystemVersion</key><string>12.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>\n' % ("Longshot Trinity Builder (Apple Silicon)" if system == "macos-arm64" else "Longshot Trinity Builder (Intel)", ver))
         top = os.path.dirname(contents)
         subprocess.run(["codesign", "--force", "--deep", "-s", "-", top], check=False)
     with open(os.path.join(os.path.dirname(top) if macos else top, "README.txt"), "w", newline="\r\n" if system == "windows-x64" else "\n") as f:
-        f.write(README % {"version": ver, "start": ("PS5LongshotPlusBuilder-AppleSilicon.app" if system == "macos-arm64" else "PS5LongshotPlusBuilder-Intel.app") if macos else ("PS5LongshotPlusBuilder-%s-linux-x64.AppImage" % ver if linux else "PS5LongshotPlusBuilder-Windows-x64.exe")})
+        f.write(README % {"version": ver, "start": ("LongshotTrinityBuilder-AppleSilicon.app" if system == "macos-arm64" else "LongshotTrinityBuilder-Intel.app") if macos else ("LongshotTrinityBuilder-%s-linux-x64.AppImage" % ver if linux else "LongshotTrinityBuilder-Windows-x64.exe")})
     return top, ver
 
 
 def appimage(top, ver, a):
-    appdir = os.path.join(a.out, "linux-x64", "PS5LongshotPlusBuilder.AppDir")
+    appdir = os.path.join(a.out, "linux-x64", "LongshotTrinityBuilder.AppDir")
     shutil.rmtree(appdir, ignore_errors=True)
     os.makedirs(os.path.join(appdir, "usr"))
-    os.replace(top, os.path.join(appdir, "usr", "PS5LongshotPlusBuilder"))
+    os.replace(top, os.path.join(appdir, "usr", "LongshotTrinityBuilder"))
     with open(os.path.join(appdir, "AppRun"), "w") as f:
-        f.write('#!/bin/sh\nexec "$(dirname -- "$(readlink -f -- "$0")")/usr/PS5LongshotPlusBuilder/ps5-longshot-plus-builder" "$@"\n')
+        f.write('#!/bin/sh\nexec "$(dirname -- "$(readlink -f -- "$0")")/usr/LongshotTrinityBuilder/longshot-trinity-builder" "$@"\n')
     os.chmod(os.path.join(appdir, "AppRun"), 0o755)
-    with open(os.path.join(appdir, "ps5-longshot-plus-builder.desktop"), "w") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=PS5 Longshot Plus Builder (Linux x64)\nComment=Builds the PS5 title folder of PS5 Longshot Plus from "
-                "your own copy of the game\nExec=ps5-longshot-plus-builder\nIcon=ps5-longshot-plus-builder\nCategories=Game;Utility;\nTerminal=false\n")
-    shutil.copy2(os.path.join(ROOT, "ps5", "sce_sys", "icon0.png"), os.path.join(appdir, "ps5-longshot-plus-builder.png"))
-    shutil.copy2(os.path.join(appdir, "ps5-longshot-plus-builder.png"), os.path.join(appdir, ".DirIcon"))
+    with open(os.path.join(appdir, "longshot-trinity-builder.desktop"), "w") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=Longshot Trinity Builder (Linux x64)\nComment=Builds the PS5 title folder of Longshot Trinity from "
+                "your own copy of the game\nExec=longshot-trinity-builder\nIcon=longshot-trinity-builder\nCategories=Game;Utility;\nTerminal=false\n")
+    shutil.copy2(os.path.join(ROOT, "ps5", "sce_sys", "icon0.png"), os.path.join(appdir, "longshot-trinity-builder.png"))
+    shutil.copy2(os.path.join(appdir, "longshot-trinity-builder.png"), os.path.join(appdir, ".DirIcon"))
     tool = fetch("appimagetool", a.cache)
     os.chmod(tool, 0o755)
-    out = os.path.join(a.out, "PS5LongshotPlusBuilder-%s-linux-x64.AppImage" % ver)
+    out = os.path.join(a.out, "LongshotTrinityBuilder-%s-linux-x64.AppImage" % ver)
     # (--appimage-extract-and-run: no FUSE in a build container)
     run([tool, "--appimage-extract-and-run", "--no-appstream", appdir, out], env=dict(os.environ, ARCH="x86_64", VERSION=ver))
     return out
@@ -340,7 +340,7 @@ def main():
     ap.add_argument("--kit", default=os.path.join(ROOT, "dist", "kit"))
     ap.add_argument("--out", default=os.path.join(ROOT, "dist", "builder"))
     ap.add_argument("--cache", default=os.path.join(ROOT, ".local", "builder-downloads"))
-    ap.add_argument("--folder-only", action="store_true", help="stop at the folder (dist/builder/<system>/PS5LongshotPlusBuilder)")
+    ap.add_argument("--folder-only", action="store_true", help="stop at the folder (dist/builder/<system>/LongshotTrinityBuilder)")
     a = ap.parse_args()
     a.out, a.cache, a.kit = (os.path.abspath(p) for p in (a.out, a.cache, a.kit))
     if not os.path.exists(os.path.join(a.kit, "kit.json")):
@@ -353,12 +353,12 @@ def main():
     if a.system == "linux-x64":
         out = appimage(top, ver, a)
     elif a.system.startswith("macos-"):
-        out = os.path.join(a.out, "PS5LongshotPlusBuilder-%s-%s.zip" % (ver, a.system))
+        out = os.path.join(a.out, "LongshotTrinityBuilder-%s-%s.zip" % (ver, a.system))
         if os.path.exists(out):
             os.remove(out)
         run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", top, out])
     else:
-        out = os.path.join(a.out, "PS5LongshotPlusBuilder-%s-%s.zip" % (ver, a.system))
+        out = os.path.join(a.out, "LongshotTrinityBuilder-%s-%s.zip" % (ver, a.system))
         if os.path.exists(out):
             os.remove(out)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:

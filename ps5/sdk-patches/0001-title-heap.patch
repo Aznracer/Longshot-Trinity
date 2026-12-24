@@ -1,0 +1,227 @@
+Longshot Trinity: the title heap over PS5_PayloadSDK 55a2de0
+
+Four arenas instead of eight (0.75 GiB of a title's 2.4 GiB mapped held nothing), and a segment made of several pieces of
+direct memory when no single run is long enough: 246 MiB free in 542 pieces refused a 5 MiB segment and ended the title.
+---
+diff --git a/platform/src/dlmalloc/mspace.c b/platform/src/dlmalloc/mspace.c
+index 4452fe1..f0cab71 100644
+--- a/platform/src/dlmalloc/mspace.c
++++ b/platform/src/dlmalloc/mspace.c
+@@ -40,6 +40,11 @@ int ps5p_heap_unmap(void *address, size_t bytes);
+  * a tenth of it. 2 MiB keeps an idle arena's share small; src/heap.c's segment
+  * table is sized for the larger count of segments this makes. */
+ #define DEFAULT_GRANULARITY ((size_t)2 << 20)
++/* (Longshot Trinity, reverted: 32 MiB as before. 2 and 8 MiB made pipeline compiles 3-4x slower and left the held space as
++ * it was; the four arenas, src/heap.c, did the saving) A block of 32 MiB and up maps its own direct memory and gives it back when freed, never sharing a
++ * segment with the arena's small blocks. At 32 MiB a large transient block and a small one that outlived it shared a
++ * segment, and the small one kept the whole segment mapped: a title's heap held 2.4 GiB mapped with 1.6 GiB in blocks, in
++ * 1,034 segments (Zelda OoT, Kokiri Forest). The segment table is sized for the mappings this adds (src/heap.c) */
+ #define DEFAULT_MMAP_THRESHOLD ((size_t)32 << 20)
+ /* An arena keeps this much free at its top before a free gives any back. At
+  * dlmalloc's 2 MiB a title that frees and allocates in bursts (a game area
+diff --git a/platform/src/heap.c b/platform/src/heap.c
+index c534a21..9cf4810 100644
+--- a/platform/src/heap.c
++++ b/platform/src/heap.c
+@@ -48,7 +48,8 @@ int ps5p_mspace_trim(mspace space);
+ 
+ /* Enough segments of the arenas' 2 MiB granularity (src/dlmalloc/mspace.c) to
+  * fill the whole range: 16 GiB / 2 MiB. */
+-#define HEAP_MAX_SEGMENTS 8192
++/* (Longshot Trinity) four times that: each block of 2 MiB and up is a segment of its own now (src/dlmalloc/mspace.c) */
++#define HEAP_MAX_SEGMENTS 32768
+ /* Left unmapped between two mappings, so that dlmalloc never joins them into
+  * one segment. It gives a segment back only whole, and one that grew by
+  * joining is held by any block left anywhere in it: after a title had compiled
+@@ -74,7 +75,9 @@ static unsigned long long libc_fallbacks;
+ static uintptr_t range_base;
+ static size_t range_bytes;
+ 
+-#define HEAP_ARENAS 8
++/* (Longshot Trinity) four: eight held a half-empty segment each wherever their threads' small blocks outlived the rest
++ * (0.75 GiB of a title's 2.4 GiB mapped held nothing). Four still keep a title's pipeline compiles off one lock */
++#define HEAP_ARENAS 4
+ 
+ /* 0 none, 1 in progress, 2 ready, 3 refused. */
+ static int range_state;
+@@ -100,6 +103,62 @@ reserve_range(void)
+    return false;
+ }
+ 
++/* (Longshot Trinity) Direct memory comes in runs: a title that has used it a while holds it in hundreds of pieces, and one
++ * of 246 MiB free in 542 pieces, the largest 4 MiB, refused a 5 MiB segment, std::bad_alloc, the title gone. No run as long
++ * as the segment: its span is mapped from several, each the longest run there is (halving down to a unit), back to back with
++ * no gap between them. Each piece is a segment of its own in the table, so heap_unmap_locked, which takes a span of
++ * segments that tile it, gives each its own memory back; dlmalloc sees the one span it asked for. */
++static unsigned long long pieces_spans;
++static void *
++heap_map_pieces(unsigned slot, size_t offset, size_t bytes)
++{
++   size_t done = 0;
++   unsigned n = 0;
++   while (done < bytes) {
++      size_t piece = HEAP_UNIT;
++      while (piece * 2 <= bytes - done)
++         piece *= 2;
++      int64_t start = -1;
++      for (;;) {
++         if (ps5p_allocate_direct(piece, &start) == 0)
++            break;
++         start = -1;
++         if (piece <= HEAP_UNIT)
++            goto undo;
++         piece >>= 1;
++      }
++      void *const want = (void *)(range_base + offset + done);
++      void *mapped = want;
++      if (segment_count >= HEAP_MAX_SEGMENTS ||
++          sceKernelMapDirectMemory(&mapped, piece, HEAP_PROTECTION, PS5_KERNEL_MAP_FIXED, start, HEAP_UNIT) != 0 ||
++          mapped != want) {
++         sceKernelReleaseDirectMemory(start, piece);
++         goto undo;
++      }
++      memmove(&segments[slot + n + 1], &segments[slot + n], (segment_count - slot - n) * sizeof(segments[0]));
++      segments[slot + n] = (struct heap_segment){.offset = offset + done, .bytes = piece, .direct_start = start};
++      segment_count++;
++      n++;
++      mapped_bytes += piece;
++      done += piece;
++   }
++   if (mapped_bytes > peak_bytes)
++      peak_bytes = mapped_bytes;
++   pieces_spans++;
++   return (void *)(range_base + offset);
++undo:
++   for (unsigned i = 0; i < n; i++) {
++      void *at = (void *)(range_base + segments[slot + i].offset);
++      sceKernelMunmap(at, segments[slot + i].bytes);
++      sceKernelReserveVirtualRange(&at, segments[slot + i].bytes, PS5_KERNEL_MAP_FIXED, PS5P_PAGE);
++      sceKernelReleaseDirectMemory(segments[slot + i].direct_start, segments[slot + i].bytes);
++      mapped_bytes -= segments[slot + i].bytes;
++   }
++   memmove(&segments[slot], &segments[slot + n], (segment_count - slot - n) * sizeof(segments[0]));
++   segment_count -= n;
++   return (void *)-1;
++}
++
+ static void *
+ heap_map_locked(size_t bytes)
+ {
+@@ -110,7 +169,9 @@ heap_map_locked(size_t bytes)
+    unsigned slot = 0;
+    size_t offset = 0;
+    for (; slot < segment_count; slot++) {
+-      if (segments[slot].offset - offset >= bytes + HEAP_GAP)
++      /* (Longshot Trinity: a span of pieces, heap_map_pieces, has no gap between its segments: the next one's offset can be
++       * under this offset, and the plain difference wrapped round and placed a segment over a piece) */
++      if (segments[slot].offset >= offset && segments[slot].offset - offset >= bytes + HEAP_GAP)
+          break;
+       offset = segments[slot].offset + segments[slot].bytes + HEAP_GAP;
+    }
+@@ -119,7 +180,7 @@ heap_map_locked(size_t bytes)
+ 
+    int64_t start = -1;
+    if (ps5p_allocate_direct(bytes, &start) != 0)
+-      return (void *)-1;
++      return heap_map_pieces(slot, offset, bytes);
+    void *const at = (void *)(range_base + offset);
+    void *mapped = at;
+    if (sceKernelMapDirectMemory(&mapped, bytes, HEAP_PROTECTION, PS5_KERNEL_MAP_FIXED, start,
+diff --git a/platform/tests/host_kernel.c b/platform/tests/host_kernel.c
+index 28f67af..4909d24 100644
+--- a/platform/tests/host_kernel.c
++++ b/platform/tests/host_kernel.c
+@@ -139,6 +139,16 @@ allocate_direct(int64_t search_start, int64_t search_end, size_t length, size_t
+    return (int32_t)0x8002000c;
+ }
+ 
++/* (Longshot Trinity) the longest run of direct memory the fake gives, 0: any: a console that has held memory a while */
++static size_t longest_run;
++void
++host_direct_longest_run(size_t bytes)
++{
++   pthread_mutex_lock(&lock);
++   longest_run = bytes;
++   pthread_mutex_unlock(&lock);
++}
++
+ /* A payload has no direct memory budget of its own: the plain call is refused. */
+ int32_t
+ sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t length,
+@@ -147,9 +157,12 @@ sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t l
+    (void)memory_type;
+    pthread_mutex_lock(&lock);
+    const bool payload = payload_mode;
++   const size_t run = longest_run;
+    pthread_mutex_unlock(&lock);
+    if (payload)
+       return (int32_t)0x80020001;
++   if (run && length > run)
++      return (int32_t)0x8002000c;
+    return allocate_direct(search_start, search_end, length, alignment, physical_start);
+ }
+ 
+@@ -158,6 +171,11 @@ sceKernelAllocateDirectMemoryForApp(int64_t search_start, int64_t search_end, si
+                                     size_t alignment, int memory_type, int64_t *physical_start)
+ {
+    (void)memory_type;
++   pthread_mutex_lock(&lock);
++   const size_t run = longest_run;
++   pthread_mutex_unlock(&lock);
++   if (run && length > run)
++      return (int32_t)0x8002000c;
+    return allocate_direct(search_start, search_end, length, alignment, physical_start);
+ }
+ 
+diff --git a/platform/tests/host_kernel.h b/platform/tests/host_kernel.h
+index 4e0df83..aa00bf2 100644
+--- a/platform/tests/host_kernel.h
++++ b/platform/tests/host_kernel.h
+@@ -7,6 +7,7 @@
+ #define PS5PLATFORM_HOST_KERNEL_H
+ 
+ #include <stdbool.h>
++#include <stddef.h>
+ 
+ enum {
+    HOST_CALL_NONE,
+@@ -23,6 +24,7 @@ void host_fail(int call, int nth);
+ void host_payload_mode(bool on);
+ /* Direct-memory allocations outstanding. */
+ long long host_direct_allocations(void);
++void host_direct_longest_run(size_t bytes);
+ /* What sceKernelDebugOutText has written, as one string. */
+ void host_klog_text(char *out, unsigned long size);
+ 
+diff --git a/platform/tests/test_platform.c b/platform/tests/test_platform.c
+index c8f459b..e5f71dd 100644
+--- a/platform/tests/test_platform.c
++++ b/platform/tests/test_platform.c
+@@ -1876,6 +1876,27 @@ test_heap(void)
+          memset(large, 0x77, (size_t)40 << 20);
+       __wrap_free(large);
+    }
++   {   /* (Longshot Trinity) no run of direct memory as long as a segment: mapped from pieces, all of it usable */
++      const long long pieces_before = host_direct_allocations();
++      host_direct_longest_run((size_t)256 << 10);
++      unsigned char *big = __wrap_malloc((size_t)3 << 20);
++      check(big != NULL, "heap: a 3 MiB block with no run of direct memory over 256 KiB, from pieces");
++      if (big) {
++         memset(big, 0x5a, (size_t)3 << 20);
++         check(big[0] == 0x5a && big[((size_t)3 << 20) - 1] == 0x5a, "heap: a span of pieces is one block, all of it written");
++         __wrap_free(big);
++      }
++      const long long after_one = host_direct_allocations();
++      check(after_one > pieces_before + 1, "heap: the span took several pieces");
++      for (int again = 0; again < 3; again++) {   /* (the arena keeps its newest segment as its top, pieces or not: no more) */
++         unsigned char *more = __wrap_malloc((size_t)3 << 20);
++         if (more)
++            more[0] = 1, __wrap_free(more);
++      }
++      check(host_direct_allocations() == after_one, "heap: a span of pieces is used again, nothing more taken");
++      host_direct_longest_run(0);
++      ps5_heap_trim();
++   }
+ }
+ 
+ static void

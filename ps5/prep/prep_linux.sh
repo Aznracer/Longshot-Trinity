@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # The console's shaders and pipelines prepared for a title folder, as the PS5's first start prepares them (prepare_shaders.py runs it).
 #   bash prep_linux.sh <this project's folder> <title folder> <work folder>
+#   bash prep_linux.sh <this project's folder> --pack=<folder> <work folder>    (1 and 2 alone, laid out for the builder: run.sh)
 # 1. the console's RADV (PS5_Mesa at the kit's revision, its PS5 winsys) built for this machine over ps5host.c, once;
 # 2. longshot-prep: the console's renderer (gpu/vk with __PROSPERO__), built for this machine;
 # 3. longshot-prep run in the title folder: cache/ (the translated programs, the pipeline cache) and radv-shader-cache/.
 set -euo pipefail
-root=$(cd -- "$1" && pwd) title=$(cd -- "$2" && pwd)
+root=$(cd -- "$1" && pwd) pack= title=
+if [[ $2 == --pack=* ]]; then mkdir -p "${2#--pack=}"; pack=$(cd -- "${2#--pack=}" && pwd); else title=$(cd -- "$2" && pwd); fi
 mkdir -p "$3"
 work=$(cd -- "$3" && pwd) src=$root/ps5/prep
 say() { printf '\n==> %s\n' "$*"; }
@@ -54,12 +56,12 @@ if [[ ! -f $lib || $(cat "$build/.rev" 2> /dev/null) != "$rev" ]]; then
     git -C "$mesa" cat-file -e "$rev^{commit}" 2> /dev/null || git -C "$mesa" fetch -q --depth 1 origin "$rev" || die "PS5_Mesa did not download"
     git -C "$mesa" checkout -q -f "$rev"
     git -C "$mesa" apply "$src/mesa-host.patch"
-    if [[ $(uname -m) != x86_64 ]]; then   # (its x86 instructions in the PS5 parts: a full fence, a spin's pause, the
-        # cache line flush before a submission, which has no GPU to see it here)
-        git -C "$mesa" grep -l -e __builtin_ia32_pause -e __builtin_ia32_mfence -e clflushopt -- src | while read -r f; do
+    # (the cache line flush before a submission: no GPU to see it here, and not every machine that runs this has the instruction)
+    git -C "$mesa" grep -l -e clflushopt -- src | while read -r f; do sed -i -e '/clflushopt/s/__asm__ volatile(.*);/(void)at;/' "$mesa/$f"; done
+    if [[ $(uname -m) != x86_64 ]]; then   # (its other x86 instructions in the PS5 parts: a full fence, a spin's pause)
+        git -C "$mesa" grep -l -e __builtin_ia32_pause -e __builtin_ia32_mfence -- src | while read -r f; do
             sed -i -e 's/__builtin_ia32_mfence()/__atomic_thread_fence(__ATOMIC_SEQ_CST)/g' \
-                -e 's/__builtin_ia32_pause()/__asm__ __volatile__("yield")/g' \
-                -e '/clflushopt/s/__asm__ volatile(.*);/(void)at;/' "$mesa/$f"
+                -e 's/__builtin_ia32_pause()/__asm__ __volatile__("yield")/g' "$mesa/$f"
         done
     fi
     gcc -O2 -fPIC -I"$src/include" -c "$src/ps5host.c" -o "$work/ps5host.o"
@@ -77,28 +79,33 @@ if [[ ! -f $lib || $(cat "$build/.rev" 2> /dev/null) != "$rev" ]]; then
         { grep -E "error:|FAILED" "$work/ninja.log" | cut -c1-400 | head -20; die "the driver did not build (the log: $work/ninja.log)"; }
     echo "$rev" > "$build/.rev"
 fi
-icd=$build/radeon_ps5host.json
-printf '{ "file_format_version": "1.0.1", "ICD": { "library_path": "%s", "api_version": "1.4.0" } }\n' "$lib" > "$icd"
-
 say "the console's renderer for this machine ($(cat "$root/VERSION"); the first time several minutes, then only what changed)"
 python3 "$src/build_prep.py" --root "$root" --deps "$work/deps" --out "$work/out" --opt=-O2
 
-say "the shaders and pipelines, as the console's first start prepares them (this is the long part)"
-start=$SECONDS
-# (run from the title folder itself: the renderer keeps cache/ beside the program)
-cp "$work/out/longshot-prep" "$title/longshot-prep"
-set +e
-(cd "$title" && VK_DRIVER_FILES=$icd ./longshot-prep "$title" 2> "$work/prep.log") | tee "$work/prep.out" | grep --line-buffered -E '^@@(stage|done|error)'
-rc=${PIPESTATUS[0]}
-set -e
-rm -rf "$title/longshot-prep" "$title/.prep-home"
-grep -E "program cache|precompile:|not translated|FATAL" "$work/prep.log" | cut -c1-240 | tail -8 || true
-if [[ $rc != 0 ]] || ! grep -q '^@@done' "$work/prep.out"; then
-    tail -30 "$work/prep.log"
-    die "the preparation did not finish (exit $rc; the log: $work/prep.log). Run it again: it goes on from what is done"
+# (laid out to run on its own: the two, and every library they load with this system's own loader, so that a Linux with an older
+# C library runs them too; no compiler, no source)
+lay_out() {
+    local to=$1 f
+    rm -rf "${to:?}/bin" "$to/lib" && mkdir -p "$to/bin" "$to/lib"
+    cp "$work/out/longshot-prep" "$to/bin/longshot-prep"
+    cp "$lib" "$to/lib/libvulkan_radeon.so"
+    strip --strip-unneeded "$to/bin/longshot-prep" "$to/lib/libvulkan_radeon.so"
+    f=$(ldconfig -p | sed -n 's/.*libvulkan\.so\.1 (.*x86-64.*) => //p;s/.*libvulkan\.so\.1 (.*AArch64.*) => //p' | head -1)
+    [[ -n $f ]] || die "no Vulkan loader (libvulkan1) here"
+    cp -L "$f" "$to/lib/libvulkan.so.1"
+    ldd "$to/bin/longshot-prep" "$to/lib/libvulkan_radeon.so" "$to/lib/libvulkan.so.1" | sed -n 's/.*=> \(\/[^ ]*\).*/\1/p' | sort -u |
+        while read -r f; do cp -L "$f" "$to/lib/"; done
+    f=$(ldd "$to/bin/longshot-prep" | sed -n 's/^[[:space:]]*\(\/[^ ]*ld-linux[^ ]*\).*/\1/p' | head -1)
+    cp -L "$f" "$to/lib/ld.so"
+    chmod 755 "$to/bin/longshot-prep" "$to"/lib/*
+    cp "$src/run.sh" "$src/NOTICE.md" "$to/"
+    uname -m > "$to/arch"
+    cp "$root/VERSION" "$to/VERSION"
+}
+if [[ -n $pack ]]; then
+    lay_out "$pack"
+    say "laid out in $pack ($(du -sm "$pack" | cut -f1) MB)"
+    exit 0
 fi
-[[ -d $title/cache && -d $title/radv-shader-cache ]] || die "the preparation ended with no cache/ or radv-shader-cache/ in the title folder (the log: $work/prep.log)"
-# (the driver cache's folder as the console names it: the record the console's start compares, gpu/vk/driver_cache_env.h)
-[[ ! -f $title/cache/longshot_driver_env.txt ]] ||
-    sed -i "s#Mesa's cache in [^	]* (mesa_shader_cache_db)#Mesa's cache in /app0/radv-shader-cache (mesa_shader_cache_db)#" "$title/cache/longshot_driver_env.txt"
-echo "prepared in $(((SECONDS - start) / 60)) minutes"
+lay_out "$work/ready"
+exec bash "$work/ready/run.sh" "$title"

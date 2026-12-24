@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for testing **PS5 Longshot Plus (`PPSA99198`)**!
+        Thank you for testing **Longshot Trinity (`PPSA99198`)**!
         Please fill in the details below so we can validate stability across **PS5 Fat, PS5 Slim, and PS5 Pro**.
 
   - type: dropdown
@@ -25,7 +25,7 @@ body:
     id: builder_profile
     attributes:
       label: "Builder Console Profile Used"
-      description: "Which profile did you select in PS5 Longshot Plus Builder?"
+      description: "Which profile did you select in Longshot Trinity Builder?"
       options:
         - "PS5 / PS5 Slim (base - 512 texel limit)"
         - "PS5 Pro (pro - 1024 texel limit)"

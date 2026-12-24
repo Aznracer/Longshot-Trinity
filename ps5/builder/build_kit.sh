@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# PS5 Longshot Plus Builder: the kit, from a fresh clone on Linux, with no game.
+# Longshot Trinity Builder: the kit, from a fresh clone on Linux, with no game.
 #
-#   bash ps5/builder/build_kit.sh [--jobs N] [--out dist/kit]
+#   bash ps5/builder/build_kit.sh [--jobs N] [--out dist/kit] [--prepare]
 #   bash ps5/builder/build_kit.sh --packages            the apt packages it needs
 #   sudo bash ps5/builder/build_kit.sh --install-packages
 #
@@ -35,7 +35,7 @@ die() { printf '\nbuild_kit: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 
-jobs= out=
+jobs= out= prepare=
 while (( $# )); do
     case $1 in
         --packages) echo "$APT_PACKAGES"; exit 0 ;;
@@ -47,6 +47,7 @@ while (( $# )); do
             exit 0 ;;
         --jobs) jobs=${2:?--jobs takes a number}; shift ;;
         --out) out=${2:?--out takes a folder}; shift ;;
+        --prepare) prepare=1 ;;
         -h | --help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1 (--help says what there is)" ;;
     esac
@@ -185,16 +186,31 @@ fi
 
 step "the payload SDK the title is compiled with, at ${SDK_REV:0:11}"
 sdk="$deps/ps5-payload-sdk"
-if [[ $(cat "$sdk/.ps5-sdk-revision" 2> /dev/null) == "$SDK_REV" ]]; then
+# (Longshot Trinity) ps5/sdk-patches over that revision: installed again when a patch changes, its hash beside the revision
+sdk_patches=("$root"/ps5/sdk-patches/*.patch)
+sdk_stamp=$(cat "${sdk_patches[@]}" | sha256sum | cut -d' ' -f1)
+if [[ $(cat "$sdk/.ps5-sdk-revision" 2> /dev/null) == "$SDK_REV" && $(cat "$sdk/.trinity-patches" 2> /dev/null) == "$sdk_stamp" ]]; then
     note "there already"
 else
     tree=$(mktemp -d)
     git -C "$projects/PS5_PayloadSDK" archive "$SDK_REV" | tar -x -C "$tree"
+    for patch in "${sdk_patches[@]}"; do
+        (cd "$tree" && GIT_CEILING_DIRECTORIES=$(dirname "$tree") git apply "$patch") || die "$patch does not apply to PS5_PayloadSDK ${SDK_REV:0:11}"
+        note "$(basename "$patch")"
+    done
+    rm -f -- "$sdk/.ps5-sdk-revision"   # (setup-sdk.sh leaves an SDK of the same revision as it is)
     run sdk bash "$tree/platform/tools/setup-sdk.sh" "$sdk" "$SDK_REV" "$deps/downloads"
+    printf '%s\n' "$sdk_stamp" > "$sdk/.trinity-patches"
     rm -rf -- "$tree"
 fi
 [[ -x $sdk/bin/prospero-lld ]] || die "the payload SDK at $sdk is incomplete"
 export PS5_PAYLOAD_SDK="$sdk" PS5_VULKAN="$vulkan" PS5_MIHAWKGEN="$projects/PS5_MihawkGen"
+# (the renderer built with the play profile in ps5/profile, unless PS5_VK_PGO says otherwise: ps5/build.py)
+if [[ -z ${PS5_VK_PGO+set} ]]; then
+    xz -dc "$root/ps5/profile/renderer.profdata.xz" > "$root/.local/renderer.profdata"
+    export PS5_VK_PGO="$root/.local/renderer.profdata"
+fi
+note "the renderer's play profile: ${PS5_VK_PGO:-off}"
 
 step "the Vulkan, SPIR-V and VMA headers"
 headers() {   # repository tag name
@@ -232,3 +248,14 @@ grep -q '^ps5: .* 0 failed' "$logs/objects.log" || { tail -n 40 "$logs/objects.l
 
 step "the kit"
 "$python" -I ps5/builder/make_kit.py ${out:+--out "$out"}
+
+# (--prepare: the builder's packages carry ps5/prep, to prepare a title's shaders on the player's computer: x86-64 Linux programs,
+# which Windows runs in WSL2 and a Mac in a VM. Not made for a kit that is only used here)
+if [[ -n $prepare ]]; then
+    step "the shader preparation the packages carry (10 to 20 minutes the first time)"
+    [[ $(uname -m) == x86_64 ]] || die "--prepare: the packages' preparation is x86-64, this machine is $(uname -m)"
+    kit=${out:-$root/dist/kit}
+    run prep env -u PS5_VK_PGO bash ps5/prep/prep_linux.sh "$root" --pack="$kit/prep" "$root/.local/prep"
+    cp ps5/prep/prepare_shaders.py "$kit/prep/"
+    note "$(du -sm "$kit/prep" | cut -f1) MB"
+fi

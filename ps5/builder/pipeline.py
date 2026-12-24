@@ -1,4 +1,4 @@
-"""PS5 Longshot Trinity Builder: the title folder made from a game file and the kit, on Linux, macOS or Windows.
+"""Longshot Trinity Builder: the title folder made from a game file and the kit, on Linux, macOS or Windows.
 
     python pipeline.py --game <game.nup | folder with exefs/> --out <folder> [--kit <kit>] [--work <folder>] [--jobs N]
 
@@ -75,6 +75,7 @@ MODELS = {
 }
 STEPS = ["Reading the game's program", "Translating it", "Compiling for the console", "Linking", "Making the title folder",
          "Listing the game's shaders"]
+PREPARE_STEP = "Preparing the shaders on this computer"   # (--prepare-shaders alone)
 
 
 class Stop(Exception):
@@ -505,6 +506,15 @@ def check(a):
         if " T check" not in out:
             raise Stop("the compiled check has no function: %s" % out)
     say("clang: compiles for the console (x86_64-sie-ps5, the kit's SDK)")
+    package = prep_package(kit)
+    say("shader preparation: %s" % ("carried" if package else "not in this kit"))
+    if package and sys.platform.startswith("linux"):   # (the driver and renderer start here: a folder with no shaders in its list)
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, "longshot_shaders.bin"), "wb").close()
+            r = subprocess.run(["sh", os.path.join(package, "run.sh"), tmp], capture_output=True, text=True)
+            if r.returncode or "@@done shaders" not in r.stdout:
+                raise Stop("the shader preparation does not run: %s" % (r.stdout + r.stderr)[-600:])
+        say("shader preparation: runs")
     say("@@done check")
 
 
@@ -515,6 +525,41 @@ def shader_lists(kit, work, game, app, builder, jobs):
     step(6)
     run([sys.executable, "-I", "-u", os.path.join(HERE, "shader_lists.py"), "--builder", builder, "--src", os.path.join(kit, "src"),
          "--game", game, "--work", work, "--out", app, "--jobs", str(jobs)], env=builder_env(), what="listing the game's shaders")
+
+
+def prep_package(kit):
+    """The shader preparation the builder carries (ps5/prep, prep_linux.sh --pack), or None: a kit made without it"""
+    p = os.path.join(kit, "prep")
+    return p if os.path.isfile(os.path.join(p, "run.sh")) and os.path.isfile(os.path.join(p, "prepare_shaders.py")) else None
+
+
+def prepare_shaders(kit, app, model):
+    """(ps5/prep) the shaders and pipelines made on this computer instead of at the console's first start: cache/ and
+    radv-shader-cache/ in the title folder. The title is whole without them, so nothing here fails the build: it says why the
+    console will prepare them itself. What a stopped preparation left is kept, and a later one goes on from it"""
+    say("@@step %d %d %s" % (len(STEPS) + 1, len(STEPS) + 1, PREPARE_STEP))
+    package = prep_package(kit)
+    why = "it is for the PS5 Pro only" if model != "pro" else "this builder was made without it" if not package else ""
+    if not why:
+        p = subprocess.Popen([sys.executable, "-I", "-u", os.path.join(package, "prepare_shaders.py"), "--title", app, "--package", package],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        for raw in p.stdout:
+            line = raw.decode("utf-8", "replace").rstrip()
+            if line.startswith("@@progress "):   # (the renderer's: a share, 0 to 1)
+                try:
+                    say("@@progress %d 1000" % round(float(line.split()[1]) * 1000))
+                except (ValueError, IndexError):
+                    pass
+            elif line.startswith("prepare: "):
+                why = line[9:]
+                say(line)
+            elif line and not line.startswith("@@"):
+                say(line)
+        if p.wait() == 0:
+            say("the shaders are prepared: the console's first start takes them from cache/ and radv-shader-cache/")
+            return
+        why = why or "it stopped (exit %d)" % p.returncode
+    say("@@note The shaders were not prepared here (%s). The console prepares them at its first start." % why)
 
 
 def build(a):
@@ -542,6 +587,8 @@ def build(a):
     elf = link(kit, info, work, objects, lld, nm)
     app = title(kit, info, work, elf, native, out, a.model)
     shader_lists(kit, work, game, app, builder, a.jobs or default_jobs())
+    if a.prepare_shaders:
+        prepare_shaders(kit, app, a.model)
     say("@@done " + app)
     return app
 
@@ -551,12 +598,15 @@ def main():
         nx2, path, lo, hi, out = sys.argv[2:7]
         make_part(nx2, path, int(lo), int(hi), out)
         return 0
-    ap = argparse.ArgumentParser(description="PS5 Longshot Trinity Builder: the PS5 title folder from your own game file")
+    ap = argparse.ArgumentParser(description="Longshot Trinity Builder: the PS5 title folder from your own game file")
     ap.add_argument("--check", action="store_true", help="check the builder's own parts on this PC (no game is needed), and stop")
     ap.add_argument("--game", help="the game: a .nup file, or an unpacked dump's folder (exefs/ and romfs/)")
     ap.add_argument("--out", help="where the title folder goes")
     ap.add_argument("--model", choices=sorted(MODELS),
                     help="the console the folder is for: base (PS5 and PS5 Slim) or pro (PS5 Pro)")
+    ap.add_argument("--prepare-shaders", action="store_true",
+                    help="(experimental, PS5 Pro) prepare the game's shaders here instead of at the console's first start: Linux as "
+                    "it is, Windows with WSL2, a Mac with Lima")
     ap.add_argument("--kit")
     ap.add_argument("--tools")
     ap.add_argument("--work", help="the build's own files (default: <out>/longshot-ps5-work); kept, so a second build is short")

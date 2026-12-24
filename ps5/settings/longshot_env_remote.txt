@@ -1,0 +1,7 @@
+# Longshot Trinity over Remote Play: these lines go over longshot_env.txt's while a Remote Play session is connected
+HOS_PS5_DISPLAY=1920x1080
+HOS_OUTPUT_RES=2560x1440
+RX_VK_TEX_MAX_DIM=4096
+HOS_PS5_RENDER_MB=2560
+HOS_FPS_MAX=60
+RX_VK_FRAMEGEN_MULT=1

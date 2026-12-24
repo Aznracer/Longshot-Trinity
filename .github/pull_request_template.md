@@ -1,5 +1,5 @@
 ## Summary
-<!-- Describe what this PR changes or fixes in PS5 Longshot Plus -->
+<!-- Describe what this PR changes or fixes in Longshot Trinity -->
 
 ## Testing on PS5 / Builder
 - [ ] Tested on Base PS5 / PS5 Slim or PS5 Pro

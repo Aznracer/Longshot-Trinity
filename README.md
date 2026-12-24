@@ -30,14 +30,19 @@ It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trin
 
 ## Building
 
-The builder is in [`ps5/builder`](ps5/builder/README.md): it makes the kit, then the title folder from your own `.nup`.
+1. Get the **Longshot Trinity Builder** for Windows, Mac or Linux from the
+   [releases](https://github.com/Aznracer/Longshot-Trinity/releases), or build it yourself ([`ps5/builder`](ps5/builder/README.md)).
+2. Choose your own `.nup`, a folder and your console, and build. It takes 40 to 70 minutes and 12 GB of disk.
+3. Copy the folder it makes to `/data/homebrew/PPSA99198` on the console, or send it from the builder over FTP.
+4. Put your `.nup` at `/data/longshottrinity/oot.nup`.
 
-1. Copy the title folder to `/data/homebrew/PPSA99198` on the console.
-2. Put your `.nup` at `/data/longshottrinity/oot.nup`.
-3. Settings are lines in `longshot_env.txt` in the title folder.
+The console prepares the game's shaders at the first start, about an hour. The builder can do it on your computer instead
+(**Prepare shaders on this computer**: experimental, PS5 Pro; [what each system needs](ps5/prep/README.md)).
 
-To skip the console's long shader preparation at the first start, prepare the title folder on your computer before step 1:
-`python3 ps5/prep/prepare_shaders.py --title <the title folder>` ([Linux, Windows with WSL2, and Mac](ps5/prep/README.md)).
+Settings are lines in `longshot_env.txt` in the title folder. The builder writes a careful set (1080p, textures up to 1024); the
+4K, 120 Hz setup Trinity is played with is in [`ps5/settings`](ps5/settings/README.md).
+
+**Never share the folder the builder makes:** it is made from your game.
 
 **Back up `user/` in the title folder before you update:** it holds your saves.
 

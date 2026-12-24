@@ -71,7 +71,8 @@ MENU_MODULE(debug_tools) {
               .unsaved = true}, menu::after("@Heart protection").order(27))
         .row({.key = "infinite_rupees",
               .label = "Infinite rupees",
-              .help = "Rupees never go down: what you spend comes straight back. For this run only. Debug tools Off turns it off.",
+              .help = "Keeps your wallet full. The rupees stay when you turn it off, and are saved with your game. For this run only. "
+                      "Debug tools Off turns it off.",
               .kind = menu::Kind::Toggle,
               .value = &opts.infinite_rupees,
               .lo = 0, .hi = 1,

@@ -1,4 +1,4 @@
-# PS5 Longshot Plus Builder
+# Longshot Trinity Builder
 
 A desktop tool: a player chooses their own game file and gets the PS5 title folder (`LGSH00001`) to copy to
 `/data/homebrew` on the console. Nothing has to be installed: the package carries its own Python, compiler, translator
@@ -14,9 +14,9 @@ A desktop tool: a player chooses their own game file and gets the PS5 title fold
 | `launcher.c` | Windows: `LongshotPS5Builder.exe`, the portable folder's start. No installer. |
 
 ```
-bash ps5/builder/build_kit.sh                                  # the kit (30 to 60 minutes the first time)
-python3 -I ps5/builder/package.py --system linux-x64           # dist/builder/PS5LongshotPlusBuilder-<version>-x86_64.AppImage
-python3 -I ps5/builder/package.py --system windows-x64         # dist/builder/PS5LongshotPlusBuilder-<version>-windows-x64.zip
+bash ps5/builder/build_kit.sh [--prepare]                      # the kit (30 to 60 minutes the first time); --prepare: with ps5/prep
+python3 -I ps5/builder/package.py --system linux-x64           # dist/builder/LongshotTrinityBuilder-<version>-x86_64.AppImage
+python3 -I ps5/builder/package.py --system windows-x64         # dist/builder/LongshotTrinityBuilder-<version>-windows-x64.zip
 ```
 
 ## Releases
@@ -25,14 +25,14 @@ python3 -I ps5/builder/package.py --system windows-x64         # dist/builder/PS
 (ubuntu-24.04), makes both packages (ubuntu-22.04), starts each on its own system (`--check` and the window's
 `--self-test` on ubuntu-22.04 and windows-latest), and only then attaches the four files to the release:
 
-    PS5LongshotPlusBuilder-<tag>-x86_64.AppImage        (+ .sha256)
-    PS5LongshotPlusBuilder-<tag>-windows-x64.zip        (+ .sha256)
+    LongshotTrinityBuilder-<tag>-x86_64.AppImage        (+ .sha256)
+    LongshotTrinityBuilder-<tag>-windows-x64.zip        (+ .sha256)
 
 To cut one: `gh release create ps5-v0.1.0 --title "..." --notes "..."` (or the Releases page). The tag names the
 files. "Run workflow" on the Actions page does everything but the upload and keeps the packages as the run's
 artifacts: a rehearsal. No game file is used anywhere in it.
 
-The Windows package is a folder: unpack the zip anywhere and start `PS5LongshotPlusBuilder.exe`. It is not one file: the
+The Windows package is a folder: unpack the zip anywhere and start `LongshotTrinityBuilder.exe`. It is not one file: the
 compiler, Python and the kit are 880 MB unpacked, and a single self-unpacking program would unpack them at every start.
 
 ## On upstream's Rust builder (2026-11-28)

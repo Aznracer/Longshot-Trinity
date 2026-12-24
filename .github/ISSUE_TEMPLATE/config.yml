@@ -1,8 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: "Official Installation Guide (English)"
-    url: https://github.com
-    about: "Read build instructions, user/ save backup steps, and folder layout"
-  - name: "Guía Oficial de Instalación (Español)"
-    url: https://github.com
-    about: "Instrucciones completas en español, respaldo de partidas user/ y estructura de carpetas"
+  - name: "Building and installing"
+    url: https://github.com/Aznracer/Longshot-Trinity#building
+    about: "How to build the title folder from your own dump, copy it to the console and keep your saves"
