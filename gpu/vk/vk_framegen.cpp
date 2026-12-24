@@ -867,6 +867,13 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_for
     // chain, whichever the row names: memory_level, below)
     by_short = memory_level.load(std::memory_order_relaxed) >= 1 && by != fg_by::kBuiltIn;
     if (by_short) by = fg_by::kBuiltIn;
+    // (Native HDR: the frames are 10-bit PQ, and both the network and the chain take and give 8-bit pictures: the renderer's
+    // own, which has shaders for them. Expanded makes its frames from the SDR picture, so any generator does)
+    if (color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && by != fg_by::kBuiltIn) {
+        static bool told;
+        if (!told) told = true, logf("vk: HDR: Native's 10-bit frames: the renderer's own frame generation makes them");
+        by = fg_by::kBuiltIn;
+    }
 #endif
 #else
     const int by = 0;

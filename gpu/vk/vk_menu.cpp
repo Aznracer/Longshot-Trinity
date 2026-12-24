@@ -163,10 +163,14 @@ const char* hn_hdr(int v, int variant) {
         "The picture stays SDR: HDR is off for this display in Windows' display settings.",
         ("The picture stays SDR: Windows has HDR on, but the graphics driver offers the game no HDR output. Reinstall the "
          "driver with a clean install, then restart the PC (longshot.magicbean.dev/help)."),
-        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?"};
+        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?",
+        "HDR is turned on and off as the game starts: this goes in at the next start."};
     const int reasons = hdr_sdr_count - 1;   // (every HdrSdrWhy but hdr_sdr_none)
     static_assert(sizeof t / sizeof *t == hdr_sdr_count - 1, "hn_hdr: a line for each HdrSdrWhy but hdr_sdr_none");
     if (variant >= 0) return variant < reasons ? t[variant] : nullptr;
+#ifdef __PROSPERO__
+    if (!v && dev.hdr) return t[hdr_sdr_restart - 1];   // (turned off, and still HDR10 until the next start: vk_main.cpp hdr_asked)
+#endif
     return v && dev.hdr_sdr_why != hdr_sdr_none ? t[std::clamp((int)dev.hdr_sdr_why, 1, reasons) - 1] : nullptr;
 }
 // (longshot) Motion controls: the choice, and whether a connected controller has a gyroscope (host/pad_sdl.c). Either can be
@@ -4466,6 +4470,11 @@ void menu_init() {
             if (r.value == &opts.upscale) env_override(r.value, std::min(std::max(atoi(e), r.lo), r.hi));
     // (the Sharpness row for this run, 0 to 100: RX_VK_SHARPNESS, as RX_VK_UPSCALE is the filter's)
     if (const char* e = getenv("RX_VK_SHARPNESS"); e && *e) env_override(&opts.sharpness, std::min(std::max(atoi(e), 0), 100));
+    // (Longshot Trinity) the HDR rows for this run: RX_VK_HDR=0 off, 1 expanded, 2 native; RX_VK_HDR_WHITE and RX_VK_HDR_PEAK
+    // the paper white and the display's peak, in nits
+    if (const char* e = getenv("RX_VK_HDR"); e && *e) env_override(&opts.hdr, std::clamp(atoi(e), 0, 2));
+    if (const char* e = getenv("RX_VK_HDR_WHITE"); e && *e) env_override(&opts.hdr_white, std::clamp(atoi(e), 80, 400));
+    if (const char* e = getenv("RX_VK_HDR_PEAK"); e && *e) env_override(&opts.hdr_peak, std::clamp(atoi(e), 400, 4000));
 #ifdef __PROSPERO__
     // (Longshot Trinity) the Frame generation by row for this run: RX_VK_FRAMEGEN_BY=mihawk, lossless or builtin (or the row's
     // number, fg_by.h: 1 built-in, 3 MihawkGen, 4 Lossless Scaling)

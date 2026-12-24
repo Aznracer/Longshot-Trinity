@@ -68,6 +68,7 @@ void logf(const char* fmt, ...) {
     va_end(a);
     said = b, lines++;
 }
+bool hdr_asked() { return opts.hdr != 0; }   // (as on a PC; the PS5 keeps its first answer)
 VkFormat pick(const std::vector<VkSurfaceFormatKHR>& formats) {
     VkSurfaceFormatKHR fmt = formats[0];
 /* PICK */

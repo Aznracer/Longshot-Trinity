@@ -155,6 +155,34 @@ printf "prefix=%s\nlibdir=\${prefix}/lib\nincludedir=\${prefix}/include\nName: z
 (cd "$vulkan" && PS5_MESA_REVISION=$MESA_REV run radv bash tools/build-radv.sh release)
 [[ -f $archive ]] || die "no RADV archive at $archive"
 
+# (Longshot Trinity) ps5/mesa-patches over that revision. The driver keeps the revision as its build id, which names the
+# console's shader caches: a patch here changes no compiled shader, so what is prepared stays (one that does must change the
+# revision). Each patched file is made from the revision's own, so a second run, or a patch changed, starts from that
+radv_patches=("$root"/ps5/mesa-patches/*.patch)
+radv_patched="$vulkan/.deps/native/radv-release/.trinity-patches"   # (build-radv.sh deletes the folder when it builds again)
+radv_stamp=$(cat "${radv_patches[@]}" | sha256sum | cut -d' ' -f1)
+if [[ $(cat "$radv_patched" 2> /dev/null) == "$radv_stamp" ]]; then
+    note "its patches: there already"
+else
+    radv_source="$vulkan/.deps/work/radv-src" radv_build="$vulkan/.deps/work/radv-build-ps5-release"
+    [[ $(cat "$radv_source/.revision" 2> /dev/null) == "$MESA_REV" && -f $radv_build/build.ninja ]] ||
+        die "RADV's source or build is not at ${MESA_REV:0:11}: delete $vulkan/.deps/native/radv-release and run this again"
+    tree=$(mktemp -d)
+    mapfile -t radv_files < <(sed -n 's|^+++ b/||p' "${radv_patches[@]}" | sort -u)
+    git -C "$projects/PS5_Mesa" archive "$MESA_REV" "${radv_files[@]}" | tar -x -C "$tree"
+    for patch in "${radv_patches[@]}"; do
+        (cd "$tree" && GIT_CEILING_DIRECTORIES=$(dirname "$tree") git apply "$patch") || die "$patch does not apply to PS5_Mesa ${MESA_REV:0:11}"
+        note "$(basename "$patch")"
+    done
+    for file in "${radv_files[@]}"; do
+        cmp -s "$tree/$file" "$radv_source/$file" || cp "$tree/$file" "$radv_source/$file"
+    done
+    rm -rf -- "$tree"
+    PATH="$vulkan/.deps/work/radv-clc-bin:$PATH" run radv-patches ninja -C "$radv_build" src/amd/vulkan/libvulkan_radeon.a
+    cp "$radv_build/src/amd/vulkan/libvulkan_radeon.a" "$archive"
+    printf '%s\n' "$radv_stamp" > "$radv_patched"
+fi
+
 step "the payload SDK the title is compiled with, at ${SDK_REV:0:11}"
 sdk="$deps/ps5-payload-sdk"
 if [[ $(cat "$sdk/.ps5-sdk-revision" 2> /dev/null) == "$SDK_REV" ]]; then

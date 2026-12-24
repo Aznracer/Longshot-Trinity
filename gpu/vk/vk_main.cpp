@@ -1206,6 +1206,19 @@ int system_hdr_on(std::string* display);
 [[maybe_unused]] VkResult last_surface_caps_result = VK_SUCCESS;
 }
 
+#ifdef __PROSPERO__
+// (Longshot Trinity) HDR on the PS5 is settled with the first swapchain: each kind of picture has its own three buffers at the
+// video output, kept for good once registered (about 160 MB more of the console's memory at 4K for the other kind). So the
+// menu's HDR turned on or off goes in at the next start; Expanded and Native change as the game runs. Refused buffers: SDR
+static int hdr_started = -1;   // (-1: no swapchain yet; under present_image_mu)
+static bool hdr_asked() {
+    if (hdr_started < 0) hdr_started = opts.hdr != 0;
+    return hdr_started > 0;
+}
+#else
+static bool hdr_asked() { return opts.hdr != 0; }
+#endif
+
 bool create_swapchain(uint32_t width, uint32_t height) {
     // (longshot, review) the drain's answer is not decoration: the presenter thread holds this
     // chain's image index across its fence and shown-waits and reads dev.swap_rendered[index]
@@ -1269,8 +1282,10 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     dev.hdr_sdr_why = hdr_sdr_none;
     static int told = -1;   // (the HdrSdrWhy last said, hdr_sdr_none an HDR10 surface; -1 nothing yet, or HDR off since)
     static std::string told_display;
-    if (!opts.hdr) told = -1;
-    if (opts.hdr) {
+    const bool hdr_on = hdr_asked();
+    if (!hdr_on) told = -1;
+    if (opts.hdr && !hdr_on) dev.hdr_sdr_why = hdr_sdr_restart;   // (PS5: turned on since the start)
+    if (hdr_on) {
         // (A2B10G10R10 when it is listed, in any order: gamescope's WSI layer lists A2R10G10B10 too, but makes a swapchain
         // only in a format the driver has, and NVIDIA's has A2B10G10R10 alone, so A2R10G10B10 was refused (#1682). The HDR
         // picture is blitted in (present_image_with_trial), so either one shows the same colours)
@@ -1294,7 +1309,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
                 "", " (no VK_EXT_swapchain_colorspace)", " (HDR is off for this display in Windows' display settings)",
                 (" though Windows has HDR on for this display: the graphics driver offers the game none (a clean reinstall of "
                  "the driver, then a restart: longshot.magicbean.dev/help)"),
-                " (is HDR on in the display settings?)"};
+                " (is HDR on in the display settings?)", " (HDR goes on at the next start)"};
             static_assert(sizeof why / sizeof *why == hdr_sdr_count, "create_swapchain: a line for each HdrSdrWhy");
             if (dev.hdr)
                 logf("vk: HDR: an HDR10 surface (format %d), paper white %d nits, peak %d nits", (int)fmt.format, opts.hdr_white,
@@ -1445,6 +1460,13 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     if (result != VK_SUCCESS) {
         logf("vk: vkCreateSwapchainKHR failed (VkResult %d, extent %ux%u, format %d, usage %#x, mode %d, images %u)",
              (int)result, width, height, (int)fmt.format, ci.imageUsage, (int)mode, ci.minImageCount);
+#ifdef __PROSPERO__
+        if (dev.hdr) {   // (the console did not take the HDR10 buffers: the SDR picture, not a black screen)
+            hdr_started = 0;
+            logf("vk: HDR: the console did not take the HDR10 picture: SDR for this run");
+            return create_swapchain(width, height);
+        }
+#endif
         return false;
     }
     if (vkGetSwapchainImagesKHR(dev.device, sc, &n, nullptr) != VK_SUCCESS || !n) {
