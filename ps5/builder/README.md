@@ -25,7 +25,8 @@ python3 -I ps5/builder/package.py --system windows-x64         # dist/builder/Lo
 `.github/workflows/builder-release.yml` runs when a release is **published** on GitHub: it builds the kit
 (ubuntu-24.04), then the four packages side by side, a job each. Both Mac apps are made on
 an Intel Mac, as GitHub is often short of Apple Silicon ones. The Intel app is started once it is made (`--check` and the window's
-`--self-test`); the Apple Silicon one is started by a job of its own, which the release does not wait for. Each job attaches its own files to the release as soon as they are ready:
+`--self-test`); of the Apple Silicon one it is
+checked that its programs are ARM's and signed: open it on an Apple Silicon Mac before you tell people of a release. Each job attaches its own files to the release as soon as they are ready:
 
     LongshotTrinityBuilder-<tag>-linux-x64.AppImage     (+ .sha256)
     LongshotTrinityBuilder-<tag>-windows-x64.zip        (+ .sha256)

@@ -8,8 +8,8 @@
 #   package-*      ps5/builder/package.py, one job a system (the Windows one is cross-built, on Linux). Each attaches its own
 #                  file and its SHA-256 to the release as soon as it is made: none waits for another system's machine, and one
 #                  that fails or finds no machine is run again alone ("Re-run failed jobs"). The Apple Silicon app is made on
-#                  an Intel Mac: GitHub is often short of Apple Silicon ones (December 2026: v0.8.84 and v0.8.87 got none)
-#   check-*        the Apple Silicon app started on an Apple Silicon Mac, when GitHub has one: the release does not wait for it
+#                  an Intel Mac: GitHub is often short of Apple Silicon ones (December 2026: v0.8.84 and v0.8.87 got none). It is
+#                  not started here: open it on an Apple Silicon Mac before a release is told of
 #
 # "Run workflow" with "Publish a release" ticked makes the release first: VERSION names it, RELEASE_NOTES.md is its text. Not
 # ticked, it is a rehearsal: nothing is published, and the packages are kept as the run's artifacts. A release published by hand
@@ -340,20 +340,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" dist/builder/*-macos-arm64.zip dist/builder/*-macos-arm64.zip.sha256 --clobber --repo "$GITHUB_REPOSITORY"
-
-  check-macos-arm64:
-    name: The Apple Silicon app starts (a check, the release is complete without it)
-    needs: package-macos-arm64
-    if: "!cancelled() && needs.package-macos-arm64.result == 'success'"
-    runs-on: macos-15
-    continue-on-error: true
-    timeout-minutes: 20
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          name: builder-macos-arm64
-      - run: |
-          shasum -a 256 -c *-macos-arm64.zip.sha256
-          ditto -x -k *-macos-arm64.zip /tmp/app
-          /tmp/app/LongshotTrinityBuilder-AppleSilicon.app/Contents/MacOS/LongshotTrinityBuilder --cli --check
-          QT_QPA_PLATFORM=offscreen /tmp/app/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/python/bin/python3 -I -u /tmp/app/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/app/app.py --self-test

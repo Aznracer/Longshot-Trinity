@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Aznracer (Longshot Trinity); connect() is PS5 Longshot Plus's
 """Longshot Trinity Builder: the console over FTP, for the title folder (app.py) and the saves (saves.py)."""
+import errno
 import ftplib
 import io
 import os
+import sys
 
 TITLE_ID = "PPSA99198"
 PAYLOAD_PORTS = {7070, 9020, 9021, 9090}
@@ -30,6 +32,10 @@ def connect(host, port, said=lambda text: None):
     if port in PAYLOAD_PORTS:
         raise ConnectionError("Port %d is a payload receiver, not an FTP server. Enable FTP Server in etaHEN / Itemzflow / Prospero Mgr "
                               "(or inject ftpsrv.elf) so port 2121 or 1337 is active." % port)
+    if sys.platform == "darwin" and getattr(last, "errno", None) == errno.EHOSTUNREACH:
+        # (what macOS answers a program that may not reach the home network, whatever is there)
+        raise ConnectionError("The Mac did not let this program reach the console. Check that the console is on and its address is right, then "
+                              "System Settings > Privacy & Security > Local Network: turn on Longshot Trinity Builder (or the terminal), and try again.")
     raise last
 
 

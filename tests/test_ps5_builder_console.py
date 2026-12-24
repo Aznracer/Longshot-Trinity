@@ -187,6 +187,18 @@ def main():
         check(len(s.log) == n, "nothing sent of what is refused")
         empty = Server(nothing)
         fails(lambda: saves.backup(str(tmp), "127.0.0.1", empty.port), "no save on the console")
+        # (a Mac that keeps programs off the home network says "no route to host")
+        ftp_class, platform = saves.console.ftplib.FTP, sys.platform
+        class Blocked(ftp_class):
+            def connect(self, *a, **k): raise OSError(saves.console.errno.EHOSTUNREACH, "No route to host")
+        try:
+            saves.console.ftplib.FTP, sys.platform = Blocked, "darwin"
+            saves.console.connect("127.0.0.1", 2121)
+            check(False, "a blocked Mac connects")
+        except ConnectionError as e:
+            check("Local Network" in str(e), "what to turn on is said: %s" % e)
+        finally:
+            saves.console.ftplib.FTP, sys.platform = ftp_class, platform
         # the package carries what the window loads
         package = (ROOT / "ps5" / "builder" / "package.py").read_text(encoding="utf-8")
         check(all('"%s"' % f in package for f in ("console.py", "saves.py", "longshot_saves.py")), "packaged")
