@@ -91,7 +91,7 @@ def main():
     assert "live_drop(t);" in block(src, "static void thread_done(HThread *t, DWORD code) {")
     rp = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     assert "render_core_tick();" in block(rp, "void replay_thread_main() {")
-    assert 'env_int("RX_VK_RENDER_CORE", 0)' in rp   # (off unless asked for)
+    assert 'env_int("RX_VK_RENDER_CORE", 6)' in rp   # (measured: v0.8.79)
     broken = {"a thread that comes later runs on the core": ("(uint64_t)process_affinity & ~kept_cpus", "(uint64_t)process_affinity"),
               "the others stay on it": ("mask : all & ~mask);", "mask : all);"),
               "half a core taken": ("(mask & ~all) || ", "")}

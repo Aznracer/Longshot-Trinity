@@ -8920,11 +8920,12 @@ void sampler_job(const Job& j) {
 extern "C" int hos_ps5_render_core(int core, int* refused);   // (host/posix/win32_posix.c)
 namespace {
 #endif
-/// (Longshot Trinity v0.8.78, RX_VK_RENDER_CORE=1..6, off unless asked for; the render thread, at each job) A core of the console's kept
-/// for this thread, the others on the rest. HOS_AB may flip it: both sides measured within one run
+/// (Longshot Trinity v0.8.78, RX_VK_RENDER_CORE=1..6, 0: none; the render thread, at each job) A core of the console's kept
+/// for this thread, the others on the rest. HOS_AB may flip it: both sides measured within one run. 6 since v0.8.79: 45.5 fps against 44.1
+/// without in Hyrule Field at 4K on a PS5 Pro (7500 frames each), and 44.3 against 44.2 with core 1
 void render_core_tick() {
 #ifdef __PROSPERO__
-    static const int base = (int)env_int("RX_VK_RENDER_CORE", 0);
+    static const int base = (int)env_int("RX_VK_RENDER_CORE", 6);
     static int now = 0;
     const int want = host->ab_value ? host->ab_value("RX_VK_RENDER_CORE", base) : base;
     if (want == now) [[likely]] return;
