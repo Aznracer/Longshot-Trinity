@@ -192,12 +192,14 @@ def native_parts(system, vulkan, cache, top, kit):
     if os.path.exists(kits):
         os.remove(kits)
     if system == "windows-x64":
-        run([cc, "-O2", "-municode", "-mwindows", "-static", os.path.join(HERE, "launcher.c"), "-o", os.path.join(top, "LongshotPS5Builder.exe")])
+        res = os.path.join(build, "launcher.res.o")   # (its icon, Trinity's knot: ps5/sce_sys/icon0.png at the sizes Windows asks for)
+        run([os.path.join(mingw, "bin", "x86_64-w64-mingw32-windres"), "-I", HERE, os.path.join(HERE, "launcher.rc"), res])
+        run([cc, "-O2", "-municode", "-mwindows", "-static", os.path.join(HERE, "launcher.c"), res, "-o", os.path.join(top, "LongshotTrinityBuilder.exe")])
         # (the build without the window, for a terminal: a batch file runs in the console it is started from and keeps its
-        # redirects. LongshotPS5Builder.exe --cli does not: a windowed program is given no redirected output, and
+        # redirects. LongshotTrinityBuilder.exe --cli does not: a windowed program is given no redirected output, and
         # "--cli ... > log.txt" kept nothing, measured on Windows 11)
-        with open(os.path.join(top, "LongshotPS5Builder-cli.cmd"), "w", newline="\r\n") as f:
-            f.write('@echo off\nrem Longshot PS5 Builder without the window: "LongshotPS5Builder-cli.cmd --game <file> --out <folder> '
+        with open(os.path.join(top, "LongshotTrinityBuilder-cli.cmd"), "w", newline="\r\n") as f:
+            f.write('@echo off\nrem Longshot Trinity Builder without the window: "LongshotTrinityBuilder-cli.cmd --game <file> --out <folder> '
                     '--model base|pro", or --check. Its output goes to this console, or where it is redirected\n'
                     '"%~dp0python\\python.exe" -I -u "%~dp0app\\pipeline.py" %*\n')
 
@@ -310,7 +312,7 @@ def stage(system, a):
         top = os.path.dirname(contents)
         subprocess.run(["codesign", "--force", "--deep", "-s", "-", top], check=False)
     with open(os.path.join(os.path.dirname(top) if macos else top, "README.txt"), "w", newline="\r\n" if system == "windows-x64" else "\n") as f:
-        f.write(README % {"version": ver, "start": ("LongshotTrinityBuilder-AppleSilicon.app" if system == "macos-arm64" else "LongshotTrinityBuilder-Intel.app") if macos else ("LongshotTrinityBuilder-%s-linux-x64.AppImage" % ver if linux else "LongshotTrinityBuilder-Windows-x64.exe")})
+        f.write(README % {"version": ver, "start": ("LongshotTrinityBuilder-AppleSilicon.app" if system == "macos-arm64" else "LongshotTrinityBuilder-Intel.app") if macos else ("LongshotTrinityBuilder-%s-linux-x64.AppImage" % ver if linux else "LongshotTrinityBuilder.exe")})
     return top, ver
 
 

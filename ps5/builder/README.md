@@ -11,7 +11,7 @@ A desktop tool: a player chooses their own game file and gets the PS5 title fold
 | `pipeline.py` | The build: the game's program read out of the `.nup` and translated to LLVM IR (both by `longshot-builder`, for the console's guest window: the kit's `lift_options`), compiled, linked with the kit, signed, laid out; then the two shader lists (`shader_lists.py`, `longshot-builder dev console-lists`). `--game --out --model base|pro [--memory GB] [--jobs N]`; `--check` checks the builder's own parts with no game. |
 | `app.py` | The window (PyQt6): game file, output folder, the console's model, Build, the five steps, a progress bar, the log, Stop, and Send to PS5 over FTP. Runs `pipeline.py` as a process. `--self-test` opens it and runs the check. |
 | `package.py` | The packages, both made on Linux: `--system linux-x64` an AppImage, `--system windows-x64` a portable folder in a zip (cross-built). python-build-standalone, llvm-mingw's LLVM (its clang has the PS5 target), `ps5-native-tool` and `longshot-builder` for the system (cargo; Windows for `x86_64-pc-windows-gnullvm`), the kit. Every download is checked by SHA-256. |
-| `launcher.c` | Windows: `LongshotPS5Builder.exe`, the portable folder's start. No installer. |
+| `launcher.c` | Windows: `LongshotTrinityBuilder.exe`, the portable folder's start. No installer. |
 
 ```
 bash ps5/builder/build_kit.sh [--prepare]                      # the kit (30 to 60 minutes the first time); --prepare: with ps5/prep

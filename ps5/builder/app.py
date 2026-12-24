@@ -205,7 +205,7 @@ def _builder_version():
             return v if v.startswith("v") else f"v{v}"
     except Exception:
         pass
-    return "v0.3.4-plus"
+    return "development"
 
 
 class Window(QWidget):
