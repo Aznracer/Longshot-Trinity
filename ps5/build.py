@@ -114,7 +114,9 @@ def cc_wrapper(cxx=False):
     return ["sh", os.path.join(VULKAN, "tooling", "prospero-clang18")] + (["-x", "c++"] if cxx else [])
 
 
-def tree_digest(*dirs, ext=(".h", ".hpp", ".inc")):   # (game/*.hpp: the cloth kernels' own)
+# (game/*.hpp: the cloth kernels' own; .def: game/sites.def and gpu/vk/switches.def, included too. Without it a hook added to
+# sites.def alone was linked with the host's old list: "undefined symbol: hos_site_on_...", v0.8.88)
+def tree_digest(*dirs, ext=(".h", ".hpp", ".inc", ".def")):
     h = hashlib.sha1()
     for d in dirs:
         for base, _, files in sorted(os.walk(d)):
