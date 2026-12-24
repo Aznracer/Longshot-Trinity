@@ -46,6 +46,7 @@
 #include "vk_gpu_clock.h"
 #include "vk_progress.h"
 #include "vk_programs.h"
+#include "lazy_modules.h"
 #include "vk_progcache.h"   // (program_cache_publish: the prepare run's end)
 #include "mesh_mode.h"
 #include "crash_markers.h"   // (mkwvk_close_asked: a close is not a crash)
@@ -1067,6 +1068,7 @@ bool create_device() {
 
 
     load_device(dev.device);
+    lazy_modules_install();   // (before any program is read or any pipeline made)
     // (longshot: when programs are loaded, vk_programs.h. Without mesh shaders, or with the task + mesh draws through the
     // fallback, a start keeps the fallback's programs ready, and loads at create have not been shown to be as good there)
     programs_load_decide(dev.mesh_shader && !dev.mesh_fallback && !dev.task_mesh_fallback);

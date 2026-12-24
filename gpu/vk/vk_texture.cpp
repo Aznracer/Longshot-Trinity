@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "vk_texture.h"
+#include "lazy_modules.h"
 #include "vk_new.h"
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
@@ -8369,6 +8370,7 @@ void texture_frame(uint64_t completed) {
     if (frame_no % 600 == 0) {
         vma_log_heaps();
         vma_log_image_blocks();
+        lazy_modules_report();
         {
             std::lock_guard lk(pool_mu);
             logf("vk: render target images: %llu reused from the pool, %llu made new, %llu destroyed from it, %llu reused by size "

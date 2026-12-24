@@ -54,6 +54,7 @@
 #include "fallback_lanes.h"
 #include "vk_paths.h"
 #include "spirv_pack.h"
+#include "lazy_modules.h"
 #include "vk_internal.h"
 #include "vk_progcache.h"
 #include "prepare_workers.h"
@@ -1182,7 +1183,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
                 ok = false;
                 break;
             }
-            st.module = make_module(spirv, key, nullptr);
+            st.module = lazy_module(spirv, key);   // (packed on the console: lazy_modules.h)
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
             st.lane_free = fallback_lanes::spirv_lane_free(spirv.data(), spirv.size());
@@ -1707,7 +1708,7 @@ bool program_cache_complete_graphics(const Program& prog) {
         std::vector<uint32_t> spirv((size_t)st.code_words);
         ok = ok && ((st.code_at & kInStore) ? read_code(nullptr, nullptr, st.code_at, st, spirv)   // (the shader store's)
                                             : read_at(st.code_at, spirv.data(), spirv.size() * 4));
-        if (ok) made[i] = make_module(spirv, prog.key, nullptr);
+        if (ok) made[i] = lazy_module(spirv, prog.key);
         if (!made[i]) {
             ok = false;
             static std::atomic<int> logged{0};

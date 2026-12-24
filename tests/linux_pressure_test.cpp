@@ -165,6 +165,7 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program 
     ++active_modules;
     return h;
 }
+VkShaderModule lazy_module(const std::vector<uint32_t>& spirv, uint64_t program) { return make_module(spirv, program); }
 
 #include "cache_functions.inc"
 
