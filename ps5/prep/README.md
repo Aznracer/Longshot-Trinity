@@ -16,11 +16,16 @@ Run it on the finished title folder, before copying it to the console. It leaves
 `radv-shader-cache/`: copy them to `/data/homebrew/PPSA99198/` with the rest, in place of any there. If it is stopped, run it
 again: it goes on from what is done. No game file leaves your computer.
 
-| System | What is needed |
-|---|---|
-| Linux | The builder: nothing. From this project: Ubuntu 24.04, whose `apt` installs what is missing (it asks for your password through `sudo`) |
-| Windows | WSL2: `wsl --install` in a terminal, restart, open Ubuntu once |
-| Mac | [Lima](https://lima-vm.io) (`brew install lima`). It makes a small Linux VM, `trinity-prep`, the first time. The builder on Apple Silicon needs Rosetta too (`softwareupdate --install-rosetta`) |
+| System | In the builder | From this project |
+|---|---|---|
+| Linux | Nothing | Ubuntu 24.04, whose `apt` installs what is missing (it asks for your password through `sudo`) |
+| Windows | Nothing to install by hand. The builder turns on WSL2 if it is off (Windows asks for permission, then wants a restart) and makes a small Linux of its own in it, `longshot-trinity` | WSL2 with Ubuntu: `wsl --install` in a terminal, restart, open Ubuntu once |
+| Mac | Nothing to install by hand. The builder fetches [Lima](https://lima-vm.io) and makes a small Linux VM, `trinity-prep`. On Apple Silicon no Rosetta is needed | `brew install lima` |
+
+The builder checks all this, and sets it up, before the long build starts. What it fetches is Lima's own release (into
+`~/.longshot-trinity`), and Alpine Linux's smallest root folder, 4 MB, for Windows (into `%LOCALAPPDATA%\LongshotTrinity`), each checked
+against its SHA-256; Lima fetches Ubuntu's image for its VM. To take it all away again: `wsl --unregister longshot-trinity` on Windows;
+`~/.longshot-trinity/lima-2.3.2/bin/limactl delete -f trinity-prep` on a Mac; then delete that folder.
 
 - **The same version:** prepare with the source the title was built from. The caches carry a stamp of the shader translator, and
   a console with another one makes its own again.

@@ -32,9 +32,9 @@ the window's `--self-test`). Each job attaches its own files to the release as s
 
 A job that failed or found no machine is run again alone, within the 3 days the kit is kept: "Re-run failed jobs".
 
-To cut one: `gh release create ps5-v0.1.0 --title "..." --notes "..."` (or the Releases page). The tag names the
-files. "Run workflow" on the Actions page does everything but the upload and keeps the packages as the run's
-artifacts: a rehearsal. No game file is used anywhere in it.
+To make one: write the version's text in `RELEASE_NOTES.md` (its first line `# ` and what `VERSION` says), push, then Actions >
+Builder release > Run workflow, with **Publish a release** ticked. Not ticked, nothing is published and the packages are kept as
+the run's artifacts: a rehearsal. No game file is used anywhere in it.
 
 The Windows package is a folder: unpack the zip anywhere and start `LongshotTrinityBuilder.exe`. It is not one file: the
 compiler, Python and the kit are 880 MB unpacked, and a single self-unpacking program would unpack them at every start.

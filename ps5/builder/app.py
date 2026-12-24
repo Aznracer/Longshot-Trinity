@@ -316,9 +316,9 @@ class Window(QWidget):
         self.prepare = QCheckBox("Prepare shaders on this computer (experimental, PS5 Pro)")
         self.prepare.setChecked(self.settings.value("prepare", "0") == "1")
         self.prepare.setToolTip("Does here what the console does at its first start, about an hour there. It takes this computer a while "
-                                "too, and a few GB of disk. Linux: nothing more is needed. Windows: WSL2 (wsl --install). Mac: Lima "
-                                "(brew install lima). If it can't run, the title folder is made all the same and the console "
-                                "prepares its shaders as usual.")
+                                "too, and a few GB of disk. The builder sets up what it needs by itself, before the build starts: nothing on "
+                                "Linux; on Windows, WSL2 (Windows asks for permission, and may want a restart); on a Mac, a small "
+                                "Linux VM.")
         self.prepare.toggled.connect(self.show_prepare)
         self.model.currentIndexChanged.connect(self.show_prepare)
         grid.addWidget(self.prepare, 3, 1, 1, 4)

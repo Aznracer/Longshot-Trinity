@@ -277,6 +277,13 @@ def stage(system, a):
         shutil.copy2(os.path.join(HERE, f), os.path.join(top, "app", f))
     shutil.copy2(os.path.join(ROOT, "ps5", "sce_sys", "icon0.png"), os.path.join(top, "app", "longshot.png"))
     shutil.copytree(a.kit, os.path.join(top, "kit"))
+    if a.prep:   # (the shader preparation for this system's own processor, in place of the kit's x86-64 one: prep_linux.sh --pack)
+        if not os.path.isfile(os.path.join(a.prep, "arch")):
+            sys.exit("package: no shader preparation at %s (ps5/prep/prep_linux.sh --pack)" % a.prep)
+        prep = os.path.join(top, "kit", "prep")
+        shutil.rmtree(prep, ignore_errors=True)
+        shutil.copytree(a.prep, prep)
+        shutil.copy2(os.path.join(ROOT, "ps5", "prep", "prepare_shaders.py"), prep)
     native_parts(system, vulkan, a.cache, top, os.path.join(top, "kit"))
     for f in ("LICENSE", "NOTICE"):
         shutil.copy2(os.path.join(ROOT, f), os.path.join(top, f))
@@ -343,9 +350,12 @@ def main():
     ap.add_argument("--kit", default=os.path.join(ROOT, "dist", "kit"))
     ap.add_argument("--out", default=os.path.join(ROOT, "dist", "builder"))
     ap.add_argument("--cache", default=os.path.join(ROOT, ".local", "builder-downloads"))
+    ap.add_argument("--prep", help="macos-arm64: its shader preparation built on an ARM Linux (prep_linux.sh --pack=<folder>); without it, the "
+                                   "kit's x86-64 one, which needs Rosetta there")
     ap.add_argument("--folder-only", action="store_true", help="stop at the folder (dist/builder/<system>/LongshotTrinityBuilder)")
     a = ap.parse_args()
     a.out, a.cache, a.kit = (os.path.abspath(p) for p in (a.out, a.cache, a.kit))
+    a.prep = a.prep and os.path.abspath(a.prep)
     if not os.path.exists(os.path.join(a.kit, "kit.json")):
         sys.exit("package: no kit at %s (ps5/builder/build_kit.sh)" % a.kit)
     top, ver = stage(a.system, a)

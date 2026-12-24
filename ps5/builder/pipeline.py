@@ -533,6 +533,27 @@ def prep_package(kit):
     return p if os.path.isfile(os.path.join(p, "run.sh")) and os.path.isfile(os.path.join(p, "prepare_shaders.py")) else None
 
 
+def prepare_ready(kit):
+    """(ps5/prep, --setup) before the long build: this computer can prepare shaders, what it lacked set up. If not, the build stops
+    here and says what to do, not an hour later"""
+    package = prep_package(kit)
+    if not package:
+        return   # (prepare_shaders says so)
+    say("checking that this computer can prepare the shaders")
+    p = subprocess.Popen([sys.executable, "-I", "-u", os.path.join(package, "prepare_shaders.py"), "--setup", "--package", package],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    why = ""
+    for raw in p.stdout:
+        line = raw.decode("utf-8", "replace").rstrip()
+        if line.startswith("prepare: "):
+            why = line[9:]
+        elif line and not line.startswith("@@"):
+            say(line)
+    if p.wait():
+        raise Stop("The shaders cannot be prepared on this computer yet. %s. Or untick 'Prepare shaders on this computer' and "
+                   "build without it: the PS5 then prepares them itself at its first start." % (why or "It stopped (exit %d)" % p.returncode))
+
+
 def prepare_shaders(kit, app, model):
     """(ps5/prep) the shaders and pipelines made on this computer instead of at the console's first start: cache/ and
     radv-shader-cache/ in the title folder. The title is whole without them, so nothing here fails the build: it says why the
@@ -571,7 +592,7 @@ def build(a):
     work = os.path.abspath(a.work or os.path.join(out, "longshot-ps5-work"))
     os.makedirs(work, exist_ok=True)
     free = shutil.disk_usage(work).free / 2**30
-    say("Longshot PS5 Builder: kit %s (%s); work folder %s (%.0f GB free)" % (info["longshot"], info["title_id"], work, free))
+    say("Longshot Trinity Builder: kit %s (%s); work folder %s (%.0f GB free)" % (info["longshot"], info["title_id"], work, free))
     if free < 12:   # (the translation's units are ~6 GB of text, their objects ~1.5 GB)
         raise Stop("the work folder's disk has %.1f GB free: the build wants 12 GB" % free)
     gb = available_gb()
@@ -580,6 +601,8 @@ def build(a):
     elif gb is not None and gb < MIN_FREE_GB:
         say("note: %.1f GB of memory is free; the build wants about %.0f GB at the least. Close other programs if it stops."
             % (gb, MIN_FREE_GB))
+    if a.prepare_shaders and a.model == "pro":
+        prepare_ready(kit)
     game = os.path.abspath(a.game)
     lift_dir = read_game(kit, work, game, builder)
     gen = lift(kit, info, work, lift_dir, builder, a.lift_jobs or lift_processes(a.memory))
