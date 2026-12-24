@@ -212,6 +212,7 @@ typedef struct {
     pthread_cond_t cv;
     int done, priority;
     int pinned;   /* (SetThreadAffinityMask set its affinity: thread_entry leaves it; under mu) */
+    void *live_prev, *live_next;   /* (PS5: the threads running now, hos_ps5_render_core) */
     DWORD code;
     volatile int refs;
     LPTHREAD_START_ROUTINE fn;
@@ -262,7 +263,7 @@ __attribute__((constructor)) static void init_process_affinity(void) {
         for (int i = 0; i < 64; i++) if (CPU_ISSET(i, &s)) process_affinity |= (DWORD_PTR)1 << i;
 #endif
 }
-static void apply_process_affinity(pthread_t th) {
+__attribute__((unused)) static void apply_process_affinity(pthread_t th) {
     if (!process_affinity) init_process_affinity();
     if (!process_affinity) return;
 #ifdef __PROSPERO__   /* (the console's own call: pthread_*affinity_np answers nothing there) */
@@ -275,6 +276,39 @@ static void apply_process_affinity(pthread_t th) {
     pthread_setaffinity_np(th, sizeof want, &want);
 #endif
 }
+/* (Longshot Trinity v0.8.78, RX_VK_RENDER_CORE) A core of its own for the render thread. The console's threads all run where the
+   title may (13 logical processors: six cores and a half), and the render thread, which records every draw of a frame, had
+   another thread on the other half of its core as often as not. On PCs a core is kept for it (hos_thread.c hos_reserved_cpus:
+   sharing one, it ran ~1.7 times slower than alone); here HOS_RESERVE_CORE is off, from when replays ran on the game's threads.
+   While a core is kept, every other thread registered here runs on the rest, those that come later too, and the render thread on
+   the core's two processors. It can change during play (HOS_AB), so the threads running now are kept in a list */
+#ifdef __PROSPERO__
+static pthread_mutex_t live_mu = PTHREAD_MUTEX_INITIALIZER;   /* (taken last; the calls under it are the kernel's) */
+static HThread *live_first;
+static uint64_t kept_cpus;   /* (under live_mu; 0: none) */
+static int live_place(HThread *t, uint64_t mask) {   /* (live_mu held, so the thread has not ended) */
+    int32_t scePthreadSetaffinity(pthread_t thread, uint64_t mask);
+    return t->pinned || !mask || scePthreadSetaffinity(t->th, mask) == 0;
+}
+/* (the calling thread's record: in the list, and on the processors it may run on now) */
+static void live_add(HThread *t) {
+    if (!process_affinity) init_process_affinity();
+    pthread_mutex_lock(&live_mu);
+    t->live_next = live_first;
+    if (live_first) live_first->live_prev = t;
+    live_first = t;
+    live_place(t, (uint64_t)process_affinity & ~kept_cpus);
+    pthread_mutex_unlock(&live_mu);
+}
+static void live_drop(HThread *t) {
+    pthread_mutex_lock(&live_mu);
+    if (t->live_prev) ((HThread *)t->live_prev)->live_next = t->live_next;
+    else if (live_first == t) live_first = (HThread *)t->live_next;
+    if (t->live_next) ((HThread *)t->live_next)->live_prev = t->live_prev;
+    t->live_prev = t->live_next = NULL;
+    pthread_mutex_unlock(&live_mu);
+}
+#endif
 /* A thread this file did not start gives its record back when it ends: the key's destructor (a std::thread that called
    GetCurrentThread or GetCurrentThreadId, one per helper of a big texture). CreateThread's threads leave the key clear:
    thread_finish gives theirs back, and clears the key first for a registered thread that calls ExitThread. The main thread
@@ -282,6 +316,9 @@ static void apply_process_affinity(pthread_t th) {
 static pthread_key_t self_key;
 static pthread_once_t self_key_once = PTHREAD_ONCE_INIT;
 static void thread_done(HThread *t, DWORD code) {
+#ifdef __PROSPERO__
+    live_drop(t);
+#endif
     pthread_mutex_lock(&t->mu);
     t->done = 1, t->code = code;
     pthread_cond_broadcast(&t->cv);
@@ -300,10 +337,34 @@ static HThread *thread_self(void) {
         self_thread = t;
         pthread_once(&self_key_once, self_key_make);
         pthread_setspecific(self_key, t);
+#ifdef __PROSPERO__
+        live_add(t);
+#else
         apply_process_affinity(t->th);
+#endif
     }
     return self_thread;
 }
+#ifdef __PROSPERO__
+/* The render thread: core 1 to 6 (logical processors 2k - 2 and 2k - 1) its own from now on, 0: none. How many other threads were
+   moved, or -1 with nothing changed: a core the title may not use wholly, or a thread that was pinned otherwise */
+int hos_ps5_render_core(int core, int *refused) {
+    HThread *me = thread_self();
+    const uint64_t mask = core > 0 && core <= 32 ? 3ull << (2 * core - 2) : 0, all = (uint64_t)process_affinity;
+    int moved = 0;
+    *refused = 0;
+    if (me->pinned || core < 0 || core > 32 || (mask & ~all) || !(all & ~mask)) return -1;
+    pthread_mutex_lock(&live_mu);
+    kept_cpus = mask;
+    for (HThread *t = live_first; t; t = (HThread *)t->live_next) {
+        const int ok = live_place(t, t == me && mask ? mask : all & ~mask);
+        *refused += !ok;
+        moved += ok && t != me;
+    }
+    pthread_mutex_unlock(&live_mu);
+    return moved;
+}
+#endif
 #define PSEUDO_THREAD ((HANDLE)(intptr_t)-2)
 static HThread *thread_of(HANDLE h) {
     if (h == PSEUDO_THREAD) return thread_self();
@@ -323,7 +384,11 @@ static void *thread_entry(void *p) {
     /* (longshot: unless its maker has pinned it by its handle already, hos_thread_start's hos_thread_pin right after
        CreateThread: the reset coming second would have put a game thread back on the reserved core) */
     pthread_mutex_lock(&t->mu);
+#ifdef __PROSPERO__
+    live_add(t);
+#else
     if (!t->pinned) apply_process_affinity(t->th);
+#endif
     pthread_mutex_unlock(&t->mu);
 #if defined(__x86_64__)
     /* (the default MXCSR, as a Windows thread starts: pthread_create passes its maker's on, and a game thread's may
@@ -417,7 +482,11 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask) {
     int32_t scePthreadSetaffinity(pthread_t thread, uint64_t mask);
     uint64_t was = 0;
     scePthreadGetaffinity(t->th, &was);
-    if (scePthreadSetaffinity(t->th, (uint64_t)mask) != 0) { last_error = ERROR_INVALID_PARAMETER; return 0; }
+    pthread_mutex_lock(&t->mu);   /* (as below, with thread_entry's place: whichever comes first, this one stays) */
+    const int refused = scePthreadSetaffinity(t->th, (uint64_t)mask) != 0;
+    if (!refused) t->pinned = 1;
+    pthread_mutex_unlock(&t->mu);
+    if (refused) { last_error = ERROR_INVALID_PARAMETER; return 0; }
     return was ? (DWORD_PTR)was : 1;
 #else
     cpu_set_t old, want;

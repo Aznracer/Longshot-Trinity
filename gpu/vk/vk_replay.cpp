@@ -8915,6 +8915,30 @@ void sampler_job(const Job& j) {
     case JOB_TEXTURE_MOVED: return do_texture_moved(&j.tex, j.move_from, j.move_watch);
     }
 }
+#ifdef __PROSPERO__
+}   // namespace
+extern "C" int hos_ps5_render_core(int core, int* refused);   // (host/posix/win32_posix.c)
+namespace {
+#endif
+/// (Longshot Trinity v0.8.78, RX_VK_RENDER_CORE=1..6, off unless asked for; the render thread, at each job) A core of the console's kept
+/// for this thread, the others on the rest. HOS_AB may flip it: both sides measured within one run
+void render_core_tick() {
+#ifdef __PROSPERO__
+    static const int base = (int)env_int("RX_VK_RENDER_CORE", 0);
+    static int now = 0;
+    const int want = host->ab_value ? host->ab_value("RX_VK_RENDER_CORE", base) : base;
+    if (want == now) [[likely]] return;
+    now = want;
+    int refused = 0;
+    const int moved = hos_ps5_render_core(want, &refused);
+    static int told = 0;
+    if (moved < 0 || refused || told < 4)
+        if (told++ < 12)
+            logf(moved < 0 ? "vk: the render thread's own core: %d cannot be kept (RX_VK_RENDER_CORE: 1 to 6)"
+                           : "vk: the render thread's own core: %d (0: none); %d other threads placed, %d refused (RX_VK_RENDER_CORE)",
+                 want, moved, refused);
+#endif
+}
 void replay_thread_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk replay");
 #ifdef TRACY_ENABLE
@@ -9023,6 +9047,7 @@ void replay_thread_main() {
         // for the replay thread, how long it took, its draws; the present's time is 0)
         static const bool timeline = getenv("RX_VK_TIMELINE") != nullptr;
         static const bool timeline_late = timeline && atoi(getenv("RX_VK_TIMELINE")) >= 2;
+        render_core_tick();   // (RX_VK_RENDER_CORE)
         const auto t_start = std::chrono::steady_clock::now();
         int64_t d0 = 0, x;
         if (timeline) draw_stats(&d0, &x, &x, &x);

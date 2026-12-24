@@ -31,16 +31,17 @@ inline bool ascii_eq_icase(const char* s, size_t len, const char* lit) noexcept 
 ///   "0", "off", "false", "no" (trimmed, case-insensitive) -> 0 (off)
 ///   "2", "check"              (trimmed, case-insensitive) -> 2 (parity check)
 ///   "5", "feedback"           (trimmed, case-insensitive) -> 5 (by what the GPU still has: PartFeedback)
-///   unset or blank -> 5 (feedback), anything else         -> 1 (the ramp)
+///   unset, blank, or anything else                        -> 1 (the ramp. Trinity: 42.8 fps against 41.4 with 5 in Hyrule Field at
+///                                                            4K, 8000 frames each within one run on a PS5 Pro, v0.8.77)
 inline int parse_part_adaptive_mode(const char* s) noexcept {
-    if (!s) return 5;
+    if (!s) return 1;
     size_t len = std::strlen(s);
     size_t lo = 0;
     while (lo < len && is_ascii_space(s[lo])) ++lo;
     while (len > lo && is_ascii_space(s[len - 1])) --len;
     const char* p = s + lo;
     const size_t n = len - lo;
-    if (n == 0) return 5;
+    if (n == 0) return 1;
     if (ascii_eq_icase(p, n, "0") || ascii_eq_icase(p, n, "off") ||
         ascii_eq_icase(p, n, "false") || ascii_eq_icase(p, n, "no"))
         return 0;

@@ -63,9 +63,9 @@ static int failures = 0;
     } while (0)
 
 static void test_parser() {
-    CHECK(parse_part_adaptive_mode(nullptr) == 5, "nullptr -> 5");
-    CHECK(parse_part_adaptive_mode("") == 5, "empty -> 5");
-    CHECK(parse_part_adaptive_mode("   \t\r\n ") == 5, "whitespace -> 5");
+    CHECK(parse_part_adaptive_mode(nullptr) == 1, "nullptr -> 1");
+    CHECK(parse_part_adaptive_mode("") == 1, "empty -> 1");
+    CHECK(parse_part_adaptive_mode("   \t\r\n ") == 1, "whitespace -> 1");
     CHECK(parse_part_adaptive_mode("1") == 1, "1 -> 1");
     CHECK(parse_part_adaptive_mode("on") == 1, "on -> 1");
     CHECK(parse_part_adaptive_mode("TRUE") == 1, "TRUE -> 1");
