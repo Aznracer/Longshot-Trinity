@@ -44,6 +44,7 @@
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
 #include "vk_gprof.h"
 #include "vk_framegen.h"
+#include "room_ahead.h"
 #include "vk_dlss.h"   // (longshot: dlss_fg_idle)
 #include "vk_fps.h"
 #include "perf_report.h"
@@ -6120,6 +6121,18 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                               bool source_srgb, bool allow_scale, OutputTrialSource trial,
                               VkFormat framegen_format = VK_FORMAT_UNDEFINED);
 
+/// Whether the present just recorded is not to be shown: a target trial's (output_trial_skip_present), or one a render target of
+/// which was left out for want of memory (room_ahead.h HoldBroken; not with frame generation, whose own frames are between)
+static bool present_not_shown(const nvn_tex* t, uint64_t native_generation) {
+    static const uint32_t most = getenv("RX_VK_HOLD_BROKEN") ? (uint32_t)std::max(0, atoi(getenv("RX_VK_HOLD_BROKEN"))) : 8u;
+    static room_ahead::HoldBroken rule;
+    const uint32_t missing = texture_targets_missing();
+    const bool hold = rule.hold(missing != 0, most) && !framegen_on();
+    if (missing && (rule.broken <= 40 || rule.broken % 50 == 0))
+        logf("vk: a picture without %u of its render targets (memory short): %s (RX_VK_HOLD_BROKEN; %llu so far)", missing,
+             hold ? "not shown, the one before it stays" : "shown as it is", (unsigned long long)rule.broken);
+    return hold || output_trial_skip_present(t, native_generation);
+}
 void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {
     OutputTrialSource trial;
     trial.native_generation = native_generation;
@@ -6620,7 +6633,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         }
         log_frame_stats();
     }
-    if (output_trial_skip_present(t, trial.native_generation)) return;
+    if (present_not_shown(t, trial.native_generation)) return;
     if (src) observe_output_preview_native(t, native_generation);
     if (dev.offscreen) frame_log_present();   // (no window: the copy into the offscreen image above is its present)
     const bool pending_preview = trial.generation &&

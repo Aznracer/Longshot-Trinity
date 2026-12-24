@@ -96,10 +96,12 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 #include "tex_gov.h"   // (PS5: the textures' governor, RX_VK_TEX_GOV)
 #include "fast_release.h"  // (PS5: the release while free memory runs out, v0.8.71)
+#include "room_ahead.h"    // (PS5: the free memory looked at before an image is made)
 #include "evict_slide.h"   // (PS5: the eviction's slide with free memory, from Longshot Oberon by way of Grapnel Shot)
 
 #ifdef __PROSPERO__
 extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
+extern "C" uint64_t hos_ps5_direct_room_fresh(void);   // (counted now, not at most every 50 ms)
 #endif
 
 namespace mkwvk {
@@ -4118,6 +4120,78 @@ void capped_note(uint64_t gpu, int nvn_format, bool astc, uint32_t astc_skip, ui
          mb(spent_b), max_dim);
 }
 
+std::atomic<uint32_t> targets_missing{0};   // (render targets left out for want of memory since the last present: vk_replay.cpp)
+#ifdef __PROSPERO__
+bool compact_pass_open();   // (below, with the compaction)
+/// (room_ahead.h) Whether an image of `bytes` may be made now; what is only waiting to be used again goes first where memory is
+/// short. RX_VK_ROOM_AHEAD=0: every image is asked for, as before
+bool room_for_image(uint64_t bytes, bool target) {
+    static const bool on = !getenv("RX_VK_ROOM_AHEAD") || atoi(getenv("RX_VK_ROOM_AHEAD")) != 0;
+    static const room_ahead::Lines lines = [] {
+        const char *f = getenv("HOS_PS5_MEM_FLOOR_MB"), *h = getenv("HOS_PS5_FLOOR_HARD_MB");
+        room_ahead::Lines l;
+        if (f && *f) l.floor = strtoull(f, nullptr, 10) << 20;
+        if (h && *h) l.hard = strtoull(h, nullptr, 10) << 20;
+        l.hard = std::min(l.hard, l.floor);
+        return l;
+    }();
+    static room_ahead::Estimate estimate;
+    if (!on || !lines.floor) return true;
+    uint64_t free = estimate.now(hos_ps5_direct_room());
+    if (!room_ahead::near_floor(free, bytes, lines)) return estimate.made += bytes, true;   // (as nearly always)
+    free = estimate.now(hos_ps5_direct_room_fresh());
+    if (room_ahead::near_floor(free, bytes, lines)) {
+        rx_vk_memory_short();   // (the textures not in use go at the next present, by the rules there are)
+        static uint64_t looked = 0;
+        const uint64_t before = free;
+        if (looked != frame_no || !room_ahead::may_make(free, bytes, target, lines)) {   // (once a present, and for one about to be left out)
+            looked = frame_no;
+            size_t n = 0, targets = 0;
+            if (!compact_pass_open())
+                for (auto it = dead.begin(); it != dead.end();) {   // (as texture_frame does; a render target's goes to its pool there)
+                    if (it->pool_key || it->value > completed_value) {
+                        ++it;
+                        continue;
+                    }
+                    destroy_image_later(it->image, it->allocation, std::move(it->views), it->buffer, it->buffer_alloc, std::move(it->memory));
+                    it = dead.erase(it), n++;
+                }
+            const uint8_t pressure = pool_pressure;
+            pool_pressure = 2;   // (all of the pool, not what is over its bound)
+            while (const size_t k = pool_trim()) targets += k;
+            pool_pressure = pressure;
+            reap_now(UINT64_MAX, true), reap_now(UINT64_MAX, false);
+            free = estimate.now(hos_ps5_direct_room_fresh());
+            static uint64_t told = 0;
+            if (++told <= 40 || told % 100 == 0)
+                logf("vk: room ahead: %llu MiB free and an image of %llu KB to make: %zu images on their way out and %zu pooled targets "
+                     "went, %llu MiB free now (RX_VK_ROOM_AHEAD; %llu times so far)", (unsigned long long)(before >> 20),
+                     (unsigned long long)(bytes >> 10), n, targets, (unsigned long long)(free >> 20), (unsigned long long)told);
+        }
+    }
+    if (room_ahead::may_make(free, bytes, target, lines)) return estimate.made += bytes, true;
+    static uint64_t left_out = 0;
+    if (++left_out <= 40 || left_out % 1000 == 0)
+        logf("vk: room ahead: a %s of %llu KB left out with %llu MiB free: the title would close at its memory floor over it; asked for "
+             "again at its next use (%llu so far)", target ? "render target" : "texture", (unsigned long long)(bytes >> 10),
+             (unsigned long long)(free >> 20), (unsigned long long)left_out);
+    if (target) targets_missing.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+#endif
+/// create_image for the game's textures and render targets, asked for only where the title's memory allows it (room_for_image)
+bool create_image_room(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& allocation, bool dedicated = false, bool target = false,
+                       bool in_textures = false, ImageNeed* need = nullptr) {
+#ifdef __PROSPERO__
+    ImageNeed own{&ci};
+    if (!need) need = &own;
+    // (far from the floor, as nearly always: its size not asked. No 1 GiB of images is made between two counts of the memory)
+    if (hos_ps5_direct_room() < (1ull << 30) + (512ull << 20)) need->get();
+    if (need->mr.size && !room_for_image(need->mr.size, target)) return false;
+#endif
+    return create_image(ci, image, allocation, dedicated, target, in_textures, need);
+}
+
 Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw, int bh, int bpb, bool as_target,
                 OutputTrialBacking::Image* output_probe = nullptr) {
 #ifdef TRACY_ENABLE
@@ -4511,20 +4585,20 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
              x.sparse_req.formatProperties.imageGranularity.width, x.sparse_req.formatProperties.imageGranularity.height,
              x.sparse_req.imageMipTailFirstLod, (unsigned long long)(x.sparse_req.imageMipTailSize >> 10),
              x.sparse_req.formatProperties.flags & VK_SPARSE_IMAGE_FORMAT_SINGLE_MIPTAIL_BIT ? ", one for all layers" : " a layer");
-    } else if (in_textures && create_image(ci, x.image, x.allocation, false, false, true)) {
+    } else if (in_textures && create_image_room(ci, x.image, x.allocation, false, false, true)) {
         // (made in the textures' pool; one refused there is made as any other, below)
     } else if (!(pool_key && (pool_take(pool_key, x.image, x.allocation, x.views) || pool_take_memory(need, x.image, x.allocation))) &&
                // (longshot, RX_VK_TARGET_REUSE_MEMORY) one of the pooled kind on an allocation of its size class, so the next of
                // a slightly different size takes it: not while the pool is pressed (halved or given back), where its room costs most)
                !(pool_key && reuse_memory_level() >= 2 && pool_pressure == 0 &&
                  create_image_in_class(need, x.image, x.allocation)) &&
-               !create_image(ci, x.image, x.allocation, false, as_target && !is_bc(x.format) && !is_astc(x.format), false, &need) &&
+               !create_image_room(ci, x.image, x.allocation, false, as_target && !is_bc(x.format) && !is_astc(x.format), false, &need) &&
                // (a compressed image refused: made again without its raw attachment usage, then without its raw storage
                // usage; its raw views are then not made)
                !((ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && is_bc(x.format) &&
-                 (ci.usage &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, x.usage = ci.usage, create_image(ci, x.image, x.allocation))) &&
+                 (ci.usage &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, x.usage = ci.usage, create_image_room(ci, x.image, x.allocation))) &&
                !((ci.usage & VK_IMAGE_USAGE_STORAGE_BIT) && (is_bc(x.format) || is_astc(x.format)) &&
-                 (ci.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT, x.usage = ci.usage, create_image(ci, x.image, x.allocation)))) {
+                 (ci.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT, x.usage = ci.usage, create_image_room(ci, x.image, x.allocation)))) {
         static int logged;
         if (logged++ < 16)
             logf("vk: image %ux%ux%u x%u levels %u format %d (NVN %#x) not made", x.width, x.height, x.depth, x.layers,
@@ -7110,6 +7184,9 @@ struct Compact {
     bool pressed = false;
     uint64_t give_back_at = 0;   // (PS5: the present from which a run for the memory left may start)
 } compact;
+#ifdef __PROSPERO__
+bool compact_pass_open() { return compact.in_pass; }
+#endif
 const Texture* present_source = nullptr;   // (what the present shows this frame: do_present holds its image and view)
 void compact_step(uint64_t completed) {
     if (!compact_on()) return;
@@ -7836,6 +7913,7 @@ void retire_finish(WrittenBack& back) {
     }
 }
 } // namespace
+uint32_t texture_targets_missing() { return targets_missing.exchange(0, std::memory_order_relaxed); }
 void texture_frame(uint64_t completed) {
     const TraceTimer timed{st_texture_frame_ns};   // (longshot: the frame trace's tex_frame_ms)
     trinity_trace::flush(frame_no);

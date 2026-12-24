@@ -1390,6 +1390,8 @@ uint64_t hos_ps5_direct_room(void) {
     }
     return __atomic_load_n(&room, __ATOMIC_RELAXED);
 }
+/* counted now: before an image that may bring the title near its floor (gpu/vk/room_ahead.h) */
+uint64_t hos_ps5_direct_room_fresh(void) { return direct_room_now(NULL); }
 
 /* ---- (Longshot Oberon's KU1 and KEPT_PRESSURE, 2026-12-07) the decommitted units' memory, kept, given back under pressure ----
    hos_ps5_decommit and the reclaim keep each unit's direct memory in free_units for the game's next commits, and never gave any

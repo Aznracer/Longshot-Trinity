@@ -121,6 +121,7 @@ void hos_ps5_clock_init(void) {
 }
 // (the PS5 Pro's free direct memory at a title's start, about: the sizes the renderer takes from it are not the shaders')
 uint64_t hos_ps5_direct_room(void) { return 8ull << 30; }
+uint64_t hos_ps5_direct_room_fresh(void) { return 8ull << 30; }
 int hos_ps5_commit_now(void*, size_t) { return 1; }
 void hos_ps5_gpu_unpin(void*, size_t) {}
 int hos_ps5_render_core(int, int*) { return 0; }   // (no thread of play here to give a core of its own)
