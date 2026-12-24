@@ -1,0 +1,647 @@
+Submissions and their suspend points made by one thread (Longshot Trinity).
+
+sceAgcDriverSubmitDcb (on the submitting thread) and sceAgcSuspendPoint (on
+the kick thread, after each) held each other up while the GPU was busy: in
+Hyrule Field about 0.5 and 1.1 ms each, 600 submissions a second, 9 of every
+10 seconds. One thread makes both, in the order handed over, with a suspend
+point when nothing more waits or after every fourth of a run. After Grapnel
+Shot Next's host/posix/ps5_gpu_submit.c (hypnotiqphil, 16ba3188, GPL-3.0).
+HOS_PS5_GPU_SUBMIT_THREAD=0: as before. The 10 s line on stderr says how many
+suspend points there were and how many submissions waited at most.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674, without
+changing the driver's build id: prepared shaders stay.
+
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+index 3251c09c664..31b59da644b 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -462,127 +462,128 @@ struct radv_ps5_unit {
+ /* The words of a stream in submission order, as chunks (the current one last). */
+ static void
+ radv_ps5_stream_pieces(const struct radv_ps5_cs *cs, struct util_dynarray *pieces)
+ {
+    util_dynarray_foreach (&cs->chunks, struct radv_ps5_cs_chunk, chunk) {
+       if (chunk->cdw)
+          util_dynarray_append(pieces, *chunk);
+       else if (chunk->starts_submission)
+          util_dynarray_append(pieces, ((struct radv_ps5_cs_chunk){.starts_submission = true}));
+    }
+    util_dynarray_append(pieces, ((struct radv_ps5_cs_chunk){
+                                    .words = cs->base.buf,
+                                    .cdw = cs->base.cdw,
+                                    .max_dw = cs->base.max_dw,
+                                    .starts_submission = cs->buf_starts_submission,
+                                 }));
+ }
+ 
+ static uint32_t
+ radv_ps5_count_streams(struct ac_cmdbuf **streams, unsigned count)
+ {
+    uint32_t words = 0;
+    for (unsigned i = 0; i < count; i++)
+       words += radv_ps5_cs_words(radv_ps5_cs(streams[i]));
+    return words;
+ }
+ 
+ static uint32_t *
+ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
+ {
+    for (unsigned i = 0; i < count; i++) {
+       const struct radv_ps5_cs *const cs = radv_ps5_cs(streams[i]);
+       util_dynarray_foreach (&cs->chunks, struct radv_ps5_cs_chunk, chunk) {
+          memcpy(at, chunk->words, (size_t)chunk->cdw * sizeof(uint32_t));
+          at += chunk->cdw;
+       }
+       memcpy(at, cs->base.buf, (size_t)cs->base.cdw * sizeof(uint32_t));
+       at += cs->base.cdw;
+    }
+    return at;
+ }
+ 
+ /* Where the submissions' time goes: a line on stderr every 10 s of a queue
+  * that submits (held with the submit lock). */
+ static struct {
+    uint64_t window_start, count, words, claim_ns, copy_ns;
+ } radv_ps5_submit_window;
+ 
+ static void
+ radv_ps5_note_submission(uint32_t words, uint64_t claim_ns, uint64_t copy_ns)
+ {
+    const uint64_t now = os_time_get_nano();
+    if (!radv_ps5_submit_window.window_start)
+       radv_ps5_submit_window.window_start = now;
+    radv_ps5_submit_window.count++;
+    radv_ps5_submit_window.words += words;
+    radv_ps5_submit_window.claim_ns += claim_ns;
+    radv_ps5_submit_window.copy_ns += copy_ns;
+    if (now - radv_ps5_submit_window.window_start < 10ull * 1000 * 1000 * 1000)
+       return;
+-   uint64_t times[3];
++   uint64_t times[5];
+    radv_ps5_submit_times(times);
+    fprintf(stderr,
+            "radv/ps5 submissions: window count=%" PRIu64 " kwords=%" PRIu64 " claim_ms=%.1f copy_ms=%.1f flush_ms=%.1f"
+-           " agc_ms=%.1f suspend_ms=%.1f\n",
++           " agc_ms=%.1f suspend_ms=%.1f suspends=%" PRIu64 " waiting=%" PRIu64 "\n",
+            radv_ps5_submit_window.count, radv_ps5_submit_window.words / 1024, radv_ps5_submit_window.claim_ns / 1e6,
+-           radv_ps5_submit_window.copy_ns / 1e6, times[0] / 1e6, times[1] / 1e6, times[2] / 1e6);
++           radv_ps5_submit_window.copy_ns / 1e6, times[0] / 1e6, times[1] / 1e6, times[2] / 1e6,
++           times[3], times[4]);
+    memset(&radv_ps5_submit_window, 0, sizeof(radv_ps5_submit_window));
+    radv_ps5_submit_window.window_start = now;
+ }
+ 
+ static VkResult
+ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_submit_info *submit, uint32_t wait_count,
+                    const struct vk_sync_wait *waits, uint32_t signal_count, const struct vk_sync_signal *signals)
+ {
+    struct radv_ps5_ctx *const ctx = (struct radv_ps5_ctx *)rctx;
+    struct radv_ps5_queue *const queue = ctx->ws->queue;
+ 
+    if (submit->ip_type != AMD_IP_GFX)
+       return VK_ERROR_FEATURE_NOT_PRESENT;
+    for (unsigned i = 0; i < submit->cs_count; i++) {
+       if (radv_ps5_cs(submit->cs_array[i])->status != VK_SUCCESS)
+          return radv_ps5_cs(submit->cs_array[i])->status;
+    }
+ 
+    /* Waits need only their signals submitted: this queue runs in order. */
+    uint64_t depends = 0;
+    VkResult result = radv_ps5_sync_wait_submitted(wait_count, waits, &depends);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+    simple_mtx_lock(&queue->submit_lock);
+    /* AGC owns the tessellation factor ring's registers: the ring is handed to
+     * it, after the GPU has finished with the one it held. */
+    if (ctx->tess_factor_ring_va && (ctx->tess_factor_ring_va != queue->tess_factor_ring_va ||
+                                     ctx->tess_factor_ring_size != queue->tess_factor_ring_size)) {
+       radv_ps5_queue_wait_seq(queue, queue->submitted_seq, OS_TIMEOUT_INFINITE);
+       const int set = radv_ps5_set_tess_factor_ring(ctx->tess_factor_ring_va, ctx->tess_factor_ring_size);
+       if (set != 0)
+          fprintf(stderr, "radv/ps5: sceAgcDriverSetTFRing(0x%llx, %u) failed: 0x%08x\n",
+                  (unsigned long long)ctx->tess_factor_ring_va, ctx->tess_factor_ring_size, (unsigned)set);
+       queue->tess_factor_ring_va = ctx->tess_factor_ring_va;
+       queue->tess_factor_ring_size = ctx->tess_factor_ring_size;
+    }
+    /* The off-chip ring RADV allocated holds as many workgroups as its
+     * OFFCHIP_BUFFERING names; AGC starts with its own. */
+    if (ctx->tess_factor_ring_va && !queue->hs_offchip_param_set) {
+       const uint32_t param = ctx->ws->info.hs_offchip_param;
+       const int set = radv_ps5_set_hs_offchip_param(G_03093C_OFFCHIP_GRANULARITY_GFX103(param),
+                                                     G_03093C_OFFCHIP_BUFFERING_GFX103(param));
+       if (set != 0)
+          fprintf(stderr, "radv/ps5: sceAgcDriverSetHsOffchipParam failed: 0x%08x\n", (unsigned)set);
+       queue->hs_offchip_param_set = true;
+    }
+    if (submit->cs_count == 0) {
+       /* Nothing for the GPU: the signals follow what was submitted before. */
+       const uint64_t last = queue->submitted_seq;
+       simple_mtx_unlock(&queue->submit_lock);
+       radv_ps5_sync_signal_seq(signal_count, signals, MAX2(last, depends));
+       return VK_SUCCESS;
+    }
+ 
+    /* The initial preambles (every submission starts from the state they set,
+     * as each amdgpu submission does), the streams, the postambles, then the
+     * completion. The streams and postambles are cut into units; units go
+     * into one AGC submission as long as they fit, and each further AGC
+     * submission starts with the preambles again. */
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+index 1e56791ab39..b7fca952f03 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+@@ -718,194 +718,271 @@ radv_ps5_vrange_reserve(uint64_t bytes, bool window32, bool replayable, uint64_t
+    uint8_t *const va = (uint8_t *)(uintptr_t)(RADV_PS5_REGION_BASE + (uint64_t)granule * RADV_PS5_LARGE_BYTES);
+    const uint64_t span = (uint64_t)granules * RADV_PS5_LARGE_BYTES;
+    if (!radv_ps5_vrange_unbind(va, span)) {
+       sceKernelMunmap(va, span);
+       radv_ps5_granules_give(&radv_ps5_region, granule, granules);
+       return false;
+    }
+    *out = (struct radv_ps5_memory){.cpu = va, .bytes = span, .physical = -1, .granule = granule, .granules = granules};
+    return true;
+ }
+ 
+ void
+ radv_ps5_vrange_release(struct radv_ps5_memory *range)
+ {
+    if (!range->cpu)
+       return;
+    sceKernelMunmap(range->cpu, range->bytes);
+    radv_ps5_granules_give(&radv_ps5_region, range->granule, range->granules);
+    *range = (struct radv_ps5_memory){.physical = -1};
+ }
+ 
+ uint64_t
+ radv_ps5_vrange_space_bytes(void)
+ {
+    return RADV_PS5_REGION_BYTES;
+ }
+ 
+ void
+ radv_ps5_memory_free(struct radv_ps5_memory *memory)
+ {
+    if (!memory->cpu)
+       return;
+    if (memory->window_replay) {
+       /* Back to a reservation, for the next capture or replay. */
+       void *at = memory->cpu;
+       if (sceKernelReserveVirtualRange(&at, memory->bytes, PS5_KERNEL_MAP_FIXED, RADV_PS5_PAGE_BYTES) != 0 ||
+           at != memory->cpu)
+          fprintf(stderr, "radv/ps5: the window's replay range at %p could not be reserved again\n",
+                  (void *)memory->cpu);
+       radv_ps5_granules_give(&radv_ps5_window_replay, memory->granule, memory->granules);
+       sceKernelReleaseDirectMemory(memory->physical, memory->bytes);
+       *memory = (struct radv_ps5_memory){.physical = -1};
+       return;
+    }
+    if (memory->chunks) {
+       radv_ps5_chunks_release(memory->cpu, memory->chunks, memory->chunk_count);
+       radv_ps5_granules_give(&radv_ps5_region, memory->granule, memory->granules);
+       *memory = (struct radv_ps5_memory){.physical = -1};
+       return;
+    }
+    const int32_t unmapped = sceKernelMunmap(memory->cpu, memory->bytes);
+    if (unmapped != 0)
+       fprintf(stderr, "radv/ps5: sceKernelMunmap(%p, %" PRIu64 ") failed: 0x%08x\n", (void *)memory->cpu,
+               memory->bytes, (unsigned)unmapped);
+    radv_ps5_granules_give(&radv_ps5_region, memory->granule, memory->granules);
+    if (memory->physical >= 0)
+       sceKernelReleaseDirectMemory(memory->physical, memory->bytes);
+    *memory = (struct radv_ps5_memory){.physical = -1};
+ }
+ 
+-/* Where radv_ps5_submit's time went (radv_ps5_submit_times); [2] is the kick
+- * thread's. */
+-static uint64_t radv_ps5_submit_ns[3];
++/* Where the submissions' time went (radv_ps5_submit_times): the cache flush, the
++ * system's submit, the suspend points, how many of those there were, and the
++ * most submissions that waited for the submit thread at once. */
++static uint64_t radv_ps5_submit_ns[5];
+ 
+ /* Without a suspend point after it the console starts a submission up to a
+- * refresh late (PS5_Vulkan R68), and the suspend point took about 0.3 ms a
+- * submission of the submitting thread (RPCS3's renderer: 2,000 of them in
+- * 10 s). A thread of its own makes it instead, as soon as a submission is
+- * made; submissions made while it is at one share the next. */
++ * refresh late (PS5_Vulkan R68). With the GPU busy the submit and the suspend
++ * point hold each other up when two threads make them: about 0.5 and 1.1 ms
++ * each, 600 times a second in Hyrule Field, and the submitting thread stood in
++ * it with the queue's lock. One thread makes both (after Grapnel Shot Next's
++ * host/posix/ps5_gpu_submit.c, 16ba3188): radv_ps5_submit hands the submission
++ * over and returns; the thread submits in that order, and makes the suspend
++ * point when nothing more waits, or after every fourth submission of a run.
++ * The words stay the queue's until the GPU has run them (the marker), so they
++ * are still there when the thread gets to them.
++ * HOS_PS5_GPU_SUBMIT_THREAD=0: submitted by the caller, a suspend point after each
++ * by a thread of its own, as before. */
++#define RADV_PS5_HANDED_MAX 64
++#define RADV_PS5_KICK_EVERY 4
++
+ static mtx_t radv_ps5_kick_lock;
+-static cnd_t radv_ps5_kick_wanted;
+-static bool radv_ps5_kick_pending;
++static cnd_t radv_ps5_kick_wanted, radv_ps5_kick_room;
++static bool radv_ps5_kick_pending;       /* (as before: one is wanted) */
++static struct ps5_agc_submit_description radv_ps5_handed[RADV_PS5_HANDED_MAX];
++static uint64_t radv_ps5_handed_count, radv_ps5_sent_count;   /* (under the lock) */
++static int32_t radv_ps5_handed_error;    /* (the first the system refused: the next submission's result) */
++static bool radv_ps5_hands_over;
+ static once_flag radv_ps5_kick_once = ONCE_FLAG_INIT;
+ 
++static void
++radv_ps5_suspend_point(void)
++{
++   const uint64_t started = os_time_get_nano();
++   const int32_t result = sceAgcSuspendPoint();
++   p_atomic_add(&radv_ps5_submit_ns[2], os_time_get_nano() - started);
++   p_atomic_inc(&radv_ps5_submit_ns[3]);
++   if (result != 0)
++      fprintf(stderr, "radv/ps5: sceAgcSuspendPoint failed: 0x%08x\n", (unsigned)result);
++}
++
+ static int
+ radv_ps5_kick_body(void *unused)
+ {
+    (void)unused;
+    mtx_lock(&radv_ps5_kick_lock);
+    for (;;) {
+       while (!radv_ps5_kick_pending)
+          cnd_wait(&radv_ps5_kick_wanted, &radv_ps5_kick_lock);
+       radv_ps5_kick_pending = false;
+       mtx_unlock(&radv_ps5_kick_lock);
++      radv_ps5_suspend_point();
++      mtx_lock(&radv_ps5_kick_lock);
++   }
++   return 0;
++}
++
++static int
++radv_ps5_submit_body(void *unused)
++{
++   (void)unused;
++   unsigned unkicked = 0;
++   mtx_lock(&radv_ps5_kick_lock);
++   for (;;) {
++      while (radv_ps5_sent_count == radv_ps5_handed_count)
++         cnd_wait(&radv_ps5_kick_wanted, &radv_ps5_kick_lock);
++      struct ps5_agc_submit_description description = radv_ps5_handed[radv_ps5_sent_count % RADV_PS5_HANDED_MAX];
++      mtx_unlock(&radv_ps5_kick_lock);
+       const uint64_t started = os_time_get_nano();
+-      const int32_t result = sceAgcSuspendPoint();
+-      p_atomic_add(&radv_ps5_submit_ns[2], os_time_get_nano() - started);
++      const int32_t result = sceAgcDriverSubmitDcb(&description);
++      p_atomic_add(&radv_ps5_submit_ns[1], os_time_get_nano() - started);
+       if (result != 0)
+-         fprintf(stderr, "radv/ps5: sceAgcSuspendPoint failed: 0x%08x\n", (unsigned)result);
++         fprintf(stderr, "radv/ps5: sceAgcDriverSubmitDcb failed: 0x%08x\n", (unsigned)result);
++      mtx_lock(&radv_ps5_kick_lock);
++      if (result != 0 && radv_ps5_handed_error == 0)
++         radv_ps5_handed_error = result;
++      radv_ps5_sent_count++;
++      cnd_broadcast(&radv_ps5_kick_room);
++      if (++unkicked < RADV_PS5_KICK_EVERY && radv_ps5_sent_count != radv_ps5_handed_count)
++         continue;
++      unkicked = 0;
++      mtx_unlock(&radv_ps5_kick_lock);
++      radv_ps5_suspend_point();
+       mtx_lock(&radv_ps5_kick_lock);
+    }
+    return 0;
+ }
+ 
+ static void
+ radv_ps5_kick_start(void)
+ {
+    mtx_init(&radv_ps5_kick_lock, mtx_plain);
+    cnd_init(&radv_ps5_kick_wanted);
++   cnd_init(&radv_ps5_kick_room);
++   const char *const asked = getenv("HOS_PS5_GPU_SUBMIT_THREAD");
+    thrd_t thread;
+-   if (thrd_create(&thread, radv_ps5_kick_body, NULL) == thrd_success)
++   if (!(asked && !strcmp(asked, "0")) && thrd_create(&thread, radv_ps5_submit_body, NULL) == thrd_success) {
+       thrd_detach(thread);
++      radv_ps5_hands_over = true;
++   } else if (thrd_create(&thread, radv_ps5_kick_body, NULL) == thrd_success) {
++      thrd_detach(thread);
++   }
++   fprintf(stderr, "radv/ps5: submissions and their suspend points are made by %s (HOS_PS5_GPU_SUBMIT_THREAD)\n",
++           radv_ps5_hands_over ? "one thread of their own" : "the caller, and a thread");
+ }
+ 
+ int
+ radv_ps5_submit(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value)
+ {
+    (void)marker;
+    (void)marker_value;
++   call_once(&radv_ps5_kick_once, radv_ps5_kick_start);
+    const uint64_t started = os_time_get_nano();
+    radv_ps5_cpu_flush(words, (size_t)count * sizeof(uint32_t));
+    const uint64_t flushed = os_time_get_nano();
++   p_atomic_add(&radv_ps5_submit_ns[0], flushed - started);
+    struct ps5_agc_submit_description description = {
+       .words = words,
+       .word_count = count,
+    };
+-   int32_t result = sceAgcDriverSubmitDcb(&description);
+-   const uint64_t submitted = os_time_get_nano();
+-   radv_ps5_submit_ns[0] += flushed - started;
+-   radv_ps5_submit_ns[1] += submitted - flushed;
++   if (radv_ps5_hands_over) {
++      mtx_lock(&radv_ps5_kick_lock);
++      const int32_t refused = radv_ps5_handed_error;
++      if (refused != 0) {
++         mtx_unlock(&radv_ps5_kick_lock);
++         return refused;
++      }
++      while (radv_ps5_handed_count - radv_ps5_sent_count >= RADV_PS5_HANDED_MAX)
++         cnd_wait(&radv_ps5_kick_room, &radv_ps5_kick_lock);
++      radv_ps5_handed[radv_ps5_handed_count++ % RADV_PS5_HANDED_MAX] = description;
++      const uint64_t waiting = radv_ps5_handed_count - radv_ps5_sent_count;
++      if (waiting > p_atomic_read(&radv_ps5_submit_ns[4]))
++         p_atomic_set(&radv_ps5_submit_ns[4], waiting);
++      cnd_signal(&radv_ps5_kick_wanted);
++      mtx_unlock(&radv_ps5_kick_lock);
++      return 0;
++   }
++   const int32_t result = sceAgcDriverSubmitDcb(&description);
++   p_atomic_add(&radv_ps5_submit_ns[1], os_time_get_nano() - flushed);
+    if (result != 0)
+       return result;
+-   call_once(&radv_ps5_kick_once, radv_ps5_kick_start);
+    mtx_lock(&radv_ps5_kick_lock);
+    radv_ps5_kick_pending = true;
+    cnd_signal(&radv_ps5_kick_wanted);
+    mtx_unlock(&radv_ps5_kick_lock);
+    return 0;
+ }
+ 
+ void
+-radv_ps5_submit_times(uint64_t times[3])
++radv_ps5_submit_times(uint64_t times[5])
+ {
+-   for (unsigned i = 0; i < 3; i++)
++   for (unsigned i = 0; i < 5; i++)
+       times[i] = p_atomic_xchg(&radv_ps5_submit_ns[i], 0);
+ }
+ 
+ int
+ radv_ps5_set_tess_factor_ring(uint64_t va, uint32_t size)
+ {
+    return sceAgcDriverSetTFRing((uintptr_t)va, size);
+ }
+ 
+ int
+ radv_ps5_set_hs_offchip_param(uint32_t granularity, uint32_t buffering)
+ {
+    return sceAgcDriverSetHsOffchipParam(granularity, buffering);
+ }
+ 
+ bool
+ radv_ps5_memory_map_at(const struct radv_ps5_memory *memory, void *address)
+ {
+    if (memory->chunks) {
+       for (uint32_t i = 0; i < memory->chunk_count; i++) {
+          void *want = (uint8_t *)address + memory->chunks[i].offset;
+          void *at = want;
+          const int32_t result =
+             sceKernelMapDirectMemory(&at, memory->chunks[i].bytes, PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE,
+                                      PS5_KERNEL_MAP_FIXED, memory->chunks[i].physical, PS5_KERNEL_PAGE_SIZE);
+          if (result != 0 || at != want) {
+             if (result == 0)
+                sceKernelMunmap(at, memory->chunks[i].bytes);
+             if (i)
+                sceKernelMunmap(address, memory->chunks[i].offset);
+             return false;
+          }
+       }
+       return true;
+    }
+    if (memory->physical < 0)
+       return false;
+    void *at = address;
+    const int32_t result = sceKernelMapDirectMemory(&at, memory->bytes, PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE,
+                                                    PS5_KERNEL_MAP_FIXED, memory->physical, PS5_KERNEL_PAGE_SIZE);
+    if (result == 0 && at != address) {
+       sceKernelMunmap(at, memory->bytes);
+       return false;
+    }
+    return result == 0;
+ }
+ 
+ bool
+ radv_ps5_memory_grant_gpu(void *address, uint64_t bytes)
+ {
+    /* A title's anonymous memory takes GPU access this way, and a shader then
+     * writes it through the CPU's address (HARDWARE_FINDINGS.md, 2026-09-27). */
+    return sceKernelMprotect(address, bytes,
+                             PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE | PS5_KERNEL_PROT_GPU_READ |
+                                PS5_KERNEL_PROT_GPU_WRITE) == 0;
+ }
+ 
+ void
+ radv_ps5_memory_unmap_at(void *address, uint64_t bytes, bool reserve)
+ {
+@@ -1073,106 +1150,106 @@ radv_ps5_vrange_reserve(uint64_t bytes, bool window32, bool replayable, uint64_t
+ {
+    const uint64_t span = align64(MAX2(bytes, 1), RADV_PS5_LARGE_BYTES);
+    return replayable ? radv_ps5_memory_alloc_replayable(span, RADV_PS5_LARGE_BYTES, window32, replay_va, out)
+                      : radv_ps5_memory_alloc(span, RADV_PS5_LARGE_BYTES, window32, out);
+ }
+ 
+ void
+ radv_ps5_vrange_release(struct radv_ps5_memory *range)
+ {
+    radv_ps5_memory_free(range);
+ }
+ 
+ bool
+ radv_ps5_vrange_bind(void *at, uint64_t bytes, const struct radv_ps5_memory *memory, uint64_t offset)
+ {
+    (void)at;
+    return offset <= memory->bytes && bytes <= memory->bytes - offset;
+ }
+ 
+ bool
+ radv_ps5_vrange_unbind(void *at, uint64_t bytes)
+ {
+    (void)at;
+    (void)bytes;
+    return true;
+ }
+ 
+ uint64_t
+ radv_ps5_vrange_space_bytes(void)
+ {
+    return UINT64_C(256) << 30;
+ }
+ 
+ void
+ radv_ps5_memory_free(struct radv_ps5_memory *memory)
+ {
+    if (!memory->cpu)
+       return;
+    if (radv_ps5_window_contains((uint64_t)(uintptr_t)memory->cpu, memory->bytes)) {
+       /* Back to reserved, and zero when it is handed out again. */
+       mmap(memory->cpu, memory->bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+       radv_ps5_granules_give(&radv_ps5_window, memory->granule, memory->granules);
+    } else {
+       munmap(memory->cpu, memory->bytes);
+    }
+    *memory = (struct radv_ps5_memory){.physical = -1};
+ }
+ 
+ int
+ radv_ps5_submit(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value)
+ {
+    (void)words;
+    (void)count;
+    /* Nothing runs the words on a PC; the submission completes at once. */
+    if (marker)
+       *marker = marker_value;
+    return 0;
+ }
+ 
+ void
+-radv_ps5_submit_times(uint64_t times[3])
++radv_ps5_submit_times(uint64_t times[5])
+ {
+-   times[0] = times[1] = times[2] = 0;
++   times[0] = times[1] = times[2] = times[3] = times[4] = 0;
+ }
+ 
+ int
+ radv_ps5_set_tess_factor_ring(uint64_t va, uint32_t size)
+ {
+    (void)va;
+    (void)size;
+    return 0;
+ }
+ 
+ int
+ radv_ps5_set_hs_offchip_param(uint32_t granularity, uint32_t buffering)
+ {
+    (void)granularity;
+    (void)buffering;
+    return 0;
+ }
+ 
+ bool
+ radv_ps5_memory_map_at(const struct radv_ps5_memory *memory, void *address)
+ {
+    /* The host model's memory is anonymous: nothing maps it twice. */
+    (void)memory;
+    (void)address;
+    return false;
+ }
+ 
+ void
+ radv_ps5_memory_unmap_at(void *address, uint64_t bytes, bool reserve)
+ {
+    (void)address;
+    (void)bytes;
+    (void)reserve;
+ }
+ 
+ #endif
+ 
+ bool
+ radv_ps5_platform_init(void)
+ {
+    call_once(&radv_ps5_once, radv_ps5_platform_once);
+    return radv_ps5_ready;
+ }
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
+index 70b718ec91f..1080af11a0e 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
+@@ -58,81 +58,83 @@ struct radv_ps5_memory {
+    /* The device-memory region granules the mapping took, if any, or the
+     * window's replay range's (window_replay). */
+    uint32_t granule;
+    uint32_t granules;
+    bool window_replay;
+ };
+ 
+ /* Initialises AGC once per process. It has to run from the title's own
+  * executable, which the driver archive is linked into. */
+ bool radv_ps5_platform_init(void);
+ 
+ /* Whether a replayable window buffer can be placed at its captured address
+  * again, whatever else the process mapped since (radv_ps5_memory_alloc_replayable). */
+ bool radv_ps5_window_replayable(void);
+ 
+ /* Whether submitted words run on a GPU. The host model completes a submission
+  * without running it. */
+ bool radv_ps5_platform_runs_gpu(void);
+ 
+ bool radv_ps5_memory_alloc(uint64_t bytes, uint64_t alignment, bool window32,
+                            struct radv_ps5_memory *out);
+ void radv_ps5_memory_free(struct radv_ps5_memory *memory);
+ /* Memory for capture and replay. A capture outside the window goes at the
+  * top of the device-memory region, away from everything else; a replay goes
+  * at replay_va exactly or not at all (in the window, where the kernel places
+  * buffers, only if nothing took the address since). */
+ bool radv_ps5_memory_alloc_replayable(uint64_t bytes, uint64_t alignment, bool window32, uint64_t replay_va,
+                                       struct radv_ps5_memory *out);
+ 
+ /* Host memory the application allocated, given GPU read and write access
+  * where the CPU keeps its own: the GPU then reaches it at the CPU's address
+  * (VK_EXT_external_memory_host). Whole pages. */
+ bool radv_ps5_memory_grant_gpu(void *address, uint64_t bytes);
+ 
+ /* Sparse resources: a range reserved in the device-memory region, or in the
+  * window for one the shaders reach through a 32-bit pointer (a descriptor
+  * buffer), unbound (the shared zero block) until pieces of a buffer's memory
+  * are bound into it. Addresses, sizes and offsets are whole pages. */
+ /* Placed for capture and replay as radv_ps5_memory_alloc_replayable places
+  * buffers when replayable or replay_va is set. */
+ bool radv_ps5_vrange_reserve(uint64_t bytes, bool window32, bool replayable, uint64_t replay_va,
+                              struct radv_ps5_memory *out);
+ void radv_ps5_vrange_release(struct radv_ps5_memory *range);
+ bool radv_ps5_vrange_bind(void *at, uint64_t bytes, const struct radv_ps5_memory *memory, uint64_t offset);
+ bool radv_ps5_vrange_unbind(void *at, uint64_t bytes);
+ uint64_t radv_ps5_vrange_space_bytes(void);
+ 
+ /* The direct-memory pool, which the CPU draws on too, and what it has left. */
+ uint64_t radv_ps5_memory_pool_bytes(void);
+ uint64_t radv_ps5_memory_available_bytes(void);
+ 
+ /* Writes back and invalidates the CPU cache lines of a range, and orders the
+  * evictions before what follows. */
+ void radv_ps5_cpu_flush(const void *address, size_t bytes);
+ 
+ /* Submits count PM4 words at words (GPU-visible memory whose CPU lines have
+  * been flushed). The words end with a packet that writes marker_value to
+  * marker once they have run; the host model writes it at once. */
+ int radv_ps5_submit(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value);
+ 
+-/* The nanoseconds radv_ps5_submit spent since the last call, in the cache
+- * flush, in sceAgcDriverSubmitDcb and in sceAgcSuspendPoint (called with the
+- * submit lock held, as radv_ps5_submit is). */
+-void radv_ps5_submit_times(uint64_t times[3]);
++/* The nanoseconds the submissions spent since the last call, in the cache
++ * flush, in sceAgcDriverSubmitDcb and in sceAgcSuspendPoint, then how many
++ * suspend points there were and the most submissions that waited for the
++ * submit thread at once (called with the submit lock held, as radv_ps5_submit
++ * is). */
++void radv_ps5_submit_times(uint64_t times[5]);
+ /* The tessellation factor ring the GPU uses from the next submission on (AGC
+  * owns its registers); 0 or the system software's error. */
+ int radv_ps5_set_tess_factor_ring(uint64_t va, uint32_t size);
+ 
+ /* Maps memory's direct memory a second time for the CPU, at address, replacing
+  * whatever the range held (a placed mapping). */
+ bool radv_ps5_memory_map_at(const struct radv_ps5_memory *memory, void *address);
+ /* Undoes it, leaving the range reserved if reserve is set. */
+ void radv_ps5_memory_unmap_at(void *address, uint64_t bytes, bool reserve);
+ /* VGT_HS_OFFCHIP_PARAM's fields for the next submissions (AGC owns it too);
+  * 0 or the system software's error. */
+ int radv_ps5_set_hs_offchip_param(uint32_t granularity, uint32_t buffering);
+ 
+ uint64_t radv_ps5_now_ns(void);
+ void radv_ps5_sleep_us(unsigned microseconds);
+ 
+ #endif /* RADV_PS5_PLATFORM_H */

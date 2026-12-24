@@ -87,6 +87,16 @@ void destroy_import_buffer(VkBuffer buffer) {
     release_texel_buffer_views(buffer);
     vkDestroyBuffer(dev.device, buffer, nullptr);
 }
+/// (Longshot Trinity) The pin import_pool took on the guest pages [lo, hi) goes with the import's memory: what holds only zeros there
+/// can be given back again (host/ps5/win32_ps5.c hos_ps5_reclaim_start). Every way an import goes calls it: the idle ones given back
+/// (imports_give_back) did not, and what they had covered stayed pinned for the session, 0.8 to 1.1 GB of zeros after an hour
+void import_unpin(uint64_t lo, uint64_t hi) {
+#ifdef __PROSPERO__
+    hos_ps5_gpu_unpin(host->guest_base() + lo, (size_t)(hi - lo));
+#else
+    (void)lo, (void)hi;
+#endif
+}
 
 struct Pool {
     uint64_t lo = 0, hi = 0;   // guest range imported (aligned outwards)
@@ -486,6 +496,11 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
 #ifdef __PROSPERO__   // (PS5: backed now whatever the size: large commits are otherwise left to first touch, host/ps5/win32_ps5.c)
     hos_ps5_commit_now(ptr, (size_t)bytes);
 #endif
+    struct Pin {   // (an import not made after all keeps no pin)
+        uint64_t lo, hi;
+        bool made = false;
+        ~Pin() { if (!made) import_unpin(lo, hi); }
+    } pin{lo, hi};
     if (page_watches || VirtualAlloc(ptr, (SIZE_T)bytes, MEM_COMMIT, PAGE_READWRITE) != ptr)
         for (uint8_t* q = ptr; q < ptr + bytes;) {
             MEMORY_BASIC_INFORMATION mi{};
@@ -497,7 +512,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
 #ifdef __linux__
     if (import_dma_buf(lo, hi, p)) {
         t1 = t2 = t3 = t4 = clk::now();
-        return true;
+        return pin.made = true;
     }
 #endif
     // (the memory types this pointer can be imported as: asked for each pointer, the driver answers per pointer)
@@ -566,7 +581,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
         logf("vk: addr import %#llx..%#llx at gpu %#llx..%#llx", (unsigned long long)lo, (unsigned long long)hi,
              (unsigned long long)p.address, (unsigned long long)(p.address + (hi - lo)));
     t4 = clk::now();
-    return true;
+    return pin.made = true;
 }
 
 } // namespace
@@ -4202,6 +4217,7 @@ void bg_drain() {
             destroy_import_buffer(p.buffer);
             vkFreeMemory(dev.device, p.memory, nullptr);
             for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
+            import_unpin(p.lo, p.hi);
             continue;
         }
         bool overlap = false;   // (amd-fix: a chunk imported ahead that an import made since covers in part: the pools stay disjoint)
@@ -4220,6 +4236,7 @@ void bg_drain() {
             destroy_import_buffer(p.buffer);
             vkFreeMemory(dev.device, p.memory, nullptr);
             for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
+            import_unpin(p.lo, p.hi);
             continue;
         }
         if (imp != imported.end()) retire_pool(imp);
@@ -6191,7 +6208,7 @@ void reap_mirrors() {   // (pools_mu held)
         vkFreeMemory(dev.device, dead_imports.front().memory, nullptr);
         for (VkDeviceMemory m : dead_imports.front().pieces) vkFreeMemory(dev.device, m, nullptr);
 #ifdef __PROSPERO__   // (v40: its guest pages' pin goes with it, for the zero units' reclaim, host/ps5/win32_ps5.c)
-        hos_ps5_gpu_unpin(host->guest_base() + dead_imports.front().lo, (size_t)dead_imports.front().bytes);
+        import_unpin(dead_imports.front().lo, dead_imports.front().lo + dead_imports.front().bytes);
 #endif
         st_retired_imports_freed++, st_retired_import_bytes_freed += dead_imports.front().bytes;
         dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);
@@ -6518,6 +6535,7 @@ void imports_give_back() {   // (pools_mu held)
         destroy_import_buffer(p.buffer);
         vkFreeMemory(dev.device, p.memory, nullptr);
         for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);   // (a pool imported as several dma-bufs)
+        import_unpin(p.lo, p.hi);
         evicted_pools.pop_front();
     }
     // (longshot) Default by OS and vendor: on off Windows, and on Windows NVIDIA (below); off on Windows AMD and Intel (device
@@ -6700,6 +6718,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
                 destroy_import_buffer(m.buffer);
                 vkFreeMemory(dev.device, m.memory, nullptr);
                 for (VkDeviceMemory piece : m.pieces) vkFreeMemory(dev.device, piece, nullptr);
+                import_unpin(m.lo, m.hi);
             }
             pick->dead_since = mirror_epoch;   // (not again for a while)
             return false;
