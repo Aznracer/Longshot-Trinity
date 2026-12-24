@@ -3,7 +3,8 @@
 # add their own game on their own PC.
 #
 #   kit            ps5/builder/build_kit.sh: RADV, FFmpeg, the SDK, the runtime and the renderer for the console (no game)
-#   prep-arm64     ps5/prep for an ARM Linux, beside the kit: the Apple Silicon package's shader preparation
+#   prep-*         ps5/prep, the shader preparation the packages carry: built beside the kit, once for x86-64 and once for ARM
+#                  (the Apple Silicon package's)
 #   package-*      ps5/builder/package.py, one job a system (the Windows one is cross-built, on Linux). Each attaches its own
 #                  file and its SHA-256 to the release as soon as it is made: none waits for another system's machine, and one
 #                  that fails or finds no machine is run again alone ("Re-run failed jobs")
@@ -80,7 +81,7 @@ jobs:
           restore-keys: |
             kit-deps-v3-${{ hashFiles('ps5/builder/build_kit.sh', 'ps5/tools/build-ffmpeg.sh', 'ps5/tools/build-zstd.sh', '.gitmodules', 'ps5/deps/PS5_Vulkan') }}-
       - name: Build the kit
-        run: bash ps5/builder/build_kit.sh --prepare
+        run: bash ps5/builder/build_kit.sh
       - name: The logs, when it failed
         if: failure()
         uses: actions/upload-artifact@v5
@@ -96,6 +97,33 @@ jobs:
           retention-days: 3
           compression-level: 6
 
+  prep-x64:
+    name: The shader preparation
+    needs: release
+    if: "!cancelled() && needs.release.result != 'failure'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: .local/prep
+          key: prep-x64-v1-${{ hashFiles('ps5/prep', 'ps5/builder/build_kit.sh') }}-${{ github.sha }}
+          restore-keys: |
+            prep-x64-v1-
+      - name: Build it
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources && bash ps5/prep/prep_linux.sh "$PWD" --pack="$PWD/prep" "$PWD/.local/prep"
+      - name: It starts (a folder with no shaders in its list)
+        run: |
+          mkdir empty && : > empty/longshot_shaders.bin
+          sh prep/run.sh empty | tee started.txt && grep -q "@@done shaders" started.txt
+      - run: tar -cf prep.tar prep
+      - uses: actions/upload-artifact@v5
+        with:
+          name: prep-x64
+          path: prep.tar
+          retention-days: 3
+
   prep-arm64:
     name: The shader preparation for Apple Silicon
     needs: release
@@ -104,23 +132,29 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        with:
+          path: .local/prep
+          key: prep-arm64-v1-${{ hashFiles('ps5/prep', 'ps5/builder/build_kit.sh') }}-${{ github.sha }}
+          restore-keys: |
+            prep-arm64-v1-
       - name: Build it (the VM of an ARM Mac runs it as it is, with no Rosetta)
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources && bash ps5/prep/prep_linux.sh "$PWD" --pack="$PWD/prep-arm64" "$PWD/.local/prep"
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources && bash ps5/prep/prep_linux.sh "$PWD" --pack="$PWD/prep" "$PWD/.local/prep"
       - name: It starts (a folder with no shaders in its list)
         run: |
           mkdir empty && : > empty/longshot_shaders.bin
-          sh prep-arm64/run.sh empty | tee started.txt && grep -q "@@done shaders" started.txt
-      - run: tar -cf prep-arm64.tar prep-arm64
+          sh prep/run.sh empty | tee started.txt && grep -q "@@done shaders" started.txt
+      - run: tar -cf prep.tar prep
       - uses: actions/upload-artifact@v5
         with:
           name: prep-arm64
-          path: prep-arm64.tar
+          path: prep.tar
           retention-days: 3
 
   package-linux-x64:
     name: The Linux AppImage (Linux x64)
-    needs: [release, kit]
-    if: "!cancelled() && needs.kit.result == 'success'"
+    needs: [release, kit, prep-x64]
+    if: "!cancelled() && needs.kit.result == 'success' && needs.prep-x64.result == 'success'"
     env:
       TAG: ${{ needs.release.outputs.tag || github.event.release.tag_name }}   # (empty: a rehearsal)
       BUILDER_VERSION: ${{ needs.release.outputs.tag || github.event.release.tag_name || 'test' }}
@@ -135,12 +169,15 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: kit
-      - name: Unpack the kit
-        run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar
+      - uses: actions/download-artifact@v5
+        with:
+          name: prep-x64
+      - name: Unpack the kit and the shader preparation
+        run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar && tar -xf prep.tar && rm prep.tar
       - name: What the packaging needs
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ libxcb-cursor0 xz-utils
       - name: Build Linux x64 AppImage
-        run: python3 -I ps5/builder/package.py --system linux-x64
+        run: python3 -I ps5/builder/package.py --system linux-x64 --prep prep
       - uses: actions/upload-artifact@v5
         with:
           name: builder-linux-x64
@@ -156,8 +193,8 @@ jobs:
 
   package-windows-x64:
     name: The Windows Portable Folder (Windows x64)
-    needs: [release, kit]
-    if: "!cancelled() && needs.kit.result == 'success'"
+    needs: [release, kit, prep-x64]
+    if: "!cancelled() && needs.kit.result == 'success' && needs.prep-x64.result == 'success'"
     env:
       TAG: ${{ needs.release.outputs.tag || github.event.release.tag_name }}   # (empty: a rehearsal)
       BUILDER_VERSION: ${{ needs.release.outputs.tag || github.event.release.tag_name || 'test' }}
@@ -172,12 +209,15 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: kit
-      - name: Unpack the kit
-        run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar
+      - uses: actions/download-artifact@v5
+        with:
+          name: prep-x64
+      - name: Unpack the kit and the shader preparation
+        run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar && tar -xf prep.tar && rm prep.tar
       - name: What the packaging needs
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ xz-utils || sudo apt-get install -y --no-install-recommends g++ xz-utils
       - name: Build Windows x64 ZIP
-        run: python3 -I ps5/builder/package.py --system windows-x64
+        run: python3 -I ps5/builder/package.py --system windows-x64 --prep prep
       - uses: actions/upload-artifact@v5
         with:
           name: builder-windows-x64
@@ -193,8 +233,8 @@ jobs:
 
   package-macos-x64:
     name: The macOS Intel App Bundle (macOS x64)
-    needs: [release, kit]
-    if: "!cancelled() && needs.kit.result == 'success'"
+    needs: [release, kit, prep-x64]
+    if: "!cancelled() && needs.kit.result == 'success' && needs.prep-x64.result == 'success'"
     env:
       TAG: ${{ needs.release.outputs.tag || github.event.release.tag_name }}   # (empty: a rehearsal)
       BUILDER_VERSION: ${{ needs.release.outputs.tag || github.event.release.tag_name || 'test' }}
@@ -209,11 +249,14 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: kit
-      - name: Unpack the kit
-        run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar
+      - uses: actions/download-artifact@v5
+        with:
+          name: prep-x64
+      - name: Unpack the kit and the shader preparation
+        run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar && tar -xf prep.tar && rm prep.tar
       - name: Build & Verify macOS Intel (x64)
         run: |
-          python3 -I ps5/builder/package.py --system macos-x64
+          python3 -I ps5/builder/package.py --system macos-x64 --prep prep
           (cd dist/builder && shasum -a 256 -c *-macos-x64.zip.sha256)
           mkdir -p /tmp/mac-x64
           ditto -x -k dist/builder/*-macos-x64.zip /tmp/mac-x64
@@ -234,8 +277,9 @@ jobs:
 
   package-macos-arm64:
     name: The macOS Apple Silicon App Bundle (macOS arm64)
-    needs: [release, kit, prep-arm64]
-    if: "!cancelled() && needs.kit.result == 'success'"   # (without prep-arm64: with the kit's own preparation, through Rosetta)
+    needs: [release, kit, prep-x64, prep-arm64]
+    # (without prep-arm64: with the x86-64 preparation, through Rosetta)
+    if: "!cancelled() && needs.kit.result == 'success' && (needs.prep-arm64.result == 'success' || needs.prep-x64.result == 'success')"
     env:
       TAG: ${{ needs.release.outputs.tag || github.event.release.tag_name }}   # (empty: a rehearsal)
       BUILDER_VERSION: ${{ needs.release.outputs.tag || github.event.release.tag_name || 'test' }}
@@ -253,15 +297,13 @@ jobs:
       - name: Unpack the kit
         run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar
       - uses: actions/download-artifact@v5
-        if: needs.prep-arm64.result == 'success'
         with:
-          name: prep-arm64
+          name: ${{ needs.prep-arm64.result == 'success' && 'prep-arm64' || 'prep-x64' }}
       - name: Unpack its shader preparation
-        if: needs.prep-arm64.result == 'success'
-        run: tar -xf prep-arm64.tar && rm prep-arm64.tar
+        run: tar -xf prep.tar && rm prep.tar
       - name: Build & Verify macOS Apple Silicon (arm64)
         run: |
-          python3 -I ps5/builder/package.py --system macos-arm64 $(test -d prep-arm64 && echo --prep prep-arm64)
+          python3 -I ps5/builder/package.py --system macos-arm64 --prep prep
           (cd dist/builder && shasum -a 256 -c *-macos-arm64.zip.sha256)
           mkdir -p /tmp/mac-arm64
           ditto -x -k dist/builder/*-macos-arm64.zip /tmp/mac-arm64

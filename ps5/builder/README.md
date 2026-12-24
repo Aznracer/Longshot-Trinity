@@ -14,7 +14,7 @@ A desktop tool: a player chooses their own game file and gets the PS5 title fold
 | `launcher.c` | Windows: `LongshotTrinityBuilder.exe`, the portable folder's start. No installer. |
 
 ```
-bash ps5/builder/build_kit.sh [--prepare]                      # the kit (30 to 60 minutes the first time); --prepare: with ps5/prep
+bash ps5/builder/build_kit.sh [--prepare]                      # the kit (30 to 60 minutes the first time); --prepare: with ps5/prep, which the release builds apart
 python3 -I ps5/builder/package.py --system linux-x64           # dist/builder/LongshotTrinityBuilder-<version>-x86_64.AppImage
 python3 -I ps5/builder/package.py --system windows-x64         # dist/builder/LongshotTrinityBuilder-<version>-windows-x64.zip
 ```
