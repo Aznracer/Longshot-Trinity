@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""A save put in import-save (Longshot Trinity v0.8.88, host/ps5/import_save.c), with made-up saves in a temp folder: found
+from any emulator's layout, checked, the old one kept, taken once; and whole after a start cut at any of its moves."""
+import datetime
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UID = "5a3c9e1f0b7d24680000000000000001"
+KEYS = (0x9811a3f7, 0xdfd840d3, 0xbd46f485, 0x23f3d75e, 0x27853bf7, 0x5ee50bed)
+MAIN = r"""
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int steps;
+/* (every call that changes the disk is a step. CUT=n: killed before the nth, CUT=-n: after it; NODIR=1: a folder is not
+   renamed; STAY=1: the drop folder neither) */
+static int cut(int after) {
+    const int at = getenv("CUT") ? atoi(getenv("CUT")) : 0;
+    if (!after) steps++;
+    if (at == (after ? -steps : steps)) _exit(9);
+    return 1;
+}
+#define STEP(call) (cut(0), r = (call), cut(1), r)
+static int test_rename(const char *a, const char *b) {
+    struct stat st;
+    int r;
+    if ((getenv("NODIR") && lstat(a, &st) == 0 && S_ISDIR(st.st_mode)) || (getenv("STAY") && strstr(b, "imported-saves"))) return errno = EXDEV, -1;
+    return STEP(rename(a, b));
+}
+static int test_mkdir(const char *a, int mode) { int r; return STEP(mkdir(a, mode)); }
+static int test_unlink(const char *a) { int r; return STEP(unlink(a)); }
+static int test_rmdir(const char *a) { int r; return STEP(rmdir(a)); }
+static FILE *test_fopen(const char *a, const char *how) { FILE *r; if (*how != 'w') return fopen(a, how); return STEP(fopen(a, how)); }
+#define rename test_rename
+#define mkdir test_mkdir
+#define unlink test_unlink
+#define rmdir test_rmdir
+#define fopen test_fopen
+#include "ps5/import_save.c"
+void hos_ps5_notify(const char *text) { printf("%s\n", text); }
+int main(void) { hos_ps5_import_save(); return 0; }
+"""
+bad = []
+
+
+def check(ok, what):
+    if not ok:
+        bad.append(what)
+        print("FAIL:", what)
+
+
+def caption(when):
+    head = bytearray(1392)
+    head[:4] = b"\4\3\2\1"
+    head[540:544] = struct.pack("<I", 1392)
+    for i, (k, v) in enumerate(zip(KEYS, when.timetuple()[:6])):
+        head[600 + 8 * i:608 + 8 * i] = struct.pack("<II", k, v)
+    pic = b"\xff\xd8picture\n\r\n\xff\xd9"
+    return bytes(head) + struct.pack("<I", len(pic)) + pic
+
+
+def make(folder, tag, slots=(0, 1), loose=("account.sav", "option.sav")):
+    for n in slots:
+        s = folder / ("slot_%02d" % n)
+        s.mkdir(parents=True)
+        (s / "progress.sav").write_bytes(b"progress " + tag + b"%d" % n)
+        (s / "caption.sav").write_bytes(caption(datetime.datetime(2026, 11, 20 - n, 12, 30, 5)))
+    for f in loose:
+        (folder / f).write_bytes(f.encode() + tag)
+
+
+def tree(folder):
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()} if folder.exists() else {}
+
+
+class Console:
+    def __init__(self, tmp, exe, own=True):
+        self.root = Path(tempfile.mkdtemp(dir=tmp))
+        self.exe, self.data, self.app = exe, self.root / "data", self.root / "app0"
+        self.drop, self.save = self.data / "import-save", self.app / "user" / "save" / UID
+        self.data.mkdir(), self.app.mkdir()
+        if own:
+            make(self.save, b"OWN", (0, 1, 2))
+        self.own = tree(self.save)
+
+    def start(self, **env):
+        self.cut = False
+        r = subprocess.run([self.exe], cwd=self.root, env=dict(os.environ, **env), capture_output=True, text=True)
+        check(r.returncode in (0, 9), "exit %d: %s" % (r.returncode, r.stderr))
+        self.cut = r.returncode == 9
+        return r.stdout
+
+    def backups(self):
+        b = self.app / "user" / "save-backup"
+        return [tree(p) for p in sorted(b.iterdir()) if p.is_dir()] if b.exists() else []
+
+    def leftovers(self):
+        return [p.name for p in (self.app / "user").glob("save-incoming*")]
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        src, exe = Path(tmp) / "t.c", str(Path(tmp) / "t")
+        src.write_text(MAIN)
+        subprocess.run(["cc", "-std=gnu11", "-g", "-fsanitize=address,undefined", "-Wall", "-Werror", "-Wno-format-truncation", "-Wno-unused-result",
+                        '-DIMPORT_DATA="data"', '-DIMPORT_APP="app0"', "-I", str(ROOT / "host"), "-o", exe, str(src)], check=True)
+        new = Path(tmp) / "new"
+        make(new, b"NEW")
+        want = tree(new)
+        # every place a player's save comes from
+        for where in ("", "slots-of-a-dump", "nand/user/save/0000000000000000/FEDCBA9876543210FEDCBA9876543210/0400486024DEC000",
+                      "nand/user/save/account/AB/0400486024DEC000/0", "profile/save/00112233", "user/save/" + UID, "save/" + UID):
+            for own in (True, False):
+                c = Console(tmp, exe, own)
+                shutil.copytree(new, c.drop / where, dirs_exist_ok=True)
+                (c.drop / ".DS_Store").write_bytes(b"mac"), (c.drop / where / "._account.sav").write_bytes(b"mac")
+                if where.startswith("user"):   # (another Longshot's whole user folder: its working copy and backups are not its save)
+                    make(c.drop / "user" / "save-work" / UID, b"WORK"), make(c.drop / "user" / "save-backup" / "x", b"OLD")
+                said = c.start()
+                check(tree(c.save) == want, "%s: the new save is in place" % where)
+                check("Save imported: 2 slots" in said and ("save-backup" in said) == own, "%s: said so: %s" % (where, said))
+                check(c.backups() == ([c.own] if own else []), "%s: the old save kept whole" % where)
+                check(not c.drop.exists() and len(list((c.data / "imported-saves").iterdir())) == 1, "%s: taken once" % where)
+                check(not c.leftovers(), "%s: nothing left behind" % where)
+                (c.save / "slot_00" / "progress.sav").write_bytes(b"played on")
+                check(c.start() == "" and (c.save / "slot_00" / "progress.sav").read_bytes() == b"played on", "%s: play goes on" % where)
+        when = (c.save / "slot_01" / "progress.sav").stat().st_mtime
+        check(when == datetime.datetime(2026, 11, 19, 12, 30, 5, tzinfo=datetime.timezone.utc).timestamp(), "a slot has its save's date")
+        # nothing there, an empty folder, something else in it, the title folder's import-save
+        c = Console(tmp, exe)
+        check(c.start() == "" and tree(c.save) == c.own, "no folder: nothing happens")
+        c.drop.mkdir(), (c.drop / "readme.txt").write_text("x")
+        check(c.start() == "" and tree(c.save) == c.own and c.drop.exists(), "no save in it: nothing happens")
+        shutil.copytree(new, c.app / "import-save")
+        c.start()
+        check(tree(c.save) == want and c.backups() == [c.own], "taken from the title folder too")
+        # damaged ones, and two at once
+        def cut_caption(d): p = d / "slot_00" / "caption.sav"; p.write_bytes(p.read_bytes()[:-3])
+        def text_mode(d): p = d / "slot_01" / "caption.sav"; p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n"))
+        def short(d): p = d / "slot_01" / "caption.sav"; p.write_bytes(p.read_bytes()[:500])
+        def tiny(d): (d / "slot_01" / "caption.sav").write_bytes(b"\4\3")
+        def empty(d): (d / "slot_01" / "progress.sav").write_bytes(b"")
+        def huge(d): (d / "slot_01" / "progress.sav").write_bytes(bytes((4 << 20) + 1))
+        def missing(d): (d / "slot_01" / "progress.sav").unlink()
+        def link(d): p = d / "slot_01" / "progress.sav"; p.unlink(); p.symlink_to("/etc/passwd")
+        def two(d): make(d / "other", b"X"), [shutil.move(str(d / n), str(d / "one" / n)) for n in os.listdir(d) if n != "other" and ((d / "one").mkdir(exist_ok=True) or n != "one")]
+        for hurt in (cut_caption, text_mode, short, empty, huge, missing, link, two):
+            c = Console(tmp, exe)
+            shutil.copytree(new, c.drop)
+            hurt(c.drop)
+            said = c.start()
+            check("Save not imported" in said and tree(c.save) == c.own and c.drop.exists() and not c.backups() and not c.leftovers(),
+                  "%s: refused, nothing changed: %s" % (hurt.__name__, said))
+        c = Console(tmp, exe)
+        shutil.copytree(new, c.drop)
+        tiny(c.drop)
+        c.start()   # (a header too short to judge)
+        c = Console(tmp, exe)
+        shutil.copytree(new, c.drop / "a"), shutil.copytree(new, c.drop / "b")
+        c.start()
+        check(tree(c.save) == want, "the same save twice is one")
+        # slots alone: the player's settings stay; an unfinished write of the old save goes with it
+        c = Console(tmp, exe)
+        make(c.drop, b"NEW", loose=())
+        (c.app / "user" / "save-work").mkdir()
+        journal = c.app / "user" / "save-work" / (UID + ".journal")
+        journal.write_text("R option.sav\nE\n")
+        c.start()
+        check((c.save / "option.sav").read_bytes() == b"option.savOWN" and not (c.save / "slot_02").exists(), "slots alone keep the settings")
+        check(not journal.exists() and len(list((c.app / "user" / "save-backup").glob("*.journal"))) == 1, "the old save's unfinished write is not played over it")
+        # a disk that renames no folder; a drop folder that can't be moved
+        for env in ({"NODIR": "1"}, {"STAY": "1"}):
+            c = Console(tmp, exe)
+            shutil.copytree(new, c.drop)
+            said = c.start(**env)
+            check("Save imported" in said and tree(c.save) == want and c.backups() == [c.own] and not c.leftovers(), "%s: imported: %s" % (env, said))
+            (c.save / "slot_00" / "progress.sav").write_bytes(b"played on")
+            check(c.start(**env) == "" and (c.save / "slot_00" / "progress.sav").read_bytes() == b"played on", "%s: not taken twice" % env)
+            shutil.rmtree(c.drop, ignore_errors=True)
+            make(c.drop, b"THIRD")
+            c.start(**env)
+            check((c.save / "slot_00" / "progress.sav").read_bytes() == b"progress THIRD0", "%s: another one is" % env)
+        # a start cut at any step: the next one has the new save in place, and the old one is whole somewhere
+        cuts = 0
+        for own, with_journal, env in [(o, w, e) for o in (True, False) for w in (False, True) for e in ({}, {"NODIR": "1"}, {"STAY": "1"})]:
+            for sign in (1, -1):
+                n = 0
+                while True:
+                    n += 1
+                    c = Console(tmp, exe, own)
+                    shutil.copytree(new, c.drop)
+                    journal = c.app / "user" / "save-work" / (UID + ".journal")
+                    if with_journal:
+                        journal.parent.mkdir(parents=True)
+                        journal.write_text("E\n")
+                    c.start(CUT=str(sign * n), **env)
+                    if not c.cut:
+                        break
+                    cuts += 1
+                    c.start(**env)
+                    name = "cut at %d, own save %s, journal %s, %s" % (sign * n, own, with_journal, env)
+                    check(tree(c.save) == want, name + ": the new save is in place")
+                    check(not own or c.own in c.backups(), name + ": the old one is kept")
+                    check(not c.leftovers() and not journal.exists(), name + ": nothing left behind")
+                    (c.save / "slot_00" / "progress.sav").write_bytes(b"played on")
+                    c.start(**env)
+                    check((c.save / "slot_00" / "progress.sav").read_bytes() == b"played on", name + ": play goes on")
+                    shutil.rmtree(c.root)
+        check(cuts > 200, "cuts tried: %d" % cuts)
+    main_c = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
+    order = [main_c.index(s) for s in ("    hos_ps5_migrate_old_id();", "    hos_ps5_import_save();", "before anything writes there, --prepare-shaders too")]
+    check(order == sorted(order), "before anything opens the saves, after an old title's are brought over")
+    if bad:
+        raise SystemExit("FAIL: %d" % len(bad))
+    print("PASS: a dropped save is found, checked, put in place of the old one, which is kept, and taken once")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

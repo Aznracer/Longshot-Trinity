@@ -42,6 +42,18 @@ The console prepares the game's shaders at the first start, about an hour. The b
 Settings are lines in `longshot_env.txt` in the title folder. The builder writes a careful set (1080p, textures up to 1024); the
 4K, 120 Hz setup Trinity is played with is in [`ps5/settings`](ps5/settings/README.md).
 
+### Bringing your save
+
+From an emulator, a PC version of Longshot or Hookshot, another Longshot on the PS5, or a dump of your own console's save (v0.8.88
+on):
+
+- **With the builder:** press **Import a save**, and choose one it found on your computer, a folder or a `.zip`. Then start the game.
+- **By hand:** copy the save's folder into `/data/longshottrinity/import-save/` on the console, over FTP in binary mode. Any folder
+  above it does too, such as the emulator's. Then start the game.
+
+Close the game before you copy. At its next start it checks the save, puts it in and says so on the screen. It replaces the slots
+you had: your old save is kept whole in `user/save-backup/`. To go back, put that folder in `import-save` the same way.
+
 ### Lossless Scaling frame generation
 
 Optional, and it needs your own copy of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/): its
@@ -57,7 +69,7 @@ Without the file, MihawkGen makes the frames.
 
 **Never share the folder the builder makes:** it is made from your game.
 
-**Back up `user/` in the title folder before you update:** it holds your saves.
+**Back up `user/` in the title folder before you update:** it holds your saves. The builder's **Back up my saves** copies them.
 
 More: [the PS5 port](docs/PS5.md), [the port's working notes](ps5/README.md), and
 [Longshot Plus's own page](docs/plus/README.md) ([Español](docs/plus/README_ES.md)).

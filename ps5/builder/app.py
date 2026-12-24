@@ -1,5 +1,5 @@
 """Longshot Trinity Builder, the window."""
-import ftplib
+import importlib.util
 import os
 import signal
 import subprocess
@@ -8,9 +8,12 @@ import sys
 from PyQt6.QtCore import QSettings, Qt, QThread, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QFont, QIcon, QPixmap, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                             QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("saves", os.path.join(HERE, "saves.py"))   # (by its path: python -I)
+saves = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(saves)
 PIPELINE = os.environ.get("LONGSHOT_PS5_PIPELINE", os.path.join(HERE, "pipeline.py"))
 STEPS = ["Reading the game's program", "Translating the game's code", "Compiling for the console", "Linking", "Making the title folder",
          "Listing the game's shaders"]
@@ -123,69 +126,38 @@ class Sender(QThread):
     def run(self):
         try:
             title = os.path.basename(self.folder.rstrip("/\\"))
-            files = []
-            for base, _, names in os.walk(self.folder):
-                for n in names:
-                    p = os.path.join(base, n)
-                    files.append((p, os.path.relpath(p, self.folder).replace(os.sep, "/")))
-            files.sort(key=lambda f: (f in ("eboot.bin", "sce_sys/param.json"), f))
-            total = sum(os.path.getsize(p) for p, _ in files)
-            sent = 0
-            ftp = None
-            payload_ports = {7070, 9020, 9021, 9090}
-            candidates = [] if self.port in payload_ports else [self.port]
-            for cand in (2121, 1337):
-                if cand not in candidates:
-                    candidates.append(cand)
-            last_err = None
-            for cand in candidates:
-                try:
-                    c = ftplib.FTP()
-                    c.connect(self.host, cand, timeout=5)
-                    c.login()
-                    ftp = c
-                    if cand != self.port:
-                        self.said.emit(f"Connected via auto-detected FTP port {cand}…")
-                    break
-                except Exception as exc:
-                    last_err = exc
-            if ftp is None:
-                if self.port in payload_ports:
-                    raise ConnectionError(
-                        f"Port {self.port} is a payload receiver, not an FTP server. "
-                        f"Enable FTP Server in etaHEN / Itemzflow / Prospero Mgr (or inject ftpsrv.elf) "
-                        f"so port 2121 or 1337 is active."
-                    )
-                raise last_err
-            ftp.voidcmd("TYPE I")
-            root = "/data/homebrew/" + title
-
-            def mkdirs(path):
-                at = ""
-                for part in path.strip("/").split("/"):
-                    at += "/" + part
-                    try:
-                        ftp.mkd(at)
-                    except ftplib.all_errors:
-                        pass
-            mkdirs(root)
-            for path, rel in files:
-                if "/" in rel:
-                    mkdirs(root + "/" + rel.rsplit("/", 1))
-                self.said.emit("sending " + rel)
-                with open(path, "rb") as f:
-                    def block(b):
-                        nonlocal sent
-                        sent += len(b)
-                        self.progress.emit(sent >> 10, max(1, total >> 10))
-                    ftp.storbinary("STOR " + root + "/" + rel, f, blocksize=1 << 20, callback=block)
-            try:
-                ftp.quit()
-            except ftplib.all_errors:
-                pass
+            ftp = saves.console.connect(self.host, self.port, self.said.emit)
+            saves.console.send_folder(ftp, self.folder, "/data/homebrew/" + title, ("eboot.bin", "sce_sys/param.json"),
+                                      lambda sent, total: self.progress.emit(sent >> 10, max(1, total >> 10)), self.said.emit)
+            saves.console.close(ftp)
             self.ended.emit("")
         except Exception as e:
             self.ended.emit("%s: %s" % (type(e).__name__, e))
+
+
+class SaveJob(QThread):
+    """A save sent to the console, or its saves copied here (saves.py)"""
+    said = pyqtSignal(str)
+    ended = pyqtSignal(bool, str)
+
+    def __init__(self, what, path, host, port):
+        super().__init__()
+        self.what, self.path, self.host, self.port = what, path, host, port
+
+    def run(self):
+        try:
+            if self.what == "import":
+                n = saves.import_save(self.path, self.host, self.port, self.said.emit)
+                self.ended.emit(True, "The save is on the console (%d slot%s).\n\nStart Longshot Trinity to finish: close it first if it is "
+                                      "running. It keeps your old save in user/save-backup. This needs Longshot Trinity v0.8.88 or later "
+                                      "on the console." % (n, "" if n == 1 else "s"))
+            else:
+                folder, n = saves.backup(self.path, self.host, self.port, self.said.emit)
+                self.ended.emit(True, "Your saves are backed up (%d slot%s) in:\n\n%s" % (n, "" if n == 1 else "s", folder))
+        except saves.Fail as e:
+            self.ended.emit(False, str(e))
+        except Exception as e:
+            self.ended.emit(False, "%s: %s\n\nIs the console on, with its FTP server running, at this address and port?" % (type(e).__name__, e))
 
 
 def _builder_version():
@@ -218,6 +190,7 @@ class Window(QWidget):
         self.settings = QSettings("PS5_Longshot", "Builder")
         self.proc = None
         self.sender = None
+        self.save_job = None
         self.built = ""
         self.stopping = False
         self.error = ""
@@ -400,6 +373,20 @@ class Window(QWidget):
         ftp_box.setSpacing(8)
         ftp_box.addLayout(send_row)
         ftp_box.addWidget(self.send_note)
+        self.save_in = QPushButton("Import a save…")
+        self.save_in.setToolTip("A save from an emulator, a PC version, another Longshot or a dump of your own console, sent to the PS5. "
+                                "The game takes it in at its next start and keeps the save there was.")
+        self.save_in.clicked.connect(self.choose_save)
+        self.save_out = QPushButton("Back up my saves…")
+        self.save_out.setToolTip("Copies the saves from the PS5 to a folder on this computer.")
+        self.save_out.clicked.connect(self.back_up_saves)
+        save_row = QHBoxLayout()
+        save_row.setSpacing(10)
+        save_row.addWidget(lbl("Game saves"))
+        save_row.addWidget(self.save_in)
+        save_row.addWidget(self.save_out)
+        save_row.addStretch(1)
+        ftp_box.addLayout(save_row)
 
         box = QVBoxLayout(self)
         box.setContentsMargins(18, 16, 18, 16)
@@ -577,13 +564,70 @@ class Window(QWidget):
             self.fail(getattr(self, "error", "") or "The build stopped (exit %d). Check the build log for details." % code)
         self.error = ""
 
-    def start_send(self):
+    def console_address(self):
         host = self.ps5.text().strip()
         if not host:
             QMessageBox.warning(self, "No address", "Type the console's address: its IP on your network.")
-            return
+            return None
         self.settings.setValue("ps5", host)
         self.settings.setValue("port", self.port.value())
+        return host
+
+    def choose_save(self):
+        """What is on this computer first, then a folder or a .zip"""
+        menu = QMenu(self)
+        for name, path in saves.on_this_computer()[:12]:
+            n = len(saves.slots(path))
+            action = menu.addAction("%s: %d slot%s" % (name, n, "" if n == 1 else "s"))
+            action.setToolTip(path)
+            action.triggered.connect(lambda _, p=path: self.start_save("import", p))
+        menu.setToolTipsVisible(True)
+        if not menu.isEmpty():
+            menu.addSeparator()
+        menu.addAction("Choose a folder…").triggered.connect(self.pick_save_folder)
+        menu.addAction("Choose a .zip…").triggered.connect(self.pick_save_zip)
+        menu.exec(self.save_in.mapToGlobal(self.save_in.rect().bottomLeft()))
+
+    def pick_save_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "The save's folder, or any folder above it", os.path.expanduser("~"))
+        if path:
+            self.start_save("import", path)
+
+    def pick_save_zip(self):
+        path, _ = QFileDialog.getOpenFileName(self, "A .zip with the save", os.path.expanduser("~"), "Zip files (*.zip)")
+        if path:
+            self.start_save("import", path)
+
+    def back_up_saves(self):
+        path = QFileDialog.getExistingDirectory(self, "Where to keep the copy", os.path.expanduser("~"))
+        if path:
+            self.start_save("backup", path)
+
+    def start_save(self, what, path):
+        host = self.console_address()
+        if not host:
+            return
+        self.save_in.setEnabled(False)
+        self.save_out.setEnabled(False)
+        self.status.setStyleSheet("color: #58A6FF; font-weight: 600;")
+        self.status.setText("Sending the save to the console…" if what == "import" else "Copying the saves from the console…")
+        self.save_job = SaveJob(what, path, host, self.port.value())
+        self.save_job.said.connect(self.log.appendPlainText)
+        self.save_job.ended.connect(lambda ok, text: self.save_ended(what, ok, text))
+        self.save_job.start()
+
+    def save_ended(self, what, ok, text):
+        self.save_in.setEnabled(True)
+        self.save_out.setEnabled(True)
+        done, not_done = ("Save sent", "Save not sent") if what == "import" else ("Saves backed up", "Saves not backed up")
+        self.status.setStyleSheet("color: %s; font-weight: 600;" % ("#3FB950" if ok else "#F85149"))
+        self.status.setText(done + (": start the game to finish." if what == "import" else ".") if ok else not_done + ".")
+        (QMessageBox.information if ok else QMessageBox.warning)(self, done if ok else not_done, text)
+
+    def start_send(self):
+        host = self.console_address()
+        if not host:
+            return
         self.send.setEnabled(False)
         self.go.setEnabled(False)
         self.status.setStyleSheet("color: #58A6FF; font-weight: 600;")
@@ -613,6 +657,8 @@ class Window(QWidget):
                 return
             self.proc.stop()
             self.proc.wait(5000)
+        if self.save_job and self.save_job.isRunning():   # (a few seconds: let it end)
+            self.save_job.wait(90000)
         e.accept()
 
 

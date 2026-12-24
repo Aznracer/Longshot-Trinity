@@ -1,0 +1,352 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Aznracer (Longshot Trinity) */
+/* PS5: a save brought from somewhere else, taken in at the next start (Longshot Trinity v0.8.88).
+ *
+ * The player puts the save, as it is, in /data/longshottrinity/import-save (or import-save in the title folder): the save folder
+ * itself, or any folder above it: an emulator's, another Longshot's user/, a dump. The builder's Import save sends it there too.
+ * At the start, before anything of the game opens a file:
+ *  - the save is looked for in there: the folder with slot_NN/progress.sav. Two different ones are not chosen between;
+ *  - its files are checked (each slot whole, none empty or over 4 MB, a picture as long as its header says: an upload that was cut,
+ *    or sent as text, is not taken) and copied beside the saves;
+ *  - the drop folder is moved to imported-saves/<time>, so it is taken once;
+ *  - the save there was is moved to user/save-backup/<time>, whole, and the new one put in its place. A settings or account
+ *    file the new one lacks is the old one's.
+ * What the game has is changed last, by moves: anything that fails leaves it as it was, and a start cut on the way is
+ * finished by the next one. A slot's file time is made the date in its picture's header, since the game's newest save is
+ * found by it and FTP gives every file the upload's. Says what it did on the screen. */
+#include <dirent.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef IMPORT_DATA   /* (the test's own folders) */
+#define IMPORT_DATA "/data/longshottrinity"
+#define IMPORT_APP "/app0"
+#endif
+#define SAVES IMPORT_APP "/user"
+#define UID_NAME "5a3c9e1f0b7d24680000000000000001"   /* (host/nn_applet.c user_uid) */
+#define TARGET SAVES "/save/" UID_NAME
+#define JOURNAL SAVES "/save-work/" UID_NAME ".journal"
+#define INCOMING SAVES "/save-incoming"
+#define WHOLE SAVES "/save-incoming.txt"   /* (there while INCOMING is whole and has not been put in place) */
+#define TAKEN SAVES "/save-imported.txt"
+#define PATH_CAP 1024
+#define FILE_CAP (4 << 20)
+
+void hos_ps5_notify(const char *text);   /* (host/ps5/win32_ps5.c) */
+
+static void tell(int screen, const char *fmt, ...) {
+    char text[1200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[ps5] import save: %s\n", text);
+    if (screen) hos_ps5_notify(text);
+}
+static int join(char *out, const char *a, const char *b) { return snprintf(out, PATH_CAP, "%s/%s", a, b) < PATH_CAP; }
+/* 'd' a folder, 'f' a file, 0 neither (a link is neither: it could lead anywhere) */
+static int kind(const char *p, struct stat *st) {
+    struct stat own;
+    if (!st) st = &own;
+    if (lstat(p, st) != 0) return 0;
+    return S_ISDIR(st->st_mode) ? 'd' : S_ISREG(st->st_mode) ? 'f' : 0;
+}
+static int is_slot(const char *n) {
+    if (strncmp(n, "slot_", 5)) return 0;
+    size_t i = 5;
+    while (n[i] >= '0' && n[i] <= '9') i++;
+    return !n[i] && (i == 7 || i == 8);
+}
+static void remove_tree(const char *p) {
+    if (kind(p, NULL) == 'd') {
+        DIR *d = opendir(p);
+        for (struct dirent *e; d && (e = readdir(d));) {
+            char c[PATH_CAP];
+            if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && join(c, p, e->d_name)) remove_tree(c);
+        }
+        if (d) closedir(d);
+        rmdir(p);
+    } else unlink(p);
+}
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+/* a whole file (NULL: not there, empty or too large to be a save) */
+static uint8_t *read_file(const char *p, size_t *n) {
+    struct stat st;
+    if (kind(p, &st) != 'f' || st.st_size <= 0 || st.st_size > FILE_CAP) return NULL;
+    FILE *f = fopen(p, "rb");
+    uint8_t *data = f ? malloc((size_t)st.st_size) : NULL;
+    if (data && fread(data, 1, (size_t)st.st_size, f) != (size_t)st.st_size) free(data), data = NULL;
+    if (f) fclose(f);
+    *n = (size_t)st.st_size;
+    return data;
+}
+static int write_file(const char *p, const uint8_t *data, size_t n) {
+    FILE *f = fopen(p, "wb");
+    if (!f) return 0;
+    const int whole = fwrite(data, 1, n, f) == n;
+    return (fclose(f) == 0) && whole;
+}
+/* a folder or file of the saves moved: a rename, or where the disk refuses one, a copy (whole, then the first one goes) */
+static int copy_tree(const char *from, const char *to) {
+    struct stat st;
+    const int k = kind(from, &st);
+    if (k == 'f') {
+        size_t n = 0;
+        uint8_t *data = read_file(from, &n);
+        const int ok = st.st_size == 0 ? write_file(to, (const uint8_t *)"", 0) : data && write_file(to, data, n);
+        free(data);
+        const struct timeval t[2] = {{st.st_mtime, 0}, {st.st_mtime, 0}};
+        if (ok) utimes(to, t);
+        return ok;
+    }
+    if (k != 'd' || mkdir(to, 0777) != 0) return 0;
+    DIR *d = opendir(from);
+    int ok = d != NULL;
+    for (struct dirent *e; ok && (e = readdir(d));) {
+        char a[PATH_CAP], b[PATH_CAP];
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) ok = join(a, from, e->d_name) && join(b, to, e->d_name) && copy_tree(a, b);
+    }
+    if (d) closedir(d);
+    return ok;
+}
+static int move(const char *from, const char *to) {
+    if (kind(to, NULL)) return errno = EEXIST, 0;
+    if (rename(from, to) == 0) return 1;
+    const int e = errno;
+    if (copy_tree(from, to)) return remove_tree(from), 1;
+    remove_tree(to);
+    errno = e;
+    return 0;
+}
+/* caption.sav (scripts/longshot_saves.py has its layout): the picture's length at 1392, up to the file's end. A file of another
+   layout is not judged */
+static int caption_whole(const uint8_t *c, size_t n) {
+    if (n < 4 || le32(c) != 0x01020304) return 1;
+    if (n < 1396) return 0;
+    if (le32(c + 540) != 1392) return 1;
+    return 1396 + (uint64_t)le32(c + 1392) == n;
+}
+/* the time the save was made, from its header's six date entries (key, value); 0: not read */
+static time_t caption_time(const uint8_t *c, size_t n) {
+    static const uint32_t keys[6] = {0x9811a3f7, 0xdfd840d3, 0xbd46f485, 0x23f3d75e, 0x27853bf7, 0x5ee50bed};
+    uint32_t v[6];
+    for (int k = 0; k < 6; k++) {
+        size_t i = 0;
+        while (i + 8 <= 1392 && i + 8 <= n && le32(c + i) != keys[k]) i++;
+        if (i + 8 > 1392 || i + 8 > n) return 0;
+        v[k] = le32(c + i + 4);
+    }
+    if (v[0] < 2020 || v[0] > 2100 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 60) return 0;
+    /* (days from the civil date: no time zone, the order is what counts) */
+    const int y = (int)v[0] - (v[1] <= 2), era = y / 400, yoe = y - era * 400;
+    const int doy = (153 * ((int)v[1] + (v[1] > 2 ? -3 : 9)) + 2) / 5 + (int)v[2] - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (time_t)(era * 146097LL + doe - 719468) * 86400 + v[3] * 3600 + v[4] * 60 + v[5];
+}
+
+static uint64_t mix(uint64_t h, const void *p, size_t n) {
+    for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ULL;
+    return h;
+}
+typedef struct { char path[PATH_CAP]; uint64_t id; int found, differ; } Search;
+
+/* the save in dir checked and, with to, copied there. The slots it has (0: not a whole save, why says what is wrong);
+   *id: what it holds, whatever the order the disk lists it in */
+static int take(const char *dir, const char *to, uint64_t *id, char *why, size_t cap) {
+    int slots = 0;
+    *id = 0;
+    DIR *d = opendir(dir);
+    if (!d) return snprintf(why, cap, "it can't be read"), 0;
+    int ok = !to || mkdir(to, 0777) == 0;
+    if (!ok) snprintf(why, cap, "there is no room, or the title's folder can't be written");
+    for (struct dirent *e; ok && (e = readdir(d));) {
+        const int slot = is_slot(e->d_name);
+        char from[PATH_CAP], out[PATH_CAP] = "";
+        if (!slot && strcmp(e->d_name, "account.sav") && strcmp(e->d_name, "option.sav")) continue;
+        if (!join(from, dir, e->d_name) || (to && !join(out, to, e->d_name)) || kind(from, NULL) != (slot ? 'd' : 'f')) {
+            snprintf(why, cap, "%s is not a save's", e->d_name), ok = 0;
+            break;
+        }
+        if (slot && to && mkdir(out, 0777) != 0) {
+            snprintf(why, cap, "there is no room, or the title's folder can't be written"), ok = 0;
+            break;
+        }
+        time_t when = 0;
+        for (int i = 0; ok && i < (slot ? 2 : 1); i++) {   /* (the picture first: it has the date) */
+            const char *name = i ? "progress.sav" : "caption.sav";
+            char f[PATH_CAP], g[PATH_CAP] = "";
+            if (slot ? !join(f, from, name) || (to && !join(g, out, name)) : (strcpy(f, from), strcpy(g, out), 0)) { ok = 0; break; }
+            struct stat st;
+            if (slot && !i && kind(f, &st) != 'f') continue;   /* (a slot without its picture: the game's own list copes) */
+            size_t n = 0;
+            uint8_t *data = read_file(f, &n);
+            const int caption = slot && !i;
+            if (!data || (caption && !caption_whole(data, n))) {
+                snprintf(why, cap, "%s%s%s is %s", e->d_name, slot ? "/" : "", slot ? name : "",
+                         kind(f, NULL) ? "cut or damaged: copy it again (over FTP, in binary mode)" : "missing");
+                ok = 0;
+            } else {
+                if (caption) when = caption_time(data, n);
+                uint64_t h = mix(0xcbf29ce484222325ULL, e->d_name, strlen(e->d_name));
+                *id += mix(mix(h, slot ? name : "", slot ? strlen(name) : 0), data, n);
+                if (to && !write_file(g, data, n)) snprintf(why, cap, "it could not be copied (is the console's disk full?)"), ok = 0;
+                if (to && ok) {
+                    lstat(f, &st);
+                    const struct timeval t[2] = {{when ? when : st.st_mtime, 0}, {when ? when : st.st_mtime, 0}};
+                    utimes(g, t);
+                }
+            }
+            free(data);
+        }
+        slots += ok && slot;
+    }
+    closedir(d);
+    if (ok && !slots) snprintf(why, cap, "it has no save slot");
+    return ok ? slots : 0;
+}
+
+/* every save folder under dir. Two that hold the same are one */
+static void search(const char *dir, int depth, Search *s, char *why, size_t cap) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    int here = 0;
+    for (struct dirent *e; !here && (e = readdir(d));) {
+        char p[PATH_CAP];
+        here = is_slot(e->d_name) && join(p, dir, e->d_name) && kind(p, NULL) == 'd';
+    }
+    if (here) {
+        uint64_t id = 0;
+        take(dir, NULL, &id, why, cap);
+        if (!s->found) snprintf(s->path, sizeof s->path, "%s", dir), s->id = id;
+        else if (s->id != id) s->differ = 1;
+        s->found++;
+    } else if (depth < 12) {
+        rewinddir(d);
+        for (struct dirent *e; (e = readdir(d));) {
+            char p[PATH_CAP];
+            /* (a Longshot's working copy and its backups are not its save) */
+            if (e->d_name[0] == '.' || !strcmp(e->d_name, "save-work") || !strcmp(e->d_name, "save-backup") || !strcmp(e->d_name, "save-incoming"))
+                continue;
+            if (join(p, dir, e->d_name) && kind(p, NULL) == 'd') search(p, depth + 1, s, why, cap);
+        }
+    }
+    closedir(d);
+}
+
+/* a file the new save has not, from the one there was */
+static void keep_old(const char *name) {
+    char from[PATH_CAP], to[PATH_CAP];
+    size_t n = 0;
+    join(from, TARGET, name), join(to, INCOMING, name);
+    if (kind(to, NULL)) return;
+    uint8_t *data = read_file(from, &n);
+    if (data && !write_file(to, data, n)) unlink(to);
+    free(data);
+}
+
+/* a name after the time for what goes in the folder a, a number after it where one is there */
+static void new_stamp(char *stamp, size_t cap, const char *a) {
+    const time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    strftime(stamp, cap, "%Y%m%d-%H%M%S", &tm);
+    const size_t len = strlen(stamp);
+    char p[PATH_CAP];
+    for (int i = 2; join(p, a, stamp) && kind(p, NULL) && i < 1000; i++) snprintf(stamp + len, cap - len, "-%d", i);
+}
+
+/* INCOMING, whole, put in the saves' place, the save there is moved to its backup first. 1 when done; 0: as it was */
+static int put_in_place(void) {
+    char stamp[40], backup[PATH_CAP], j[PATH_CAP];
+    mkdir(SAVES "/save-backup", 0777);
+    new_stamp(stamp, sizeof stamp, SAVES "/save-backup");
+    snprintf(backup, sizeof backup, SAVES "/save-backup/%s", stamp);
+    snprintf(j, sizeof j, SAVES "/save-backup/%s.journal", stamp);
+    const int had = kind(TARGET, NULL) == 'd', journal = kind(JOURNAL, NULL) == 'f';
+    /* (a write of the old save a kill cut, which the next mount would finish, over the new one: it goes with the old one) */
+    int moved_journal = 0, moved_save = 0, back = 1;
+    int ok = !journal || (moved_journal = move(JOURNAL, j));
+    ok = ok && (!had || (moved_save = move(TARGET, backup)));
+    if (ok && rename(INCOMING, TARGET) != 0) {
+        const int e = errno;
+        ok = copy_tree(INCOMING, TARGET);
+        if (!ok) remove_tree(TARGET), errno = e;
+    }
+    const int e = errno;
+    if (!ok) {
+        if (moved_save) back = move(backup, TARGET);
+        if (moved_journal && back) move(j, JOURNAL);
+        if (!back) tell(1, "Save not imported (%s). Your own save is in user/save-backup/%s: move it back to user/save/" UID_NAME ".", strerror(e), stamp);
+        else tell(1, "Save not imported (%s). Your own save is unchanged.", strerror(e));
+        errno = e;
+        return 0;
+    }
+    unlink(WHOLE);
+    remove_tree(INCOMING);
+    int slots = 0;
+    DIR *d = opendir(TARGET);
+    for (struct dirent *f; d && (f = readdir(d));) slots += is_slot(f->d_name);
+    if (d) closedir(d);
+    tell(1, "Save imported: %d slot%s.%s%s", slots, slots == 1 ? "" : "s", had ? " Your old save is kept in user/save-backup/" : "", had ? stamp : "");
+    return 1;
+}
+
+/* the save in drop_parent's import-save. 0: none to take; 1: there is one, taken in or refused (it is said which) */
+static int import_from(const char *drop_parent) {
+    char drop[PATH_CAP], why[300] = "", stamp[40], p[PATH_CAP], q[PATH_CAP];
+    join(drop, drop_parent, "import-save");
+    if (kind(drop, NULL) != 'd') return 0;
+    Search s = {0};
+    search(drop, 0, &s, why, sizeof why);
+    if (!s.found) return tell(0, "%s holds no save (a folder with slot_00 and the like)", drop), 0;
+    if (s.differ) return tell(1, "Save not imported: %s holds more than one save. Leave only the one you want there.", drop), 1;
+    char id[32], was[32] = "";
+    snprintf(id, sizeof id, "%016llx", (unsigned long long)s.id);
+    FILE *f = fopen(TAKEN, "r");
+    if (f) { if (!fgets(was, sizeof was, f)) was[0] = 0; fclose(f); }
+    if (!strcmp(id, was)) return tell(0, "%s was taken in already and could not be moved away: left alone", drop), 0;
+
+    unlink(WHOLE);
+    remove_tree(INCOMING);
+    mkdir(SAVES, 0777), mkdir(SAVES "/save", 0777);
+    uint64_t again = 0;
+    if (!take(s.path, INCOMING, &again, why, sizeof why)) {
+        remove_tree(INCOMING);
+        return tell(1, "Save not imported: %s. Your own save is unchanged.", why), 1;
+    }
+    keep_old("account.sav"), keep_old("option.sav");
+    join(p, drop_parent, "imported-saves"), mkdir(p, 0777);
+    new_stamp(stamp, sizeof stamp, p);
+    join(q, p, stamp);
+    int ok = write_file(WHOLE, (const uint8_t *)id, strlen(id)), away = 0;
+    if (ok && !(away = rename(drop, q) == 0)) {   /* (remembered instead, or it would be taken again over what is played from here) */
+        fprintf(stderr, "[ps5] import save: %s not moved away (%s)\n", drop, strerror(errno));
+        ok = write_file(TAKEN, (const uint8_t *)id, strlen(id));
+    }
+    if (!ok) {
+        unlink(WHOLE), remove_tree(INCOMING);
+        return tell(1, "Save not imported: the console's folders can't be written. Your own save is unchanged."), 1;
+    }
+    if (away) unlink(TAKEN);
+    if (!put_in_place()) {   /* (the drop folder as it was, for another try at the next start) */
+        unlink(WHOLE), remove_tree(INCOMING);
+        if (away) rename(q, drop);
+        else unlink(TAKEN);
+    }
+    return 1;
+}
+
+void hos_ps5_import_save(void) {
+    if (import_from(IMPORT_DATA) || import_from(IMPORT_APP)) return;
+    /* (the last start was cut with a save on its way in, its drop folder moved already: finished now) */
+    if (kind(WHOLE, NULL) == 'f' && kind(INCOMING, NULL) == 'd' && !put_in_place()) return;
+    if (kind(WHOLE, NULL) || kind(INCOMING, NULL)) unlink(WHOLE), remove_tree(INCOMING);
+}

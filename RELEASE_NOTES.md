@@ -1,8 +1,9 @@
-# v0.8.87
-**New since v0.8.86**
-- Slightly faster in heavy places like Hyrule Field (about 1%): the next frame starts sooner after the GPU finishes the last one
-- Windows builder: Trinity's own name and icon
-- Preparing shaders in the builder is easier: it sets up what it needs by itself, on Windows and Mac, and checks that before the long build starts. Apple Silicon Macs no longer need Rosetta
+# v0.8.88
+**New since v0.8.87**
+- Bringing your save is easier: press **Import a save** in the builder (it finds emulator saves on your computer, or takes a folder or a .zip), or copy the save into `/data/longshottrinity/import-save` on the PS5. The game takes it in at its next start and keeps your old save
+- **Back up my saves** in the builder copies the saves from the PS5 to your computer
+- Fixed: **Send to PS5** in the builder stopped at the first file in a folder. Now it sends the whole title folder
+- For Lossless Scaling frame generation, put your own `Lossless.dll` in `/data/longshottrinity/lossless/`, then choose it under **Frame generation by** in the menu. It isn't included
 
 **Builders** (you need your own copy of the game)
 - Windows: the windows-x64 zip

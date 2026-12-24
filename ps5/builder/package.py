@@ -8,7 +8,7 @@ make_kit.py or build_kit.sh) and the PS5_Vulkan submodule's sources. What goes i
 
     LongshotTrinityBuilder/
       LongshotTrinityBuilder.exe | longshot-trinity-builder    the start (Windows: launcher.c; Linux: a shell script, the AppImage's AppRun)
-      app/                      the window and the build (app.py, pipeline.py)
+      app/                      the window and the build (app.py, pipeline.py, saves.py)
       python/                   CPython (python-build-standalone) with PyQt6
       tools/                    clang, ld.lld and llvm-nm (llvm-mingw's LLVM, whose clang has the PS5's target), ps5-native-tool
                                 and longshot-builder (upstream's builder: it reads the game file and translates it)
@@ -273,8 +273,9 @@ def stage(system, a):
 
     # ---- the window, the build, the kit, the system's own programs ----
     os.makedirs(os.path.join(top, "app"))
-    for f in ("app.py", "pipeline.py", "shader_lists.py"):
+    for f in ("app.py", "pipeline.py", "shader_lists.py", "console.py", "saves.py"):
         shutil.copy2(os.path.join(HERE, f), os.path.join(top, "app", f))
+    shutil.copy2(os.path.join(ROOT, "scripts", "longshot_saves.py"), os.path.join(top, "app", "longshot_saves.py"))   # (saves.py's)
     shutil.copy2(os.path.join(ROOT, "ps5", "sce_sys", "icon0.png"), os.path.join(top, "app", "longshot.png"))
     shutil.copytree(a.kit, os.path.join(top, "kit"))
     if a.prep:   # (the shader preparation built apart from the kit: prep_linux.sh --pack)
