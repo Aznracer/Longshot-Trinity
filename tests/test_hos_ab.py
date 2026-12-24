@@ -313,9 +313,44 @@ static void sums(void) {
     CHECK(first && !strstr(first + 1, "ab: HOS_COLLECT_WIDE=0 against"));
 }
 
+/* (Longshot Trinity v0.8.87) up to four values in one run */
+static void several(void) {
+    step = "several values";
+    const char *bad[] = {"HOS_A=1+", "HOS_A=1+HOS_B", "+HOS_A=1", "HOS_A=1+HOS_B=2+HOS_C=3+HOS_D=4+HOS_E=5", "HOS_A=1+HOS_B=x,3,20", "HOS_A=1,3,20+HOS_B=2"};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        ab_reset();
+        CHECK(!hos_ab_setup(bad[i], T0));
+    }
+    ab_reset();
+    CHECK(hos_ab_setup("HOS_KICK=1+HOS_KICK=2+HOS_PART=5,3,20", T0));
+    CHECK(ab.more == 2 && ab.period == S(3) && ab.warm == S(20));
+    for (int ms = 0; ms <= 80000; ms += 100) {
+        at(ms / 1000.0);
+        const int side = ms < 20000 ? -1 : (ms - 20000) / 3000 % 4;
+        CHECK(hos_ab_side() == side);
+        CHECK(hos_driver_switch("HOS_KICK", 0) == (side == 1 ? 1 : side == 2 ? 2 : 0));
+        CHECK(hos_ab_value("HOS_PART", 1) == (side == 3 ? 5 : 1));
+        CHECK(hos_ab_value("HOS_OTHER", 9) == 9);
+    }
+    CHECK(hos_ab_frame(T0 + S(26.4), T0 + S(26.42)) == 2 && hos_ab_frame(T0 + S(25.99), T0 + S(26.01)) == 2 + 4);
+    CHECK(hos_ab_frame(T0 + S(29.4), T0 + S(29.42)) == 3 && hos_ab_frame(T0 + S(32.1), T0 + S(32.12)) == 0 + 4);
+    memset(ab_frames, 0, sizeof ab_frames), memset(ab_ns, 0, sizeof ab_ns), ab_last_present = 0;
+    for (fake_now = T0; fake_now < T0 + S(80);) {   /* (20 ms frames, 19 on side 2) */
+        fake_now += ab_side_at(&ab, fake_now) == 2 ? S(0.019) : S(0.020);
+        hos_ab_present();
+    }
+    char line[768];
+    hos_ab_summary(line, sizeof line);
+    printf("%s\n", line);
+    CHECK(strstr(line, "ab: 4 ways, 3.0 s each in turn after 20 s: as set "));
+    CHECK(strstr(line, "HOS_KICK=2 ") && strstr(line, "19.000 ms (52.6 fps), -5.00 % frame time; HOS_PART=5 "));
+    CHECK(!strstr(line, "never read"));
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "main";
     if (!strcmp(mode, "main")) {
+        several();
         parser();
         schedule();
         frames();
@@ -331,15 +366,22 @@ int main(int argc, char **argv) {
 # (each must make the fixture fail)
 BROKEN_C = [
     ("warm-up ignored", "t < p->t0 + p->warm) return -1;", "t < p->t0) return -1;"),
-    ("sides swapped", "/ p->period) & 1);", "/ p->period) & 1) ^ 1;"),
-    ("no settle after a flip", "to_ns - start < AB_SETTLE_NS ? 2 : 0", "to_ns - start < 0 ? 2 : 0"),
+    ("sides swapped", "/ p->period) % (2 + p->more));", "/ p->period) % (2 + p->more)) ^ 1;"),
+    ("no settle after a flip", "to_ns - start < AB_SETTLE_NS ? 2", "to_ns - start < 0 ? 2"),
     ("a frame across a flip not a transition", "from_ns < start || ", ""),
-    ("the name not checked", "return (e & 1) && side == 1 ? ab.value : normal;", "return side == 1 ? ab.value : normal;"),
+    ("the name not checked", "return side > 0 && (e >> (side - 1) & 1) ? ab_value(&ab, side) : normal;", "return side > 0 ? ab_value(&ab, side) : normal;"),
     ("a period of 0 accepted", "ab_seconds(f[1], len[1], 1, 3600,", "ab_seconds(f[1], len[1], 0, 3600,"),
     ("a value that is no number accepted", "|| end != b + len[0] ||", "||"),
 ]
 # (the switches wired to hos_ab_value, one a line in name order, each with why a flip between two of its reads is safe)
 WIRED = {
+    # (each reads its switch at a recording's start, or a draw's, and keeps nothing across: their own tests have the flips)
+    "RX_VK_CMD_FAST": "gpu/vk/vk_draw.cpp",
+    "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
+    "RX_VK_PIPE_FAST": "gpu/vk/vk_draw.cpp",
+    "RX_VK_PUSH_WORDS_BULK": "gpu/vk/vk_draw.cpp",
+    "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",
+    "RX_VK_SPAN_HEAT_PLAIN": "gpu/vk/vk_draw.cpp",
     # (read at each walk of the write marks; the pages found, their order and the marks cleared are the same either way)
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
     # (read once at each f_808226e0 entry (iy == 0); the host kernel writes the exact same heightfield and Hi-Z pyramid bits

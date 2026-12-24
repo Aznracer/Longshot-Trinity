@@ -15,7 +15,11 @@
    The frame trace (RX_VK_FRAME_TRACE) gets each frame's side as its ab_side column (MkwVkHost.ab_frame): -1 outside the A/B,
    0 or 1, and 2 or 3 for that side's frames in a transition (a flip inside the frame, or less than AB_SETTLE_NS before its
    end), which scripts/perf.py ab leaves out. The host also sums the presents' intervals by side (rx_nvn_present) and logs
-   the sums at the end of the run (hos_close_finish): "ab: ...". docs/dev/developing.md, "An A/B within one run". */
+   the sums at the end of the run (hos_close_finish): "ab: ...". docs/dev/developing.md, "An A/B within one run".
+
+   (Longshot Trinity v0.8.87) Up to four values in one run: HOS_AB=<switch>=<value>+<switch>=<value>...[,<seconds>[,<warm-up>]].
+   Side 0 is every switch as set, side k the k-th value alone, one period each in turn; a transition is its side + the sides'
+   number. A console's run takes the player ten minutes, and each is worth more than one answer. */
 #include "hos.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -32,20 +36,23 @@ void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c: the thre
 
 int hos_ab_side_now = -1;   /* (hos_ab_side: written by the A/B's thread alone) */
 
+#define AB_ALSO 3
 typedef struct AbPlan {
     int on, value;
     char name[64];
+    int more;   /* (the values past the first: sides 2 to 1 + more) */
+    struct { char name[64]; int value; } also[AB_ALSO];
     int64_t t0, warm, period;   /* (ns: the start, the warm-up, a period) */
     double period_s, warm_s;
 } AbPlan;
 /* (set before the game's threads start, by hos_ab_start on the main thread, and not changed after: read without a lock) */
 static AbPlan ab;
 static int ab_read;   /* (a reader named the switch during the A/B: hos_ab_value_at) */
-/* the names hos_ab_value_at has seen, by the literal's address: (address << 1) | 1 when it names the A/B's switch. One word a
+/* the names hos_ab_value_at has seen, by the literal's address: (address << 4) | a bit for each side it names. One word a
    slot, so a slot read is whole; a slot two names share is looked up again with strcmp, and nothing else is lost */
 static uintptr_t ab_seen[16];
 static int64_t ab_last_present;
-static int64_t ab_frames[4], ab_ns[4];   /* (the host's presents by hos_ab_frame's answer: 0, 1, 2, 3) */
+static int64_t ab_frames[2 * (2 + AB_ALSO)], ab_ns[2 * (2 + AB_ALSO)];   /* (the host's presents by hos_ab_frame's answer) */
 static int ab_ended;
 
 /* ---- the plan: HOS_AB's text read; 0 and a log line saying what is wrong, the run without an A/B */
@@ -111,10 +118,30 @@ static int ab_parse(const char *text, AbPlan *p) {
     return 1;
 }
 
+/* the same with more than one value: the first with the seconds, then each other */
+static int ab_parse_all(const char *text, AbPlan *p) {
+    const char *plus = strchr(text, '+'), *tail = strchr(text, ',');
+    if (!plus || (tail && tail < plus)) return ab_parse(text, p);
+    char one[160];
+    if ((size_t)snprintf(one, sizeof one, "%.*s%s", (int)(plus - text), text, tail ? tail : "") >= sizeof one || !ab_parse(one, p)) return 0;
+    while (plus && (!tail || plus < tail)) {
+        const char *next = strchr(plus + 1, '+'), *end = next && (!tail || next < tail) ? next : tail ? tail : plus + strlen(plus);
+        AbPlan q;
+        if (p->more == AB_ALSO) return hos_log("ab: HOS_AB=%.120s: more than %d values: no A/B in this run", text, 1 + AB_ALSO), 0;
+        if ((size_t)snprintf(one, sizeof one, "%.*s", (int)(end - plus - 1), plus + 1) >= sizeof one || !ab_parse(one, &q)) return 0;
+        memcpy(p->also[p->more].name, q.name, sizeof q.name);
+        p->also[p->more++].value = q.value;
+        plus = end == next ? next : NULL;
+    }
+    return 1;
+}
+static const char *ab_name(const AbPlan *p, int side) { return side < 2 ? p->name : p->also[side - 2].name; }
+static int ab_value(const AbPlan *p, int side) { return side < 2 ? p->value : p->also[side - 2].value; }
+
 /* ---- the schedule: periods of p->period from the warm-up's end, side 0 first */
 static int ab_side_at(const AbPlan *p, int64_t t) {
     if (!__atomic_load_n(&p->on, __ATOMIC_ACQUIRE) || t < p->t0 + p->warm) return -1;
-    return (int)(((t - p->t0 - p->warm) / p->period) & 1);
+    return (int)(((t - p->t0 - p->warm) / p->period) % (2 + p->more));
 }
 static int64_t ab_period_start(const AbPlan *p, int64_t t) {   /* (t at or after the warm-up's end) */
     return p->t0 + p->warm + (t - p->t0 - p->warm) / p->period * p->period;
@@ -125,7 +152,7 @@ int hos_ab_frame(int64_t from_ns, int64_t to_ns) {
     const int side = ab_side_at(&ab, to_ns);
     if (side < 0) return -1;
     const int64_t start = ab_period_start(&ab, to_ns);
-    return side + (from_ns < start || to_ns - start < AB_SETTLE_NS ? 2 : 0);
+    return side + (from_ns < start || to_ns - start < AB_SETTLE_NS ? 2 + ab.more : 0);
 }
 /* the side at now made the one hos_ab_side says; the time of the next change */
 static int64_t hos_ab_tick(int64_t now) {
@@ -141,7 +168,7 @@ static int64_t hos_ab_tick(int64_t now) {
 /* the A/B set up from text, the warm-up counted from now (1), or none (0: no text, or a line said what is wrong) */
 static int hos_ab_setup(const char *text, int64_t now) {
     AbPlan p;
-    if (!text || !*text || !ab_parse(text, &p)) return 0;
+    if (!text || !*text || !ab_parse_all(text, &p)) return 0;
     p.t0 = now;
     ab = p;
     __atomic_store_n(&ab.on, 1, __ATOMIC_RELEASE);   /* (the plan whole before a thread that reads it sees it on) */
@@ -149,6 +176,7 @@ static int hos_ab_setup(const char *text, int64_t now) {
     hos_log("ab: HOS_AB: after %.0f s of warm-up, %s alternates every %.1f s between its normal value (side 0, first) and %d "
             "(side 1); the frame trace (RX_VK_FRAME_TRACE) has each frame's side in its ab_side column (scripts/perf.py ab)",
             ab.warm_s, ab.name, ab.period_s, ab.value);
+    for (int s = 2; s < 2 + ab.more; s++) hos_log("ab: HOS_AB: and side %d: %s %d alone", s, ab_name(&ab, s), ab_value(&ab, s));
     return 1;
 }
 
@@ -157,14 +185,17 @@ int hos_ab_value_at(const char *name, int normal, int side) {
     const uintptr_t p = (uintptr_t)name;
     uintptr_t *slot = &ab_seen[(p ^ p >> 5 ^ p >> 11) & 15];
     uintptr_t e = __atomic_load_n(slot, __ATOMIC_RELAXED);
-    if (e >> 1 != p) {   /* (a name not seen yet: once a call site, or after another took the slot) */
-        const int match = !strcmp(name, ab.name);
-        if (match) __atomic_store_n(&ab_read, 1, __ATOMIC_RELAXED);
-        e = p << 1 | (uintptr_t)match;
+    if (e >> 4 != p) {   /* (a name not seen yet: once a call site, or after another took the slot) */
+        int match = !strcmp(name, ab.name);
+        for (int s = 2; s < 2 + ab.more; s++) match |= !strcmp(name, ab_name(&ab, s)) << (s - 1);
+        if (match) __atomic_or_fetch(&ab_read, match, __ATOMIC_RELAXED);
+        e = p << 4 | (uintptr_t)match;
         __atomic_store_n(slot, e, __ATOMIC_RELAXED);
     }
-    return (e & 1) && side == 1 ? ab.value : normal;
+    return side > 0 && (e >> (side - 1) & 1) ? ab_value(&ab, side) : normal;
 }
+/* (Longshot Trinity) the console's driver asks for its own switches here, which it knows by this name (ps5/mesa-patches) */
+int hos_driver_switch(const char *name, int normal) { return hos_ab_value(name, normal); }
 int hos_ab(void) { return hos_ab_side() == 1; }   /* (TOTKPort's hos_prof.c name, which mkw_glue.c stood in for: side 1 runs) */
 
 /* ---- the host's sums: every present's interval by its side (rx_nvn_present, the thread that presents) */
@@ -177,7 +208,24 @@ void hos_ab_present(void) {
     __atomic_add_fetch(&ab_ns[s], now - from, __ATOMIC_RELAXED);
 }
 /* their line: each side's frames and mean frame time, the transitions left out */
+static int hos_ab_summary_all(char *out, size_t cap) {   /* (more than one value) */
+    const int sides = 2 + ab.more;
+    double normal = 0;
+    int at = snprintf(out, cap, "ab: %d ways, %.1f s each in turn after %.0f s: ", sides, ab.period_s, ab.warm_s);
+    for (int s = 0; s < sides && at < (int)cap; s++) {
+        const int64_t n = __atomic_load_n(&ab_frames[s], __ATOMIC_RELAXED), ns = __atomic_load_n(&ab_ns[s], __ATOMIC_RELAXED);
+        const double m = n ? ns / 1e6 / n : 0;
+        if (!s) normal = m, at += snprintf(out + at, cap - at, "as set ");
+        else at += snprintf(out + at, cap - at, "%s=%d%s ", ab_name(&ab, s), ab_value(&ab, s),
+                            __atomic_load_n(&ab_read, __ATOMIC_RELAXED) >> (s - 1) & 1 ? "" : " (never read)");
+        if (at < (int)cap) at += snprintf(out + at, cap - at, "%lld frames, %.3f ms (%.1f fps)", (long long)n, m, n ? 1000 / m : 0.0);
+        if (at < (int)cap && s && n && normal > 0) at += snprintf(out + at, cap - at, ", %+.2f %% frame time", 100 * (m - normal) / normal);
+        if (at < (int)cap) at += snprintf(out + at, cap - at, s + 1 < sides ? "; " : "");
+    }
+    return at;
+}
 static int hos_ab_summary(char *out, size_t cap) {
+    if (ab.more) return hos_ab_summary_all(out, cap);
     int64_t n[4], ns[4];
     for (int i = 0; i < 4; i++) n[i] = __atomic_load_n(&ab_frames[i], __ATOMIC_RELAXED), ns[i] = __atomic_load_n(&ab_ns[i], __ATOMIC_RELAXED);
     const double m0 = n[0] ? ns[0] / 1e6 / n[0] : 0, m1 = n[1] ? ns[1] / 1e6 / n[1] : 0;
