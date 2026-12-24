@@ -1,0 +1,12 @@
+diff --git a/src/amd/common/ac_surface.c b/src/amd/common/ac_surface.c
+index 624d55cc3ec..463ec8d8965 100644
+--- a/src/amd/common/ac_surface.c
++++ b/src/amd/common/ac_surface.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <linux/types.h>   /* (pc prepare: __u64 off the console) */
+ #include "ac_surface.h"
+ 
+ #include "ac_drm_fourcc.h"

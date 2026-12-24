@@ -1,112 +1,61 @@
-# PS5 Longshot Plus (`PPSA99198`)
+# Longshot Trinity
 
-**PlayStation 5 Native Port & Cross-Platform Builder (Windows, Linux & macOS) — `v0.3.6-plus`**
+A native PlayStation 5 build of [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot), the static recompilation of
+*The Legend of Zelda: Ocarina of Time* for Switch 2, tuned for the PS5 Pro. The version is in [`VERSION`](VERSION).
 
-> 🌐 **Language / Idioma:** **English (`README.md`)** · [Español (`README_ES.md` — Guía Completa en Español)](README_ES.md)
+**No game files are included, and none can be asked for here.** You need your own dump of the game (`.nup`, title ID
+`0400486024DEC000`, update v131072). This is an unofficial fan project, not affiliated with or endorsed by Nintendo or Sony.
 
----
+## What Trinity adds
 
-> [!CAUTION]
-> **Experimental Build Notice (`v0.3.6-plus`):** The changes applied in this release—including native **120Hz HDMI VideoOut (`sceVideoOut` mode 15)** initialization in `platform_init` —are currently **experimental** and intended for testing on 120Hz-capable displays.
+Trinity is the PS5 Pro's codename, and the Pro is what this build is made for. It starts from PS5 Longshot Plus v0.3.6-plus and
+adds:
 
-## Credits & Acknowledgments
+- **Textures:** up to 4096 at 4K output on a Pro (Plus's Pro profile has 1024), with the memory handling to carry them
+- **HDR10** at the console's own video output, on the TV and over Remote Play
+- **Speed:** a submit thread, a core of its own for the render thread, a renderer built from recorded play, and PC Longshot's
+  later CPU work
+- **Memory:** unused game memory given back while playing, an area's textures let go as it is left, and textures let go before
+  the console runs short
+- **Frame rate:** caps from 31 to 59, such as 40 for frame generation at 3x on a 120 Hz TV
+- **Remote Play:** settings of its own, `longshot_env_remote.txt`, used when a session is connected
+- **Tools:** invincible, infinite magic, items and rupees in the Debug tab
+- **Shaders prepared on a PC or Mac** instead of at the console's first start ([`ps5/prep`](ps5/prep/README.md))
+- **Fixes:** many of PC Longshot's later ones, with their authors kept in the history
 
-* **MagicBeanDev:** Core *Longshot* static recompilation engine and Vulkan renderer.
-* **HeydeMoura:** PlayStation 5 native port (`PS5_Vulkan` / `RADV`) and cross-platform Builder.
-* **Community of Testers & Contributors:** Real-world PS5 testing (Fat, Slim, Pro), telemetry sharing (`crash_trace.txt`), and daily refinements.
+Frame generation (MihawkGen, or Lossless Scaling with your own `Lossless.dll`) is Plus's, kept. FSR 4 Lite is optional
+([`docs/PS5_FSR4.md`](docs/PS5_FSR4.md)).
 
----
+It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trinity's changes.
 
-## Critical Build & Installation Recommendations (`v0.3.6-plus`)
+## Building
 
-* **PC Rebuild (`v0.3.6-plus`):** Compiling a fresh `PPSA99198` folder from scratch is highly recommended due to updated console executables (`eboot.bin` / `image.bin`), automatic Title ID `.nup` scanning, compute watchdog telemetry, and RDNA 2 subgroup atomic fixes (`#2088`).
-* **PS5 Clean Installation:** Overwriting files works, but deleting legacy shader caches (`cache/` and `radv-shader-cache/`) is strongly advised to prevent stale pipelines.
+The builder is in [`ps5/builder`](ps5/builder/README.md): it makes the kit, then the title folder from your own `.nup`.
 
----
+1. Copy the title folder to `/data/homebrew/PPSA99198` on the console.
+2. Put your `.nup` at `/data/longshottrinity/oot.nup`.
+3. Settings are lines in `longshot_env.txt` in the title folder.
 
-## How to Back Up Your Save Data (`user/`) Before Updating
+To skip the console's long shader preparation at the first start, prepare the title folder on your computer before step 1:
+`python3 ps5/prep/prepare_shaders.py --title <the title folder>` ([Linux, Windows with WSL2, and Mac](ps5/prep/README.md)).
 
-Save data, slots, thumbnails, and settings reside in **`user/`**. Always back up this directory inside `/data/homebrew/PPSA99198/` via FTP (port `2121`) along with `longshot_options.ini` and `fsr4/lite/` before replacing the build.
+**Back up `user/` in the title folder before you update:** it holds your saves.
 
----
+More: [the PS5 port](docs/PS5.md), [the port's working notes](ps5/README.md), and
+[Longshot Plus's own page](docs/plus/README.md) ([Español](docs/plus/README_ES.md)).
 
-## Automatic `.nup` ROM Discovery & PS5 Folder Structure
+## Credits
 
-Automatic ROM scanning verifies the official *Ocarina of Time* Title ID (`0400486024DEC000`) across priority paths:
-1. `/data/longshotplus/roms/` (Primary)
-2. `/data/longshot/roms/` (Fallback)
-3. `/data/eglantineps5/roms/` (Fallback)
-4. `/data/lichii/roms/oot/` (Fallback)
+Trinity is built on other people's work:
 
-### PS5 Directory Layout Diagram
+- **[MagicBeanDev and Longshot's contributors](https://git.magicbean.dev/MagicBeanDev/Longshot):** the recompilation and the
+  Vulkan renderer
+- **[heydemoura](https://github.com/heydemoura/PS5_Longshot):** the PS5 port and the builder
+- **[groovy2312](https://github.com/groovy2312/PS5_Longshot_Plus):** PS5 Longshot Plus, which Trinity starts from
+- **[mihawk-99](https://github.com/mihawk-99/PS5_Vulkan):** PS5_Vulkan, PS5_Hookshot and MihawkGen
+- **KrisEnigma:** HDR10 output on the PS5
+- Eden, Mesa (RADV) and the other projects in [`third_party`](third_party), under their own licenses
 
-```text
-/data/
-├── homebrew/
-│   └── PPSA99198/                     <-- Output folder built by PS5 Longshot Plus Builder
-│       ├── eboot.bin                  <-- Recompiled main PS5 executable
-│       ├── image.bin                  <-- Translated AArch64 game code
-│       ├── longshot_env.txt           <-- Memory & performance switches (PS5 Fat / Pro profile)
-│       ├── longshot_options.ini       <-- In-game menu settings (created on first save)
-│       ├── user/                      <-- ★ YOUR GAME SAVES (ALWAYS BACK UP!)
-│       ├── fsr4/lite/                 <-- Optional AMD FSR 4.1.2 Lite INT8 shader weights
-│       ├── cache/ & radv-shader-cache/ <-- Auto-regenerated shader caches
-│       └── logs/crash_trace.txt       <-- Real-time O_SYNC watchdog & memory telemetry log
-└── longshotplus/roms/oot.nup          <-- ★ Your .nup dump (Title ID 0400486024DEC000)
-```
+## License
 
----
-
-## Known Gameplay Advisories
-
-* **⚠️ Monster Coliseum:** Currently **not recommended** due to a compute shader (`prog_key=53fcaee4dc45c6ee`) causing GPU hangs after ~30 seconds on RDNA 2.
-* **Verified Areas:** Kokiri Forest, Hyrule Field, Lon Lon Ranch, Kakariko, Zora's Domain, Gerudo Valley, and Forest Temple.
-* **Memory Safety:** If free memory drops below `220 MiB`, a clean `MEMORY_FLOOR_EXIT` triggers to protect saves; simply relaunch from the home screen.
-
----
-
-## What's New in `v0.3.6-plus`
-
-* **Exact Handle Staleness & Descriptor Cache Retention (`RX_VK_EXACT_STALE`, `#2343`)**: Tracks individual destroyed or compacted texture IDs (`gone_note`) and validates cached descriptor handles via `texture_still_resolved` instead of globally invalidating every texture handle per frame, reducing CPU spikes during zone transitions and menu closures on PS5.
-* **Hardware-Aware `Auto (This PS5)` Preset (`PS5 Fat/Slim` vs `PS5 Pro`)**: Automatically configures **`1280x720` with `35%` sharpness** on **PS5 / PS5 Slim** (preventing memory pressure during extended multi-zone play sessions) and **`1920x1080 (native)` with `30%` sharpness** on **PS5 Pro**, paired with `TV Mode`, `AMD FSR 3.1 / FSR 4`, `Auto` dynamic internal resolution, and `2x` Built-in Frame Generation.
-* **Complete Builder Environment Profiles (`ps5/builder/pipeline.py`)**: Embeds `HOS_PS5_ZERO_FIRST=1`, `RX_VK_IMPORT_CHUNK_MB=4`, `RX_VK_IMPORT_SPAN_MB=16`, `RX_VK_EXACT_STALE=1`, and tailored renderer/reserve memory budgets directly into `longshot_env.txt` for both **PS5 / PS5 Slim** (`2560`/`2200 MiB`) and **PS5 Pro** (`3584`/`1600 MiB`).
-* **Frozen Zora's Domain Texture & Register Boundary Fix (`#2179`)**: Maps 128-bit global loads straddling the reserved register boundary (`R206–R207` → extended registers `462–463`) in the Ampere-to-Maxwell shader translator (`lower_to_maxwell.h`), eliminating pink and green rock/snow artifacts in Adult Link's frozen Zora's Domain.
-* **PS5 Dark Theme Builder UI & Retina macOS Icon (`longshot.icns`)**: Redesigned `ps5/builder/app.py` with a PlayStation 5 dark theme, official logo badge, aligned multi-platform grid layout, bounds-checked step/progress parsing, and automatic Retina `.icns` icon generation from `icon0.png`.
-* **4-Platform Cross-Platform Release Matrix**: Native `.app` bundles for **macOS Apple Silicon (`arm64`)** and **macOS Intel (`x64`)** alongside **Linux x64 (AppImage)** and **Windows x64 (Portable ZIP)**, each with standalone SHA-256 checksums.
-
-* **Real-Time Clock (`Show clock` — `Off` / `12h` / `24h`)**: New option in **Gameplay** displaying the local system time in the top-right corner of the internal menu bar and the in-game HUD (automatically padded above the FPS counter when both are top-right).
-* **Compute Dispatch `RX_VK_SKIP_CODE` & Stage Code Telemetry**: Extended `RX_VK_SKIP_CODE` (and `RX_VK_SKIP_PROG` stage code logging) to compute dispatches to isolate and diagnose RDNA 2 compute shader hangs (such as Monster Coliseum `prog_key=53fcaee4dc45c6ee`).
-* **Enhanced PS5 Pro Profile (`13.2 GiB` Direct Memory)**: Expanded PS5 Pro builder profile (`HOS_PS5_RENDER_MB=3584`, `HOS_PS5_TEX_RESERVE_MB=1800 (base) / 1600 (Pro)`, `RX_VK_EVICT_MIN_UNUSED=60`) for 3.5 GiB renderer budget and sustained 1024-texel texture retention without affecting base PS5 / PS5 Slim stability.
-* **Recompiled CPU Signed-Compare Folding (`A64_SUB_V`, `#1871`)**: Folds subtraction overflow flags (`V = N xor (a < b)`) into single host comparisons across ~170,000 signed branch/select sites, reducing CPU overhead and binary size on PS5.
-* **RDNA 2 / RADV Compute Atomic Hang Fix (`#2088`)**: Serializes subgroup floating-point atomic add loops.
-* **Dedicated ROM Scanner (`/data/longshotplus/roms/`)**: Auto-detects valid `.nup` files.
-* **FSR 3.1 Direct Output (`#2085`) & High-FPS Backflip (`#2071`)**: Saves ~1 ms/frame and fixes high-FPS takeoff height.
-* **4-Tier Base PS5 Memory Management**: Proactive `zone_boost`, ASTC lock, render target purging, and `MEMORY_FLOOR_EXIT`.
-* **Extended Compute Telemetry**: Unbuffered `O_SYNC` logs for `is_compute`, `prog_key`, `free_mem`, and `zone_boost`.
-* **Builder Enhancements (`#59`, `#62`, `#63`)**: CLI redirection, low-memory build mode, and PyQt6 fixes.
-
----
-
-## Download PS5 Longshot Plus Builder (`v0.3.6-plus` Experimental)
-
-Download the installer for your platform from [**Official Releases (`groovy2312/PS5_Longshot_Plus`)**](https://github.com/groovy2312/PS5_Longshot_Plus/releases):
-
-* **Linux (x64):** `PS5LongshotPlusBuilder-v0.3.6-plus-x86_64.AppImage` (`.sha256` included)
-* **Windows (x64):** `PS5LongshotPlusBuilder-v0.3.6-plus-windows-x64.zip` (`.sha256` included)
-* **macOS (Apple Silicon / Intel):** `PS5LongshotPlusBuilder-v0.3.6-plus-macos-arm64.zip` / `macos-x64.zip`
-
----
-
-## PS5 Installation & Controls (`PPSA99198`)
-
-1. Build `PPSA99198` on your computer from your own `.nup` dump (`Title ID 0400486024DEC000`, update `v131072`).
-2. Transfer `PPSA99198` to `/data/homebrew/PPSA99198/` via FTP (port `2121`) and place your `.nup` at `/data/longshotplus/roms/oot.nup`.
-3. **In-Game Menu:** Press **Touchpad Click + Options** together (`L1/R1` switch tabs, `D-Pad` navigates, `Circle` confirms, `Cross` closes).
-4. **120Hz HDMI VideoOut:** Automatically configures `sceVideoOut` mode 15 on 120Hz displays at startup (`platform_init`).
-
----
-
-## License & Repository
-
-* **Repository & Releases:** [https://github.com/groovy2312/PS5_Longshot_Plus](https://github.com/groovy2312/PS5_Longshot_Plus)
-* **License:** GNU General Public License v3.0 (`GPL-3.0-or-later`)
+[GNU General Public License v3.0](LICENSE), as Longshot and PS5 Longshot Plus. Third-party parts keep their own licenses.
