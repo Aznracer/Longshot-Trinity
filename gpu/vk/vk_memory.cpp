@@ -1040,6 +1040,12 @@ void memory_move_copying(uint64_t from, uint64_t to, uint64_t size) {
     if (moves_copied.size() >= tex_move::Watches::kMost) moves_copied.erase(moves_copied.begin());
     moves_copied.push_back({to, to + size});
 }
+/// ... the places the line is about, for its capture (memory_capture_moves): where the round copied to, and every place watched
+void memory_moves_places(std::vector<tex_move::Range>& out) {
+    std::lock_guard lk(collect_mu);
+    out.assign(moves_copied.begin(), moves_copied.end());
+    move_watches.places(out);
+}
 /// ... once every copy of the round is done, after the capture made for the line: the marks of the pages it copied to that no
 /// capture takes (the captures leave out memory no texture was uploaded from lately, and one that keeps its image is not). They
 /// are stamped by whichever comes first in the replay, the line or the collection of a submission before it, which would have found
@@ -2558,6 +2564,30 @@ void memory_capture_submit() {
     captures.push_back(std::move(c));
 }
 namespace {
+// (memory_capture_moves: the capture this thread is making is the moves' line's. A flag beside capture_make and the two small
+// functions it calls, not a parameter: its name and its branches stay those of the console's play profile)
+thread_local bool capturing_moves = false;
+}
+/// (RX_VK_TEX_MOVES, Longshot #4567) The line's capture: the marks on the pages of the moves alone, every other left to the next
+/// submit's. Taken here too, the few pages late at nearly every capture (the GPU writes them back each frame) were in two captures
+/// with no recording between them: the first one's fix was not recorded yet, and the second waited for the GPU, ~3 ms twice a round
+void memory_capture_moves() {
+    capturing_moves = true;
+    memory_capture_submit();
+    capturing_moves = false;
+}
+namespace {
+/// (capture_make: memory_captures_begun) The moves' line's capture says nothing of the game's other writes: not counted
+void capture_begun() {
+    if (!capturing_moves) captures_begun.fetch_add(1, std::memory_order_release);
+}
+const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_of(const std::vector<std::pair<uint64_t, uint64_t>>& all) {
+    if (!capturing_moves) return all;
+    static thread_local std::vector<tex_move::Range> places, on_moves;
+    memory_moves_places(places);
+    tex_move::on_pages_of(all, places, on_moves);
+    return on_moves;
+}
 /// (capture_make, the game's thread) The pages the CPU wrote in the captured ranges since they were last taken, their
 /// marks cleared; not while the replay's collection is marking some of them again (collect_mu)
 int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, uint32_t** pages) {
@@ -2575,7 +2605,7 @@ std::unique_ptr<Capture> capture_make() {
     HT_SCOPE("capture_make");
 #endif
     if (!capture_on()) return nullptr;
-    captures_begun.fetch_add(1, std::memory_order_release);   // (before the written pages are collected: memory_captures_begun)
+    capture_begun();   // (before the written pages are collected: memory_captures_begun)
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_ptr<Capture> c;
     {
@@ -2626,7 +2656,7 @@ std::unique_ptr<Capture> capture_make() {
     captures_seen.store(true, std::memory_order_relaxed);
     const auto t_lock = std::chrono::steady_clock::now();
     uint32_t* pages = nullptr;
-    const int64_t n = capture_scan(mirrored, &pages);
+    const int64_t n = capture_scan(capture_ranges_of(mirrored), &pages);
     if (n > 0) early_check_cpu_pages(pages, n, false, 0);   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes)
     const auto t_scan = std::chrono::steady_clock::now();
     // (longshot) A page the CPU wrote that a submission still on the GPU writes back: the copy waits for that write-back.

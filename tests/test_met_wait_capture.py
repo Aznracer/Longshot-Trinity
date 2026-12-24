@@ -47,8 +47,11 @@ def main():
 
     need("uint64_t memory_captures_begun();" in header, "vk_internal.h no longer declares memory_captures_begun")
     make = block(memory, "std::unique_ptr<Capture> capture_make() {")
-    need("captures_begun.fetch_add(" in make, "capture_make no longer counts the capture as begun")
-    need(make.index("if (!capture_on()) return nullptr;") < make.index("captures_begun.fetch_add(") < make.index("capture_scan("),
+    need("capture_begun();" in make, "capture_make no longer counts the capture as begun")
+    # (but for the compaction line's own, which leaves the game's other writes out: Longshot #4567)
+    need("if (!capturing_moves) captures_begun.fetch_add(1, std::memory_order_release);" in block(memory, "void capture_begun() {"),
+         "capture_begun counts every capture but the moves' line's")
+    need(make.index("if (!capture_on()) return nullptr;") < make.index("capture_begun();") < make.index("capture_scan("),
          "a capture must be counted as begun before it collects the written pages (and only when captures are on)")
     need("collect_written_in(" in block(memory, "int64_t capture_scan("), "capture_scan no longer collects the written pages")
 

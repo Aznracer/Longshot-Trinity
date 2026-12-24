@@ -37,7 +37,8 @@ MUTANTS = [
     ("tm_texture", "the new place does not join the captures", "        note_in_captures(*x);", "        "),
     ("tm_texture", "the game's copy counts as a write", "        x->upload_gen = memory_generation();\n", ""),
     ("tm_texture", "the notes by address stay behind", "    moved_notes(t, from);\n", ""),
-    ("tm_replay", "the marks of the game's copies are not taken first", "    memory_capture_submit();\n", ""),
+    ("tm_replay", "the marks of the game's copies are not taken first", "    memory_capture_moves();\n", "    captures.push_back({});\n"),
+    ("tm_replay", "the line takes every mark, as a submit does", "    memory_capture_moves();\n", "    memory_capture_submit();\n"),
     ("tm_replay", "the marks no capture takes are not taken", "    memory_moves_take();   // (those no capture takes)\n", ""),
 ]
 HOST_MUTANTS = [
@@ -84,7 +85,7 @@ def cuts():
     mem, tx, rp, be, nv = (read(p) for p in ("gpu/vk/vk_memory.cpp", "gpu/vk/vk_texture.cpp", "gpu/vk/vk_replay.cpp", "host/rx_backend.c", "host/nvn_native.c"))
     join = lambda t, names: "\n".join(block(t, n) for n in names) + "\n"
     return {
-        "tm_memory": join(mem, ["void memory_collect_written() {", "uint64_t memory_generation() {", "void memory_move_copying(", "void memory_moves_take(",
+        "tm_memory": join(mem, ["void memory_collect_written() {", "uint64_t memory_generation() {", "void memory_move_copying(", "void memory_moves_places(", "void memory_moves_take(",
                                 "void memory_moves_stamp(", "uint64_t memory_move_open(", "tex_move::Watches::Written memory_move_close(", "int64_t capture_scan("]),
         "tm_written": join(mem, ["bool memory_written_since("]),
         "tm_texture": join(tx, ["void texture_drop(Texture* o) {", "void moves_log() {", "void texture_moved(const nvn_tex* t"]),
