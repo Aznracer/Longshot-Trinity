@@ -22,15 +22,18 @@ python3 -I ps5/builder/package.py --system windows-x64         # dist/builder/Lo
 ## Releases
 
 `.github/workflows/builder-release.yml` runs when a release is **published** on GitHub: it builds the kit
-(ubuntu-24.04), then the four packages side by side, a job each. Both Mac apps are started once they are made (`--check` and
-the window's `--self-test`). Each job attaches its own files to the release as soon as they are ready:
+(ubuntu-24.04), then the four packages side by side, a job each. Both Mac apps are made on
+an Intel Mac, as GitHub is often short of Apple Silicon ones. The Intel app is started once it is made (`--check` and the window's
+`--self-test`); the Apple Silicon one is started by a job of its own, which the release does not wait for. Each job attaches its own files to the release as soon as they are ready:
 
     LongshotTrinityBuilder-<tag>-linux-x64.AppImage     (+ .sha256)
     LongshotTrinityBuilder-<tag>-windows-x64.zip        (+ .sha256)
     LongshotTrinityBuilder-<tag>-macos-x64.zip          (+ .sha256)
     LongshotTrinityBuilder-<tag>-macos-arm64.zip        (+ .sha256)
 
-A job that failed or found no machine is run again alone, within the 3 days the kit is kept: "Re-run failed jobs".
+A job that failed or found no machine is run again alone, within the 3 days the kit is kept: "Re-run failed jobs". A re-run uses the
+workflow of the day it first ran: to finish a release with today's, Run workflow with **Finish a release** ticked makes the four
+again for `VERSION`'s release and attaches them in place of what is there.
 
 To make one: write the version's text in `RELEASE_NOTES.md` (its first line `# ` and what `VERSION` says), push, then Actions >
 Builder release > Run workflow, with **Publish a release** ticked. Not ticked, nothing is published and the packages are kept as

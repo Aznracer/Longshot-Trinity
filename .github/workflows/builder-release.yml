@@ -7,11 +7,14 @@
 #                  (the Apple Silicon package's)
 #   package-*      ps5/builder/package.py, one job a system (the Windows one is cross-built, on Linux). Each attaches its own
 #                  file and its SHA-256 to the release as soon as it is made: none waits for another system's machine, and one
-#                  that fails or finds no machine is run again alone ("Re-run failed jobs")
+#                  that fails or finds no machine is run again alone ("Re-run failed jobs"). The Apple Silicon app is made on
+#                  an Intel Mac: GitHub is often short of Apple Silicon ones (December 2026: v0.8.84 and v0.8.87 got none)
+#   check-*        the Apple Silicon app started on an Apple Silicon Mac, when GitHub has one: the release does not wait for it
 #
 # "Run workflow" with "Publish a release" ticked makes the release first: VERSION names it, RELEASE_NOTES.md is its text. Not
 # ticked, it is a rehearsal: nothing is published, and the packages are kept as the run's artifacts. A release published by hand
-# on the Releases page is built the same way.
+# on the Releases page is built the same way. "Finish a release" is for one that is out already and lacks a builder: all four are
+# made again and attached to VERSION's release.
 name: Builder release
 
 on:
@@ -21,6 +24,10 @@ on:
     inputs:
       publish:
         description: Publish a release (its version from VERSION, its text from RELEASE_NOTES.md)
+        type: boolean
+        default: false
+      finish:
+        description: Finish a release that is out already (make its four builders again and attach them)
         type: boolean
         default: false
 
@@ -34,7 +41,7 @@ concurrency:
 jobs:
   release:
     name: The release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'workflow_dispatch' && (inputs.publish || inputs.finish)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -45,12 +52,17 @@ jobs:
       - id: make
         env:
           GH_TOKEN: ${{ github.token }}
+          FINISH: ${{ inputs.finish }}
         run: |
           tag=$(tr -d '[:space:]' < VERSION)
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION says '$tag', not a version"; exit 1; }
+          if [[ $FINISH == true ]]; then
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null || { echo "::error::$tag is not released: there is nothing to finish"; exit 1; }
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           [[ $(head -1 RELEASE_NOTES.md) == "# $tag" ]] || { echo "::error::RELEASE_NOTES.md is not $tag's (its first line)"; exit 1; }
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::$tag is released already: nothing is changed"; exit 1
+            echo "::error::$tag is released already: nothing is changed (Finish a release attaches its builders)"; exit 1
           fi
           tail -n +2 RELEASE_NOTES.md > notes.md
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Longshot Trinity $tag" --notes-file notes.md --latest
@@ -285,7 +297,7 @@ jobs:
       BUILDER_VERSION: ${{ needs.release.outputs.tag || github.event.release.tag_name || 'test' }}
     permissions:
       contents: write   # (its last step attaches it to the release)
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # (package.py runs nothing it makes: the ARM app does not need an ARM Mac)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -301,14 +313,20 @@ jobs:
           name: ${{ needs.prep-arm64.result == 'success' && 'prep-arm64' || 'prep-x64' }}
       - name: Unpack its shader preparation
         run: tar -xf prep.tar && rm prep.tar
-      - name: Build & Verify macOS Apple Silicon (arm64)
+      - name: Build macOS Apple Silicon (arm64), and see that its programs are ARM's and signed
         run: |
           python3 -I ps5/builder/package.py --system macos-arm64 --prep prep
           (cd dist/builder && shasum -a 256 -c *-macos-arm64.zip.sha256)
           mkdir -p /tmp/mac-arm64
           ditto -x -k dist/builder/*-macos-arm64.zip /tmp/mac-arm64
-          /tmp/mac-arm64/LongshotTrinityBuilder-AppleSilicon.app/Contents/MacOS/LongshotTrinityBuilder --cli --check
-          QT_QPA_PLATFORM=offscreen /tmp/mac-arm64/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-arm64/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/app/app.py --self-test
+          cd /tmp/mac-arm64/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources
+          for f in python/bin/python3 tools/bin/ps5-native-tool tools/bin/longshot-builder tools/bin/clang; do
+            echo "$f: $(lipo -archs "$f")"
+            lipo -archs "$f" | grep -qw arm64 || { echo "::error::$f is not for Apple Silicon"; exit 1; }
+          done
+          for f in tools/bin/ps5-native-tool tools/bin/longshot-builder; do   # (made here: the others are signed downloads)
+            codesign --verify -a arm64 "$f" || { echo "::error::$f has no signature: an Apple Silicon Mac would not start it"; exit 1; }
+          done
       - uses: actions/upload-artifact@v5
         with:
           name: builder-macos-arm64
@@ -321,3 +339,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" dist/builder/*-macos-arm64.zip dist/builder/*-macos-arm64.zip.sha256 --clobber --repo "$GITHUB_REPOSITORY"
+
+  check-macos-arm64:
+    name: The Apple Silicon app starts (a check, the release is complete without it)
+    needs: package-macos-arm64
+    if: "!cancelled() && needs.package-macos-arm64.result == 'success'"
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: builder-macos-arm64
+      - run: |
+          shasum -a 256 -c *-macos-arm64.zip.sha256
+          ditto -x -k *-macos-arm64.zip /tmp/app
+          /tmp/app/LongshotTrinityBuilder-AppleSilicon.app/Contents/MacOS/LongshotTrinityBuilder --cli --check
+          QT_QPA_PLATFORM=offscreen /tmp/app/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/python/bin/python3 -I -u /tmp/app/LongshotTrinityBuilder-AppleSilicon.app/Contents/Resources/app/app.py --self-test
