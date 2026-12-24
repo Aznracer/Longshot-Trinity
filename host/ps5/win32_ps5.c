@@ -1482,7 +1482,9 @@ int sceKernelSendNotificationRequest(int device, struct ps5_notification *reques
 static void notify_player(const char *text) {   /* (a notification on the console's screen, which outlives the title) */
     static struct ps5_notification note;
     snprintf(note.message, sizeof note.message, "%s", text);
-    (void)sceKernelSendNotificationRequest(0, &note, sizeof note, 0);
+    const int r = sceKernelSendNotificationRequest(0, &note, sizeof note, 0);
+    fprintf(stderr, "[ps5] on the screen: %s%s", text, r ? "" : "\n");
+    if (r) fprintf(stderr, " (not shown: %#x)\n", (unsigned)r);
 }
 void hos_ps5_notify(const char *text) { notify_player(text); }   /* (host/ps5/migrate_id.c) */
 static uint64_t floor_bytes(void) {

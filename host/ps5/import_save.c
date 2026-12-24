@@ -56,7 +56,11 @@ static int join(char *out, const char *a, const char *b) { return snprintf(out, 
 static int kind(const char *p, struct stat *st) {
     struct stat own;
     if (!st) st = &own;
-    if (lstat(p, st) != 0) return 0;
+    if (stat(p, st) != 0) return 0;
+    /* (stat, which every other file of the title is found by, and lstat for the links alone: were lstat refused on a console, no
+       save would be found and nothing would say why) */
+    struct stat link;
+    if (lstat(p, &link) == 0 && S_ISLNK(link.st_mode)) return 0;
     return S_ISDIR(st->st_mode) ? 'd' : S_ISREG(st->st_mode) ? 'f' : 0;
 }
 static int is_slot(const char *n) {
@@ -199,7 +203,7 @@ static int take(const char *dir, const char *to, uint64_t *id, char *why, size_t
                 *id += mix(mix(h, slot ? name : "", slot ? strlen(name) : 0), data, n);
                 if (to && !write_file(g, data, n)) snprintf(why, cap, "it could not be copied (is the console's disk full?)"), ok = 0;
                 if (to && ok) {
-                    lstat(f, &st);
+                    kind(f, &st);
                     const struct timeval t[2] = {{when ? when : st.st_mtime, 0}, {when ? when : st.st_mtime, 0}};
                     utimes(g, t);
                 }
@@ -303,7 +307,10 @@ static int put_in_place(void) {
 static int import_from(const char *drop_parent) {
     char drop[PATH_CAP], why[300] = "", stamp[40], p[PATH_CAP], q[PATH_CAP];
     join(drop, drop_parent, "import-save");
-    if (kind(drop, NULL) != 'd') return 0;
+    struct stat at;
+    if (stat(drop, &at) != 0) return fprintf(stderr, "[ps5] import save: none in %s (%s)\n", drop, strerror(errno)), 0;
+    if (kind(drop, NULL) != 'd') return tell(0, "%s is not a folder", drop), 0;
+    fprintf(stderr, "[ps5] import save: looking in %s\n", drop);
     Search s = {0};
     search(drop, 0, &s, why, sizeof why);
     if (!s.found) return tell(0, "%s holds no save (a folder with slot_00 and the like)", drop), 0;

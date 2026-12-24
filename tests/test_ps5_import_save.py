@@ -36,12 +36,15 @@ static int test_rename(const char *a, const char *b) {
     if ((getenv("NODIR") && lstat(a, &st) == 0 && S_ISDIR(st.st_mode)) || (getenv("STAY") && strstr(b, "imported-saves"))) return errno = EXDEV, -1;
     return STEP(rename(a, b));
 }
+/* (NOLSTAT=1: a console that refuses lstat) */
+static int test_lstat(const char *a, struct stat *st) { return getenv("NOLSTAT") ? (errno = EPERM, -1) : lstat(a, st); }
 static int test_mkdir(const char *a, int mode) { int r; return STEP(mkdir(a, mode)); }
 static int test_unlink(const char *a) { int r; return STEP(unlink(a)); }
 static int test_rmdir(const char *a) { int r; return STEP(rmdir(a)); }
 static FILE *test_fopen(const char *a, const char *how) { FILE *r; if (*how != 'w') return fopen(a, how); return STEP(fopen(a, how)); }
 #define rename test_rename
 #define mkdir test_mkdir
+#define lstat test_lstat
 #define unlink test_unlink
 #define rmdir test_rmdir
 #define fopen test_fopen
@@ -178,7 +181,7 @@ def main():
         check((c.save / "option.sav").read_bytes() == b"option.savOWN" and not (c.save / "slot_02").exists(), "slots alone keep the settings")
         check(not journal.exists() and len(list((c.app / "user" / "save-backup").glob("*.journal"))) == 1, "the old save's unfinished write is not played over it")
         # a disk that renames no folder; a drop folder that can't be moved
-        for env in ({"NODIR": "1"}, {"STAY": "1"}):
+        for env in ({"NODIR": "1"}, {"STAY": "1"}, {"NOLSTAT": "1"}):
             c = Console(tmp, exe)
             shutil.copytree(new, c.drop)
             said = c.start(**env)
