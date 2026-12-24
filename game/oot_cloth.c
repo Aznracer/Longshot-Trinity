@@ -2002,6 +2002,7 @@ static int skin_walk(const Ctx *c, SkinRun *r, int mode, uint8_t *cb, uint64_t c
                 skin_read(r, 7, desc, 0x10), skin_read(r, 7, fields, 4);
             } else {
                 b.out = mode == 2 ? cb + (og - cbase) : out;
+                if (mode == 0) hos_writing(out, (size_t)on);
                 (void)cloth_skin_81db9a40(&r->p, &b, &r->last);   /* (its flags: none are put into FPSR) */
                 if (mode == 0) HOS_WRITTEN(out, (size_t)on);
             }

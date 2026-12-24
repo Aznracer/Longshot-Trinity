@@ -131,6 +131,7 @@ void stamp_page(uint64_t p, uint32_t g) {
 const std::vector<std::pair<uint64_t, uint64_t>> captured{{8 << kPageShift, 16 << kPageShift}};   // (pages 8-15)
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() { return captured; }
 void cap_view_bump() {}
+void scanned_note(const uint32_t*, int64_t) {}   // (for a texture's write-back: tests/test_wb_guard.py)
 tex_move::Watches move_watches;   // (the game's compaction: no texture is moving here)
 void memory_moves_stamp() {}
 void shadow_written_collected(const uint32_t*, int64_t) {}

@@ -6137,6 +6137,8 @@ bool readback_submit_wait() {
     rb_pending = r == VK_TIMEOUT, rb_lost = r != VK_SUCCESS && r != VK_TIMEOUT;
     return r == VK_SUCCESS;
 }
+/// Why a texture is written back: it is done with, its memory the game's to use again; or its memory is about to be read
+enum class FlushFor { Eviction, Read };
 /// A texture's write-back: its image's levels and layers read back, swizzled as the storage lays them out, and written into
 /// its memory within [clip_lo, clip_hi). The GPU half (flush_record) goes into rb_cmd, the CPU half (flush_finish) runs once
 /// the read-back completed: flush_textures does a batch of them with one submission and one wait. Each wait drains the
@@ -6192,7 +6194,8 @@ bool flush_record(Flush& f, VkCommandBuffer cmd = VK_NULL_HANDLE) {
     return f.ok = true;
 }
 /// [gpu, gpu + n) of guest memory from `from` to `to`, only where it still holds `from` (drawn_writeback::swap_words; went
-/// and only as there, n bytes each): false when a guest thread wrote some of it meanwhile, or it is not mapped
+/// and only as there, n bytes each): false when a guest thread wrote some of it meanwhile, or it is not mapped. The caller
+/// marks the pages (WrittenBack::wrote)
 bool guest_swap(uint64_t gpu, const uint8_t* from, const uint8_t* to, uint64_t n, uint8_t* went = nullptr,
                 const uint8_t* only = nullptr) {
     bool all = true;
@@ -6205,14 +6208,13 @@ bool guest_swap(uint64_t gpu, const uint8_t* from, const uint8_t* to, uint64_t n
         }
         const uint64_t k = std::min(avail, n - at);
         all &= drawn_writeback::swap_words(p, from + at, to + at, (size_t)k, went ? went + at : nullptr, only ? only + at : nullptr) == 0;
-        host->mark_written(p, k);   // (as host->gpu_write does: the soft write watch)
         at += k;
     }
-    guest_cpu_wrote(gpu, n);
     return all;
 }
-/// The CPU half, once the batch's read-back completed (gpu_ok) or failed: the texels into the texture's memory, the buffer freed
-bool flush_finish(Flush& f, bool gpu_ok) {
+/// The CPU half, once the batch's read-back completed (gpu_ok) or failed: the texels into the texture's memory, the buffer freed.
+/// The pass's `back` marks what it wrote
+bool flush_finish(Flush& f, bool gpu_ok, FlushFor why, WrittenBack& back) {
     using Part = Flush::Part;
     Texture& t = *f.t;
     const uint64_t clip_lo = f.clip_lo, clip_hi = f.clip_hi, total = f.total;
@@ -6245,16 +6247,21 @@ bool flush_finish(Flush& f, bool gpu_ok) {
     // for scene data and then invalidates a range of it: this wrote the whole texture back over that data, and its
     // SceneLowPriority thread read texels as pointers (an access violation at 0xffffffffffffffff)
     std::vector<std::pair<uint64_t, uint64_t>> cpu_runs;   // (offsets from t.gpu)
-    if (ok && t.gpu < (1ull << 40)) memory_written_runs(t.gpu, t.guest_size, t.gpu_gen, cpu_runs);
+    // (Longshot #4499: memory_publish knows those pages itself, and the ones whose writes are still on their way to a stamp; the
+    // small drawn ones, staged below, are asked for here. RX_VK_WB_GUARD=0: every one as before, for a comparison)
+    static const bool guard = !(getenv("RX_VK_WB_GUARD") && !strcmp(getenv("RX_VK_WB_GUARD"), "0"));
+    if (ok && t.gpu < (1ull << 40) && (!guard || f.only_untouched)) memory_written_runs(t.gpu, t.guest_size, t.gpu_gen, cpu_runs);
     uint64_t kept_cpu = 0;
     // (and only into the pages being remapped: those are what the texture's content would be lost from. The rest of it stays where
     // the game may have put other things since. The watch above does not catch all of those: OoT's SceneLowPriority crash, walking
     // in Kokiri Forest, was texels landing right beside the remapped pages, on scene data)
-    const auto write_back = [&](uint64_t whole_gpu, const uint8_t* whole_src, uint64_t whole_n) {
+    const auto write_back = [&](uint64_t whole_gpu, const uint8_t* whole_was, const uint8_t* whole_src, uint64_t whole_n) {
         const uint64_t from = std::max(whole_gpu, clip_lo), to = std::min(whole_gpu + whole_n, clip_hi);
         if (from >= to) return true;
         const uint64_t gpu = from, n = to - from;
         const uint8_t* src = whole_src + (from - whole_gpu);
+        if (guard && !f.only_untouched)
+            return memory_publish(gpu, whole_was + (from - whole_gpu), src, n, t.gpu_gen, why == FlushFor::Eviction, kept_cpu, back);
         const uint64_t lo = gpu - t.gpu, hi = lo + n;
         bool w = true;
         const auto put = [&](uint64_t off, const uint8_t* bytes, uint64_t len) {
@@ -6287,9 +6294,11 @@ bool flush_finish(Flush& f, bool gpu_ok) {
             std::vector<uint8_t> went(staged.size());   // (the bytes that went in: the undo takes out those only)
             for (const Piece& p : pieces)
                 same &= guest_swap(p.gpu, was.data() + (p.gpu - t.gpu), staged.data() + p.at, p.n, went.data() + p.at);
+            same = same && !(guard && memory_marked(t.gpu, t.guest_size));   // (or marked a page by now: Longshot #4499)
             if (!same)
                 for (const Piece& p : pieces)
                     guest_swap(p.gpu, staged.data() + p.at, was.data() + (p.gpu - t.gpu), p.n, nullptr, went.data() + p.at);
+            for (const Piece& p : pieces) back.wrote.push_back({p.gpu, p.gpu + p.n});   // (undone too: a capture may have the texels)
         }
         if (!same) {
             ok = false, f.touched = true;
@@ -6306,13 +6315,16 @@ bool flush_finish(Flush& f, bool gpu_ok) {
     };
     if (ok && nvn_tex_is_linear(&t.d)) {   // (a linear texture: its rows at the stride, one level)
         const uint64_t stride = t.d.stride ? t.d.stride : host->tex_linear_stride(&t.d);
+        std::vector<uint8_t> there;   // (a row as it is there: memory_publish)
         for (const Part& p : parts) {
             const uint64_t row = (uint64_t)p.g.tw * (uint64_t)t.bpb;
             const uint64_t base = (uint64_t)p.layer * t.L.layer_size;
             for (uint32_t y = 0; y < p.g.th; y++) {
                 const uint64_t off = base + (uint64_t)y * stride;
                 if (off + row > t.guest_size) break;
-                if (!write_back(t.gpu + off, (const uint8_t*)map + p.at + (uint64_t)y * row, row)) ok = false;
+                there.assign((size_t)row, 0);
+                if (guard && !f.only_untouched) host->gpu_read(t.gpu + off, there.data(), row);
+                if (!write_back(t.gpu + off, there.data(), (const uint8_t*)map + p.at + (uint64_t)y * row, row)) ok = false;
             }
         }
         publish();
@@ -6321,7 +6333,7 @@ bool flush_finish(Flush& f, bool gpu_ok) {
         return ok;
     }
     if (ok) {
-        std::vector<uint8_t> sw;
+        std::vector<uint8_t> sw, there;   // (there: the level as it is in memory, for memory_publish)
         for (const Part& p : parts) {
             const uint64_t at = t.gpu + p.g.offset + (uint64_t)p.layer * t.L.layer_size;
             if (p.g.offset + (uint64_t)p.layer * t.L.layer_size >= t.guest_size) continue;
@@ -6330,6 +6342,7 @@ bool flush_finish(Flush& f, bool gpu_ok) {
             // (what is there: the padding between texels kept)
             if (f.only_untouched) std::memcpy(sw.data(), was.data() + (at - t.gpu), (size_t)span);
             else host->gpu_read(at, sw.data(), span);
+            if (guard && !f.only_untouched) there.assign(sw.begin(), sw.end());
             // (a refusal writes nothing: this part is not written back, and `ok` says so; zeroing `sw` instead would overwrite the
             // guest's bytes)
             if (!texdecode::swizzle(std::span<uint8_t>(sw.data(), sw.size()),
@@ -6339,7 +6352,7 @@ bool flush_finish(Flush& f, bool gpu_ok) {
                 ok = false;
                 continue;
             }
-            if (!write_back(at, sw.data(), span)) ok = false;   // (marks the pages written: textures over them upload)
+            if (!write_back(at, there.data(), sw.data(), span)) ok = false;   // (marks the pages written: textures over them upload)
         }
         publish();
         log_kept();
@@ -6348,7 +6361,7 @@ bool flush_finish(Flush& f, bool gpu_ok) {
     return ok;
 }
 /// A batch of write-backs: one submission and one wait for all of them
-void flush_textures(std::vector<Flush>& fs) {
+void flush_textures(std::vector<Flush>& fs, FlushFor why, WrittenBack& back) {
     bool any = false;
     const bool begun = readback_begin();
     if (begun) {
@@ -6379,12 +6392,12 @@ void flush_textures(std::vector<Flush>& fs) {
         }
     }
     const bool busy = rb_pending && (!begun || (any && !gpu_ok));   // (this batch's wait timed out, or one before it is still running)
-    for (Flush& f : fs) f.ok = flush_finish(f, gpu_ok), f.busy = busy && !f.ok;
+    for (Flush& f : fs) f.ok = flush_finish(f, gpu_ok, why, back), f.busy = busy && !f.ok;
 }
-bool flush_texture(Texture& t, uint64_t clip_lo, uint64_t clip_hi) {
+bool flush_texture(Texture& t, uint64_t clip_lo, uint64_t clip_hi, WrittenBack& back) {
     std::vector<Flush> one;
     one.push_back(Flush{&t, clip_lo, clip_hi});
-    flush_textures(one);
+    flush_textures(one, FlushFor::Read, back);
     return one[0].ok;
 }
 // (longshot) Small mip-chained textures the GPU drew in one frame: their texels into their memory, from two frames later
@@ -6430,7 +6443,7 @@ std::vector<uint64_t> drawn_others(const std::vector<const Texture*>& ts) {
     return other;
 }
 /// The batches the GPU is done copying: their texels into memory, where the texture is still as it was copied
-void drawn_writeback_finish() {
+void drawn_writeback_finish(WrittenBack& back) {
     static int64_t batches, done, failed, left_cpu, dropped, bytes;
     static double all_ms;
     while (!drawn_batches.empty() && drawn_batches.front().value <= completed_value) {
@@ -6454,7 +6467,7 @@ void drawn_writeback_finish() {
                 dropped++;
                 continue;
             }
-            f.ok = flush_finish(f, true);
+            f.ok = flush_finish(f, true, FlushFor::Read, back);
             f.t->written_back_for = f.t->last_written;   // (written, or the CPU's memory now: not tried again for this drawing)
             if (!f.ok) {
                 (f.touched ? left_cpu : failed)++;
@@ -6475,8 +6488,8 @@ void drawn_writeback_finish() {
                  (long long)done, (long long)(bytes >> 10), all_ms, (long long)left_cpu, (long long)dropped, (long long)failed);
     }
 }
-void drawn_writeback_frame() {
-    drawn_writeback_finish();
+void drawn_writeback_frame(WrittenBack& back) {
+    drawn_writeback_finish(back);
     if (drawn_batches.size() >= kDrawnBatches) return;
     std::vector<std::pair<uint64_t, Texture*>> noted;
     {
@@ -6589,8 +6602,9 @@ int texture_flush_to_guest(uint64_t lo, uint64_t size) {
     }
     int done = 0;
     uint64_t bytes = 0;
+    WrittenBack back;   // (marked as it goes, before the caller changes the mapping)
     for (Texture* t : todo) {
-        if (!flush_texture(*t, lo, hi)) continue;
+        if (!flush_texture(*t, lo, hi, back)) continue;
         done++, bytes += t->guest_size;
         if (t->gpu < lo || t->gpu + t->guest_size > hi) continue;   // (a part of it: the rest is still only in the image)
         // (its memory is its content now: CPU writes to it count again, and an image made over it uploads it)
@@ -7737,7 +7751,7 @@ void retire_cancel_remapped(uint64_t lo, uint64_t hi) {
 }
 /// The retiring textures the GPU is done copying: their texels into their memory where the texture is still as it was chosen,
 /// then their end; the ones used since live again
-void retire_finish() {
+void retire_finish(WrittenBack& back) {
     static int64_t done, cancelled, stale, failed, lost_gone, remapped;
     static double all_ms;
     if (retiring.empty() || retiring.front().value > completed_value) return;
@@ -7777,7 +7791,7 @@ void retire_finish() {
         }
         bool ok = false;
         if (s == evict_retire::Step::Write) {
-            ok = flush_finish(r.f, true);   // (frees its staging buffer)
+            ok = flush_finish(r.f, true, FlushFor::Eviction, back);   // (frees its staging buffer)
             (ok ? done : failed)++, wrote += ok;
         } else {   // (Stale: its write-back would put old texels over the other image's memory)
             if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);
@@ -7843,8 +7857,11 @@ void texture_frame(uint64_t completed) {
     completed_value = completed;
     texture_complete_writes(completed);
     frame_no++;
-    drawn_writeback_frame();
-    retire_finish();   // (before any pass: what retired is off the budget's count)
+    {
+        WrittenBack back;
+        drawn_writeback_frame(back);
+        retire_finish(back);   // (before any pass: what retired is off the budget's count)
+    }
     rewrites_frame();   // (RX_VK_LOG_REWRITES)
     reuse_retire_frame();
     if (memory_refused.exchange(false, std::memory_order_relaxed)) {   // (#1879: a submit refused for want of memory since the last)
@@ -8932,9 +8949,10 @@ void texture_frame(uint64_t completed) {
     } else {   // (RX_VK_EVICT_WRITEBACK_WAIT=1: batches of up to 64 textures or ~512 MB of staging memory, each one submission and one wait)
         std::vector<Flush> batch;
         uint64_t batch_bytes = 0;
+        WrittenBack back;
         const auto run = [&] {
             if (batch.empty()) return;
-            flush_textures(batch);
+            flush_textures(batch, FlushFor::Eviction, back);
             for (const Flush& f : batch)
                 if (f.busy) flush_later.insert(f.t);
                 else if (f.ok) {

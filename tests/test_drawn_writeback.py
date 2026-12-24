@@ -33,7 +33,7 @@ def check_source():
                    "guest_swap(p.gpu, staged.data() + p.at, was.data() + (p.gpu - t.gpu), p.n, nullptr, went.data() + p.at);",
                    "f.written_hash = drawn_writeback::hash(again.data(), again.size());",
                    "f.t->written_back_hash = f.written_hash;",
-                   "    frame_no++;\n    drawn_writeback_frame();",
+                   "    frame_no++;\n    {\n        WrittenBack back;\n        drawn_writeback_frame(back);",
                    "f.t->written_back_for = f.t->last_written;"):
         if needle not in src:
             raise SystemExit("vk_texture.cpp no longer has: " + needle)

@@ -40,6 +40,7 @@ extern uint8_t *window;
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define GP(a) ((void *)(window + (a)))
 #define HOS_WRITTEN(p, n) ((void)0)
+static inline void hos_writing(const void *p, size_t n) { (void)p, (void)n; }   /* (the mark before a long write: tests/test_wb_guard.py) */
 typedef struct HleCount { const char *name; long calls; } HleCount;   /* (host/hos.h's, HOS_HLE_STATS) */
 static int hos_hle_stats = 1;
 static inline void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) { h->calls++; fn(c); }

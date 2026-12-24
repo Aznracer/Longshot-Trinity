@@ -60,6 +60,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define G64(a) (*(uint64_t *)GP(a))
 #define G32(a) (*(uint32_t *)GP(a))
 #define HOS_WRITTEN(p, n) ((void)0)
+static inline void hos_writing(const void *p, size_t n) { (void)p, (void)n; }   /* (the mark before a long write: tests/test_wb_guard.py) */
 static LONG64 InterlockedCompareExchange64(volatile LONG64 *p, LONG64 x, LONG64 cmp) { (void)x, (void)cmp; return *p; }
 static int video_log(void) { return 0; }
 static void hos_log(const char *f, ...) { (void)f; }

@@ -57,6 +57,7 @@ static __attribute__((noinline)) void copy_pieces(Ctx *c, uint8_t *d, const uint
     if (d <= s || d >= s + n) {          /* (forward: a piece overwrites only source bytes already copied) */
         for (uint64_t at = 0; at < n;) {
             const uint64_t k = n - at < LIBC_PIECE ? n - at : LIBC_PIECE;
+            hos_writing(d + at, (size_t)k);
             memmove(d + at, s + at, (size_t)k);
             HOS_WRITTEN(d + at, (size_t)k);
             if ((at += k) < n) A64_POLL(c);
@@ -64,6 +65,7 @@ static __attribute__((noinline)) void copy_pieces(Ctx *c, uint8_t *d, const uint
     } else {                             /* (the destination above an overlapping source: from the end) */
         for (uint64_t end = n; end;) {
             const uint64_t k = end < LIBC_PIECE ? end : LIBC_PIECE;
+            hos_writing(d + end - k, (size_t)k);
             memmove(d + end - k, s + end - k, (size_t)k);
             HOS_WRITTEN(d + end - k, (size_t)k);
             if ((end -= k)) A64_POLL(c);
@@ -76,6 +78,7 @@ static inline void copy_marked(Ctx *c, uint8_t *d, const uint8_t *s, uint64_t n)
         copy_pieces(c, d, s, n);
         return;
     }
+    hos_writing(d, (size_t)n);
     memmove(d, s, (size_t)n);
     HOS_WRITTEN(d, (size_t)n);
 }
@@ -84,6 +87,7 @@ static __attribute__((noinline)) void fill_pieces(Ctx *c, uint8_t *d, int v, uin
     LIBC_COUNT(LIBC_PIECED);
     for (uint64_t at = 0; at < n;) {
         const uint64_t k = n - at < LIBC_PIECE ? n - at : LIBC_PIECE;
+        hos_writing(d + at, (size_t)k);
         memset(d + at, v, (size_t)k);
         HOS_WRITTEN(d + at, (size_t)k);
         if ((at += k) < n) A64_POLL(c);
@@ -122,6 +126,7 @@ ENTRY_HOOK_SYM_FROM(memset, 8) {
     LIBC_COUNT(LIBC_MEMSET);
     if (__builtin_expect(n > LIBC_PIECE, 0)) fill_pieces(c, d, (int)(uint8_t)ARG(1), n);
     else {
+        hos_writing(d, (size_t)n);
         memset(d, (int)(uint8_t)ARG(1), (size_t)n);
         HOS_WRITTEN(d, (size_t)n);
     }

@@ -89,6 +89,7 @@ struct NoFull { uint64_t operator[](uint64_t) const { return 0; } } region_full;
 uint64_t load_gen(uint64_t g) { return g; }
 int capture_ranges_merged() { return 0; }
 struct RangeWalk { int r; bool in(uint64_t at) const { return captured(at); } };
+void scanned_note(const uint32_t*, int64_t) {}   // (for a texture's write-back: tests/test_wb_guard.py)
 #include "cut/tm_memory.inc"
 #include "cut/tm_written.inc"
 

@@ -27,16 +27,16 @@ def check_source():
                    "ts.push_back(!r.remapped && drawn_alive(r.f.clip_lo, t) && t->id == r.id && t->retiring ? t : nullptr);",
                    "retire_cancel_remapped(lo, hi);   // (before the loop",
                    "const std::vector<uint64_t> other = drawn_others(ts);   // (drawn over since it was chosen",
-                   "ok = flush_finish(r.f, true);",
+                   "ok = flush_finish(r.f, true, FlushFor::Eviction, back);",
                    "destroy_later(*t, completed_value);",
-                   "    drawn_writeback_frame();\n    retire_finish();",
+                   "        drawn_writeback_frame(back);\n        retire_finish(back);",
                    "uint64_t pending_bytes = evict_retire::pending(retiring_bytes, total_bytes);",
                    "if (tex->last_value > completed || tex->retiring) continue;"):
         if needle not in src:
             raise SystemExit("vk_texture.cpp no longer has: " + needle)
     # (the wait stays only behind the switch: flush_textures is the eviction's only other way)
     head = src.index("if (!evict_writeback_wait()) {")
-    if "flush_textures(batch);" not in src[head:head + 3000]:
+    if "flush_textures(batch, FlushFor::Eviction, back);" not in src[head:head + 3000]:
         raise SystemExit("the eviction's synchronous write-back is no longer behind RX_VK_EVICT_WRITEBACK_WAIT")
 
 

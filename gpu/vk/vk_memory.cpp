@@ -38,6 +38,7 @@
 #include "vk_gprof.h"      // (RX_VK_PASS_TIMING)
 #include "import_hold.h"
 #include "import_reach.h"
+#include "guarded_write.h"
 #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
 #include "mirror_trim.h"
 #include "wb_learn.h"
@@ -949,6 +950,23 @@ std::mutex collect_mu;
 tex_move::Watches move_watches;   // (longshot, RX_VK_TEX_MOVES; collect_mu: told of every page whose mark is taken)
 std::vector<std::pair<uint64_t, uint64_t>> moves_copied;   // (collect_mu: where the game's compaction copied to since the last line)
 std::vector<uint32_t> moves_marked;   // (collect_mu: the pages memory_moves_take took the marks of, not stamped yet)
+// (Longshot #4499; scanned_mu, taken after collect_mu and before cap_mu) The pages each capture's scan took the marks of, by the
+// thread making it, until the capture is queued or taken: with the marks gone and the capture not in `captures` yet, a texture's
+// write-back (memory_publish) finds them here. It looks here, then in `captures`, then at the stamps, the way a capture goes
+std::mutex scanned_mu;
+std::vector<std::pair<std::thread::id, std::vector<uint32_t>>> scanned_unqueued;
+void scanned_note(const uint32_t* pages, int64_t n) {   // (capture_scan, collect_mu held; a call of its own: capture_scan's play profile)
+    if (n <= 0) return;
+    std::vector<uint32_t> taken(pages, pages + n);
+    std::lock_guard lk(scanned_mu);
+    scanned_unqueued.emplace_back(std::this_thread::get_id(), std::move(taken));
+}
+struct ScannedUntilQueued {   // (around a capture's making and its queueing or its take: this thread's pages let go at the end)
+    ~ScannedUntilQueued() {
+        std::lock_guard lk(scanned_mu);
+        std::erase_if(scanned_unqueued, [](const auto& e) { return e.first == std::this_thread::get_id(); });
+    }
+};
 
 void stamp_page(uint64_t p, uint64_t g) {
     if (p >= kPages) return;
@@ -2556,6 +2574,7 @@ void memory_capture_submit() {
 #ifdef TRACY_ENABLE
     HT_SCOPE("memory_capture_submit");
 #endif
+    const ScannedUntilQueued scanned;
     std::unique_ptr<Capture> c = capture_make();
     // (RX_VK_MEM_CHECK: numbered as it is queued; the callers queue their captures and their jobs under one lock)
     if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;
@@ -2595,6 +2614,7 @@ int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, u
     std::lock_guard lk(collect_mu);
     const int64_t n = host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(ranges.data()), (int)ranges.size(), pages);
     move_watches.taken(*pages, n);
+    scanned_note(*pages, n);
     return n;
 }
 }
@@ -4092,6 +4112,7 @@ bool memory_capture_now(uint64_t value, uint64_t completed) {
     HT_SCOPE("memory_capture_now");
 #endif
     if (completed > mem_completed) mem_completed = completed;
+    const ScannedUntilQueued scanned;
     std::unique_ptr<Capture> c = capture_make();
     if (c && mem_check_on()) {   // (RX_VK_MEM_CHECK: made and taken here, its own pair)
         c->check_seq = mem_checker().capture_made();
@@ -7798,6 +7819,91 @@ void guest_cpu_wrote(uint64_t gpu, uint64_t n) {
         if (k == 64) shadow_written_to(shadow_written_by_replay, pages, k), k = 0;
     }
     if (k) shadow_written_to(shadow_written_by_replay, pages, k);
+}
+// ---- a texture's texels into memory the game may be using again (vk_internal.h; Longshot #4499) ----
+// The game gives a drawn picture's memory to something else, and an eviction's write-back comes milliseconds after the new owner's
+// first stores: its marks are there and its stamps are not, since those wait for the capture's take or the next collection. So the
+// marks are asked too, page by page right before the page's write and again after it: a store made in between either makes the
+// swap fail or, when it wrote what was there already, shows in the second look, and the texels come out again (but a 0 of theirs:
+// guarded_write::take_out). The host's long writes for the game, a clear or a file's read, mark before their first byte too
+// (host/hos.h hos_writing). A texture written back because its memory is about to be read or mapped elsewhere goes by the stamps
+// alone, as before: a mark there may be older than its drawing (memory_collect_written sets a captured page's again), and the
+// page's texels would be lost to the read
+namespace {
+/// (collect_mu held) f(page) for each guest page of [lo, hi] whose mark a capture, or the compaction's line, took and whose stamp is
+/// still to come. (One being taken is in none of these: the take and an eviction's write-back are the replay's, in turn)
+template <class F> void pages_unstamped(uint32_t lo, uint32_t hi, F&& f) {
+    const auto in = [&](const std::vector<uint32_t>& pages) {   // (in address order: collect_in over sorted ranges)
+        for (auto it = std::lower_bound(pages.begin(), pages.end(), lo); it != pages.end() && *it <= hi; ++it) f(*it);
+    };
+    for (const uint32_t p : moves_marked)   // (RX_VK_TEX_MOVES: a few, two rounds' one after the other)
+        if (p >= lo && p <= hi) f(p);
+    {
+        std::lock_guard sk(scanned_mu);   // (before `captures`: scanned_unqueued)
+        for (const auto& e : scanned_unqueued) in(e.second);
+    }
+    std::lock_guard lk(cap_mu);
+    for (const auto& c : captures) in(c->pages);
+}
+/// f(offset, bytes, host memory, guest address) over [gpu, gpu + n), to each 64 KB line of the GPU address: as much as one page of a
+/// virtual pool maps, and as long as collect_mu is held at once. false: some of it is not mapped (left out)
+template <class F> bool guest_chunks(uint64_t gpu, uint64_t n, F&& f) {
+    bool all = true;
+    for (uint64_t at = 0; at < n;) {
+        uint64_t avail = 0;
+        uint8_t* const mem = host->gpu_ptr(gpu + at, &avail);
+        const uint64_t guest = mem && avail ? host->gpu_guest(gpu + at) : 0;
+        uint64_t k = std::min(n - at, 0x10000 - ((gpu + at) & 0xFFFF));
+        if (guest) f(at, k = std::min(k, avail), mem, guest);
+        else k = std::min(k, 4096 - ((gpu + at) & 4095)), all = false;
+        at += k;
+    }
+    return all;
+}
+bool page_marked(uint64_t page) { return host->page_written && host->page_written(page) > 0; }   // (-1: not known)
+} // namespace
+bool memory_publish(uint64_t gpu, const uint8_t* was, const uint8_t* to, uint64_t n, uint64_t gen, bool gone, uint64_t& kept,
+                    WrittenBack& back) {
+    auto& wrote = back.wrote;
+    return guest_chunks(gpu, n, [&](uint64_t at, uint64_t bytes, uint8_t* mem, uint64_t guest) {
+        const uint64_t first = guest >> kPageShift, last = (guest + bytes - 1) >> kPageShift;
+        uint32_t keep = 0;   // (a bit a page of the chunk: 17 at most)
+        std::lock_guard lk(collect_mu);   // (no mark is taken, and no page stamped by a collection, from the questions to the last look)
+        std::atomic_thread_fence(std::memory_order_acquire);   // (bytes of a write in `was`: its mark is seen here)
+        if (gone) pages_unstamped((uint32_t)first, (uint32_t)last, [&](uint32_t p) { keep |= 1u << (p - first); });
+        for (uint64_t p = first; p <= last; p++) {
+            const uint64_t lo = std::max(p << kPageShift, guest), hi = std::min((p + 1) << kPageShift, guest + bytes);
+            const uint64_t off = lo - guest, k = hi - lo;
+            if ((keep >> (p - first) & 1) || page_gen(p) > gen || (gone && page_marked(p))) {
+                kept += k;
+                continue;
+            }
+            guarded_write::Put put;
+            guarded_write::put(mem + off, was + at + off, to + at + off, (size_t)k, put);
+            if (gone && page_marked(p)) guarded_write::take_out(mem + off, was + at + off, to + at + off, (size_t)k, put), kept += k;
+            const uint64_t a = gpu + at + off;   // (taken out too: a capture may have copied the texels meanwhile)
+            if (!wrote.empty() && wrote.back().second == a) wrote.back().second = a + k;
+            else wrote.push_back({a, a + k});
+        }
+    });
+}
+bool memory_marked(uint64_t gpu, uint64_t n) {
+    const uint64_t lo = (gpu + 4095) & ~4095ull, hi = (gpu + n) & ~4095ull;
+    bool any = false;
+    if (lo >= hi) return any;
+    std::lock_guard lk(collect_mu);
+    guest_chunks(lo, hi - lo, [&](uint64_t, uint64_t bytes, uint8_t*, uint64_t guest) {
+        const uint32_t first = (uint32_t)(guest >> kPageShift), last = (uint32_t)((guest + bytes - 1) >> kPageShift);
+        for (uint32_t p = first; p <= last; p++) any |= page_marked(p);
+        pages_unstamped(first, last, [&](uint32_t) { any = true; });
+    });
+    return any;
+}
+WrittenBack::~WrittenBack() {
+    for (const auto& [lo, hi] : wrote) {
+        guest_chunks(lo, hi - lo, [](uint64_t, uint64_t bytes, uint8_t* mem, uint64_t) { host->mark_written(mem, bytes); });
+        guest_cpu_wrote(lo, hi - lo);
+    }
 }
 // A run of a pool (offsets, in whole words) as the pass's chunks, in order: the words before its first 16-byte vector, the
 // vectors 64 KB at most at a time, the words after the last; emit(offset, bytes, vectors). (tests/test_wb_diff_split.py)

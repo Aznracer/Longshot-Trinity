@@ -18,6 +18,8 @@ static uint64_t nvn_gpu_contiguous(uint64_t gpu, uint64_t n) {
 static void *nvn_gpu_host(uint64_t gpu) { return mem + map[gpu / RUN] * RUN + gpu % RUN; }
 static uint8_t marked[4 * RUN];
 static void HOS_WRITTEN(const void *p, size_t n) { memset(marked + ((const uint8_t *)p - mem), 1, n); }
+static int begun;   /* (hos_writing, the mark before a long write, on no page HOS_WRITTEN would not mark) */
+static void hos_writing(const void *p, size_t n) { (void)p, (void)n, begun++; }
 static int follows = 1, started = 1;
 static int storage_moving(uint64_t src, uint64_t dst, uint64_t n, int to_work) { return (void)src, (void)dst, (void)to_work, follows && n; }
 static struct { int (*nvn_storage_moving)(uint64_t, uint64_t, uint64_t, int); } the_vk = {storage_moving}, *vk = &the_vk;

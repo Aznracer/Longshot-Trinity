@@ -274,6 +274,8 @@ int hos_site_occ_raster(Ctx *A64_NOESC c) {
         size_t tiles_bytes = 0, mips_bytes = 0;
         if (!occ_extract_and_validate(c, &args, &self, &tiles_bytes, &mips_bytes)) return 0;
 
+        hos_writing(args.tiles, tiles_bytes);
+        if (mips_bytes) hos_writing(args.mips, mips_bytes);
         OccRasterOut out;
         occ_raster_run(&args, &out);
 
