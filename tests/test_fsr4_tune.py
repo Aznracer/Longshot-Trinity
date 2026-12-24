@@ -1185,7 +1185,7 @@ def source_problems():
     close = function_body(src, "void close()")
     if "closing.exchange(true)" not in close or "wait_for(" not in close:
         problems.append("tune::close does not stop the jobs and wait for the one building")
-    if "void fsr4_close() { tune::close(); }" not in src or src.count("void fsr4_close()") != 2:
+    if "void fsr4_close() { tune::close(); }" not in src or src.count("void fsr4_close()") != 3:   # (and the PS5's)
         problems.append("fsr4_close is not defined in both builds (with and without FSR)")
     for fn, real in [("create_buffer", "real_cb"), ("create_shader_module", "real_csm"),
                      ("create_compute_pipelines", "real_ccp")]:
