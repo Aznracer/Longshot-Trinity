@@ -58,7 +58,9 @@ platform_init(const char *title_name)
    static char prefix[64];
    snprintf(prefix, sizeof(prefix), "[%s] ", title_name);
    const int captured = ps5_klog_capture_stderr(prefix);
-   say("starts (standard error to klog: %s)", captured == 0 ? "yes" : "no");
+   int hos_ps5_klog_queue_start(void);   /* (klog_queue.c: no thread of the game waits for klog) */
+   const int queued = captured == 0 && hos_ps5_klog_queue_start();
+   say("starts (standard error to klog: %s)", captured != 0 ? "no" : queued ? "yes, by a queue" : "yes");
    /* The shell's splash covers the title's frames until it is dismissed. */
    say("splash dismissed: %d", sceSystemServiceHideSplashScreen());
    const int32_t vout = sceVideoOutOpen(PS5_VIDEO_OUT_USER_SYSTEM, 0, 0, NULL);

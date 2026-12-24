@@ -1569,6 +1569,12 @@ int main(int argc, char **argv) {
     profile_start_slot();   /* (the profile's start_slot as HOS_START_SLOT, after the file, which may set it) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
 #ifdef __PROSPERO__
+    {   /* (a thread's own variables found without the thread library from here: host/ps5/tls_fast.c, HOS_PS5_TLS_FAST) */
+        void hos_ps5_tls_start(char *line, size_t cap);
+        char line[320];
+        hos_ps5_tls_start(line, sizeof line);
+        hos_log("ps5: %s", line);
+    }
     void hos_ps5_memory_floor_start(void);
     hos_ps5_memory_floor_start();   /* (the title closes itself before the console runs out of memory: host/ps5/win32_ps5.c) */
 #endif

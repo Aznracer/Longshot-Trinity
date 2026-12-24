@@ -49,6 +49,7 @@ int32_t sceKernelMprotect(const void *address, size_t bytes, int protection);
 
 static DWORD set_error(DWORD e) { SetLastError(e); return e; }
 int sceKernelDebugOutText(int channel, const char *text);
+void hos_ps5_klog_drain(int ms);   /* (klog_queue.c) */
 /* A line straight to klog: standard error goes through the platform layer's pipe and thread, which a crash outruns */
 void hos_ps5_klog_now(const char *fmt, ...) {
     char line[320];
@@ -593,6 +594,8 @@ static void reaper_start(void) {
 
 void hos_ps5_sample_register(void);
 static void *thread_trampoline(void *p) {
+    void hos_ps5_tls_thread_starts(void);
+    hos_ps5_tls_thread_starts();   /* (before the first of its own variables: tls_fast.c) */
     Reap *r = (Reap *)p;
     hos_ps5_signal_stack();
     hos_ps5_sample_register();
@@ -727,6 +730,7 @@ void hos_ps5_exit(int code) {
     hos_ps5_trace("exit %d: the title asked the console to close it", code);
     hos_ps5_mic_end();   /* (300 ms at most; nothing when the microphone was never opened) */
     fflush(NULL);
+    hos_ps5_klog_drain(1500);
     (void)sceSystemServiceLoadExec("exit", NULL);
     for (;;) sceKernelUsleep(100000);
 }
@@ -741,6 +745,7 @@ void hos_ps5_restart(const char *why) {
     fprintf(stderr, "[ps5] restart: %s: the title starts again\n", why);
     hos_ps5_mic_end();   /* (the microphone's port given back first: the start it makes opens its own) */
     fflush(NULL);
+    hos_ps5_klog_drain(1500);
     /* (the start it makes knows itself by this file, which host/hos_main.c deletes: LoadExec's arguments do not reach it) */
     FILE *m = fopen("/app0/restarted.txt", "w");
     if (m) fputs(why, m), fclose(m);

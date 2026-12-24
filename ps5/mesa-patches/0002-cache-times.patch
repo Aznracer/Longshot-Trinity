@@ -1,0 +1,37 @@
+The shader cache's read times are not rewritten in play (Longshot Trinity).
+
+Mesa's database cache, opened by one process alone as on the console, wrote
+the times of what was read into its index at every 256th read of a part: up to
+256 records in place, under the part's lock, on the thread that asked for a
+shader. Grapnel Shot Next (hypnotiqphil, 6ad959c3) found play frozen for 9 to
+31 s at a time in it on a PS5. The times only order an eviction; they are
+still written when the cache is closed or compacted.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674, without
+changing the driver's build id: prepared shaders stay.
+
+diff --git a/src/util/mesa_cache_db.c b/src/util/mesa_cache_db.c
+index ae12f117f3b..1c0635cdc09 100644
+--- a/src/util/mesa_cache_db.c
++++ b/src/util/mesa_cache_db.c
+@@ -934,16 +934,15 @@ mesa_cache_db_read_entry(struct mesa_cache_db *db,
+       goto fail_fatal;
+ 
+    if (db->owned) {
+-      /* The index file's copy of the access time is written in batches: a
+-       * write at every hit, under the lock, made readers on other threads
+-       * wait for it. */
++      /* The index file's copy of the access time is written when the cache is
++       * closed or compacted, not in between: every 256th read of a part wrote
++       * up to 256 records in place, under the lock, on the thread asking for a
++       * shader. The times only order an eviction. */
+       hash_entry->last_access_time = os_time_get_nano();
+       if (!hash_entry->time_dirty) {
+          hash_entry->time_dirty = true;
+          db->dirty_times++;
+       }
+-      if (db->dirty_times >= 256 && !mesa_db_write_times(db))
+-         goto fail_fatal;
+    } else {
+       if (!mesa_db_seek(db->index.file, hash_entry->index_db_file_offset) ||
+           !mesa_db_read(db->index.file, &index_entry) ||
