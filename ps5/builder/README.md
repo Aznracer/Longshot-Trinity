@@ -22,11 +22,15 @@ python3 -I ps5/builder/package.py --system windows-x64         # dist/builder/Lo
 ## Releases
 
 `.github/workflows/builder-release.yml` runs when a release is **published** on GitHub: it builds the kit
-(ubuntu-24.04), makes both packages (ubuntu-22.04), starts each on its own system (`--check` and the window's
-`--self-test` on ubuntu-22.04 and windows-latest), and only then attaches the four files to the release:
+(ubuntu-24.04), then the four packages side by side, a job each. Both Mac apps are started once they are made (`--check` and
+the window's `--self-test`). Each job attaches its own files to the release as soon as they are ready:
 
-    LongshotTrinityBuilder-<tag>-x86_64.AppImage        (+ .sha256)
+    LongshotTrinityBuilder-<tag>-linux-x64.AppImage     (+ .sha256)
     LongshotTrinityBuilder-<tag>-windows-x64.zip        (+ .sha256)
+    LongshotTrinityBuilder-<tag>-macos-x64.zip          (+ .sha256)
+    LongshotTrinityBuilder-<tag>-macos-arm64.zip        (+ .sha256)
+
+A job that failed or found no machine is run again alone, within the 3 days the kit is kept: "Re-run failed jobs".
 
 To cut one: `gh release create ps5-v0.1.0 --title "..." --notes "..."` (or the Releases page). The tag names the
 files. "Run workflow" on the Actions page does everything but the upload and keeps the packages as the run's

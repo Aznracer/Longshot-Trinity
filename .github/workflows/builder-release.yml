@@ -1,13 +1,13 @@
-# Longshot Trinity Builder: the AppImage (Linux) and the portable Windows folder, built and attached to a release when one is
-# published. Nothing here has or makes game content: the kit is what the title is made of besides the game, and players
+# Longshot Trinity Builder: the AppImage (Linux), the portable Windows folder and the two Mac apps, built and attached to a
+# release when one is published. Nothing here has or makes game content: the kit is what the title is made of besides the game, and players
 # add their own game on their own PC.
 #
 #   kit            ps5/builder/build_kit.sh: RADV, FFmpeg, the SDK, the runtime and the renderer for the console (no game)
-#   package        ps5/builder/package.py: both systems' packages, on Linux (the Windows one is cross-built)
-#   check-*        each package started on its own system: the builder's parts checked, the window opened (pipeline.py --check)
-#   publish        the two files and their SHA-256 attached to the release; only when both checks passed
+#   package-*      ps5/builder/package.py, one job a system (the Windows one is cross-built, on Linux). Each attaches its own
+#                  file and its SHA-256 to the release as soon as it is made: none waits for another system's machine, and one
+#                  that fails or finds no machine is run again alone ("Re-run failed jobs")
 #
-# "Run workflow" (workflow_dispatch) does everything but publish, and keeps the packages as the run's artifacts.
+# "Run workflow" (workflow_dispatch) attaches nothing: it keeps the packages as the run's artifacts.
 name: Builder release
 
 on:
@@ -73,6 +73,8 @@ jobs:
   package-linux-x64:
     name: The Linux AppImage (Linux x64)
     needs: kit
+    permissions:
+      contents: write   # (its last step attaches it to the release)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -95,10 +97,18 @@ jobs:
             dist/builder/*-linux-x64.AppImage
             dist/builder/*-linux-x64.AppImage.sha256
           compression-level: 0
+      - name: Attach it to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/builder/*-linux-x64.AppImage dist/builder/*-linux-x64.AppImage.sha256 --clobber --repo "$GITHUB_REPOSITORY"
 
   package-windows-x64:
     name: The Windows Portable Folder (Windows x64)
     needs: kit
+    permissions:
+      contents: write   # (its last step attaches it to the release)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -121,10 +131,18 @@ jobs:
             dist/builder/*-windows-x64.zip
             dist/builder/*-windows-x64.zip.sha256
           compression-level: 0
+      - name: Attach it to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/builder/*-windows-x64.zip dist/builder/*-windows-x64.zip.sha256 --clobber --repo "$GITHUB_REPOSITORY"
 
   package-macos-x64:
     name: The macOS Intel App Bundle (macOS x64)
     needs: kit
+    permissions:
+      contents: write   # (its last step attaches it to the release)
     runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
@@ -151,10 +169,18 @@ jobs:
             dist/builder/*-macos-x64.zip
             dist/builder/*-macos-x64.zip.sha256
           compression-level: 0
+      - name: Attach it to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/builder/*-macos-x64.zip dist/builder/*-macos-x64.zip.sha256 --clobber --repo "$GITHUB_REPOSITORY"
 
   package-macos-arm64:
     name: The macOS Apple Silicon App Bundle (macOS arm64)
     needs: kit
+    permissions:
+      contents: write   # (its last step attaches it to the release)
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -181,21 +207,9 @@ jobs:
             dist/builder/*-macos-arm64.zip
             dist/builder/*-macos-arm64.zip.sha256
           compression-level: 0
-
-  publish:
-    name: Attach them to the release
-    if: always() && github.event_name == 'release' && needs.package-linux-x64.result == 'success' && needs.package-windows-x64.result == 'success' && needs.package-macos-x64.result == 'success'
-    needs: [package-linux-x64, package-windows-x64, package-macos-x64, package-macos-arm64]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          pattern: builder-*
-          merge-multiple: true
-      - name: Upload
+      - name: Attach it to the release
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" *.AppImage *.AppImage.sha256 *.zip *.zip.sha256 --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" dist/builder/*-macos-arm64.zip dist/builder/*-macos-arm64.zip.sha256 --clobber --repo "$GITHUB_REPOSITORY"
