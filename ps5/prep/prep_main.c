@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE) */
 /* longshot-prep: the console's renderer (gpu/vk built as the PS5 builds it, __PROSPERO__) started with no window and no
    game, as a --prepare-shaders run starts it (host/rx_backend.c rx_prepare_shaders): it translates every shader of
    longshot_shaders.bin into cache/longshot_programs.zst.bin and builds the pipelines into the driver's cache, through the

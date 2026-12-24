@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
 """Prepare a title folder's shaders and pipelines on a computer, so that the PS5 does not at its first start.
 
   python3 ps5/prep/prepare_shaders.py --title <the PPSA99198 folder the builder made>

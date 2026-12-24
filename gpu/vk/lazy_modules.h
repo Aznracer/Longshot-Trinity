@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE),
+// and the authors named in vk_lazy_modules.cpp
 // lazy_modules.h: the SPIR-V of the programs read from the program cache kept packed on the PS5 (vk_lazy_modules.cpp).
 #pragma once
 #include <cstdint>

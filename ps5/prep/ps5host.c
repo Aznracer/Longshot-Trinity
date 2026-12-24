@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
  *
  * ps5host: the PS5 platform layer's kernel and AGC calls (ps5platform/kernel.h, agc.h) on Linux, so that PS5_Mesa's RADV
  * with its PS5 winsys runs on a PC to compile the console's shaders and pipelines into the console's own cache. No GPU:

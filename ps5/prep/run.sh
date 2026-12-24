@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
 # The console's shaders and pipelines prepared for a title folder, by the driver and renderer beside this file (prep_linux.sh
 # made them): cache/ and radv-shader-cache/ in the title folder, as the PS5's first start leaves them.
 #   sh run.sh <title folder>

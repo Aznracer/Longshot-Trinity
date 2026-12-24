@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
 // (Longshot Trinity v0.8.71, PS5) When the console's free memory is about to run out: the textures no present of the last few drew go
 // at once, and again every few presents while it lasts (vk_texture.cpp evict_textures). A warp leaves an area drawn until its last
 // frame, so the release of what 60 presents did not use found little there, and the game's load took 383 -> 110 MiB in under a second

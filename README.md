@@ -65,3 +65,6 @@ Trinity is built on other people's work:
 ## License
 
 [GNU General Public License v3.0](LICENSE), as Longshot and PS5 Longshot Plus. Third-party parts keep their own licenses.
+
+What Trinity added is copyright (C) 2026 Aznracer and the Longshot Trinity contributors. If you reuse it, keep the credit:
+[NOTICE](NOTICE) says what is Trinity's and what to keep. What came from the projects above stays theirs.

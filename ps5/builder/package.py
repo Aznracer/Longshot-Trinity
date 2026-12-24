@@ -276,7 +276,8 @@ def stage(system, a):
     shutil.copy2(os.path.join(ROOT, "ps5", "sce_sys", "icon0.png"), os.path.join(top, "app", "longshot.png"))
     shutil.copytree(a.kit, os.path.join(top, "kit"))
     native_parts(system, vulkan, a.cache, top, os.path.join(top, "kit"))
-    shutil.copy2(os.path.join(ROOT, "LICENSE"), os.path.join(top, "LICENSE"))
+    for f in ("LICENSE", "NOTICE"):
+        shutil.copy2(os.path.join(ROOT, f), os.path.join(top, f))
     ver = version()
     open(os.path.join(top, "VERSION"), "w").write(ver + "\n")
     if linux or macos:

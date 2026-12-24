@@ -1,5 +1,5 @@
 // A write of the replay's into a page of guest memory the game's threads may be writing too (vk_memory.cpp memory_publish).
-// tests/test_wb_guard.py
+// (from PC Longshot's #4499; ported to the PS5 in Longshot Trinity v0.8.83) tests/test_wb_guard.py
 #pragma once
 #include <cstddef>
 #include <cstdint>

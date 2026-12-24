@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE), and the authors named below
 // vk_lazy_modules.cpp: the SPIR-V of the programs read from the program cache, kept packed.
 //
 // (Longshot Trinity: after Longshot Oberon by rimidalv333, GPL-3.0, github.com/rimidalv333/longshot-oberon, "Lazy shader modules",

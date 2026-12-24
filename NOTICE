@@ -1,0 +1,35 @@
+Longshot Trinity
+Copyright (C) 2026 Aznracer and the Longshot Trinity contributors
+https://github.com/Aznracer/Longshot-Trinity
+
+Longshot Trinity is a modified version of PS5 Longshot Plus 0.3.6 (github.com/groovy2312/PS5_Longshot_Plus), which is made
+from PS5_Longshot (github.com/heydemoura/PS5_Longshot) and Longshot (git.magicbean.dev/MagicBeanDev/Longshot). It has been
+changed since December 2026; every change is a commit of its repository, with its date. It is free software under the GNU
+General Public License, version 3 or (at your option) any later version (LICENSE), without any warranty.
+
+The copyright above is for what Longshot Trinity added, and for nothing else. Everything it took from others stays theirs,
+under their own licenses: README.md's Credits, the files' own headers and the commits say what came from whom.
+
+
+What Longshot Trinity added
+
+  - the shader preparation on a computer (ps5/prep) and its step in the builder
+  - packed shader code owned by its handle (gpu/vk/vk_lazy_modules.cpp), after Longshot Oberon and Grapnel Shot Next
+  - the memory looked at before an image is made (gpu/vk/room_ahead.h), after Grapnel Shot Next
+  - the textures let go as memory runs out (gpu/vk/fast_release.h)
+  - render conditions evaluated on the GPU (gpu/vk/host_shaders/cond_eval.comp)
+  - the queue between the title and klog (host/ps5/klog_queue.c), after Grapnel Shot Next
+  - the title heap's patch (ps5/sdk-patches) and the driver's patches (ps5/mesa-patches), each naming its sources
+  - the settings (ps5/settings), the play profile (ps5/profile), and the ports of PC Longshot's changes to the PS5 that the
+    commits describe: the port is Trinity's, the change its author's
+
+
+Attribution (an additional term under section 7(b) of the GNU General Public License, version 3)
+
+For the material Longshot Trinity added, this attribution must be preserved in that material or in the Appropriate Legal
+Notices displayed by works containing it:
+
+    Includes parts of Longshot Trinity by Aznracer
+    https://github.com/Aznracer/Longshot-Trinity
+
+This term applies to that material alone. It asks nothing more of the works Longshot Trinity is made from.

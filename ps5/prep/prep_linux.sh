@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
 # The console's shaders and pipelines prepared for a title folder, as the PS5's first start prepares them (prepare_shaders.py runs it).
 #   bash prep_linux.sh <this project's folder> <title folder> <work folder>
 #   bash prep_linux.sh <this project's folder> --pack=<folder> <work folder>    (1 and 2 alone, laid out for the builder: run.sh)

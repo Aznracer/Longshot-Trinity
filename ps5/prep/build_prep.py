@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
 """The console's renderer (gpu/vk, as ps5/build.py compiles it for the PS5: __PROSPERO__, its flags, its sources) built for
 Linux as longshot-prep, to prepare the console's shaders on a PC through the console's RADV built for Linux.
 

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE), and the authors named below */
 /* Standard error between the title and klog: a queue, so that no thread of the game waits for klog.
 
    (Longshot Trinity, after Grapnel Shot Next by hypnotiqphil, GPL-3.0, github.com/hypnotiqphil/PS5_GrapnelShotNext 896f995f, whose

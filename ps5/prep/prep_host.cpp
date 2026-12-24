@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
 // longshot-prep's host: what a start with no game answers the renderer (host/rx_backend.c's vk_host, for --prepare-shaders),
 // and the console's own calls the renderer makes (host/ps5), done the PC's way.
 #include <cstdarg>

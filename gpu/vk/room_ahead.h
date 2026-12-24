@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE), and the authors named below
 // room_ahead.h: the title's free memory looked at before an image is made (PS5; vk_texture.cpp create_image_room).
 //
 // (Longshot Trinity, after Grapnel Shot Next by hypnotiqphil, GPL-3.0, github.com/hypnotiqphil/PS5_GrapnelShotNext f31ab0b9, ca391998,
