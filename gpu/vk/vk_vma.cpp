@@ -89,6 +89,22 @@ const uint64_t kImageBlock = (getenv("RX_VK_IMAGE_BLOCK_MB") ? (uint64_t)std::ma
 // image made there then took 30-70 ms (RTX 5070)
 VmaPool target_image_pool = VK_NULL_HANDLE;
 bool target_pool_tried = false;
+// (Longshot Trinity v0.8.90, RX_VK_TARGET_SPLIT_MB) and the small targets apart from the large ones, as the small textures are from the
+// others. In shared 32 MB blocks a few hundred KB of a long-lived small target kept a whole block when the 14 and 29 MB ones beside it
+// were let go: on a PS5 Pro the blocks held 640 MB for 240 to 320 MB of images through a whole session, of the memory the game takes too
+VmaPool target_small_pool = VK_NULL_HANDLE;
+constexpr uint64_t kTargetSmallBlock = 16ull << 20;
+uint64_t target_split_bytes() {
+    static const uint64_t v = [] {
+#ifdef __PROSPERO__
+        const int mb = env_int("RX_VK_TARGET_SPLIT_MB", 8);
+#else
+        const int mb = env_int("RX_VK_TARGET_SPLIT_MB", 0);
+#endif
+        return (uint64_t)std::clamp(mb, 0, (int)(kTargetSmallBlock >> 21)) << 20;   // (half a block of theirs at most)
+    }();
+    return v;
+}
 uint32_t target_image_pool_type = UINT32_MAX;   // (its memory type: VMA does not check an image's memoryTypeBits against a pool's)
 VmaPool images_pool();
 VmaPool target_images_pool() {
@@ -117,8 +133,20 @@ VmaPool target_images_pool() {
     if (vmaCreatePool(vma, &pi, &target_image_pool) != VK_SUCCESS) target_image_pool = VK_NULL_HANDLE;
     logf("vk: render targets' images from blocks of their own (%llu MB, memory type %u)%s", (unsigned long long)(block_size >> 20),
          type, target_image_pool ? "" : ": not made");
+    if (target_image_pool && target_split_bytes()) {
+        pi.blockSize = std::min(block_size, kTargetSmallBlock);
+        if (vmaCreatePool(vma, &pi, &target_small_pool) != VK_SUCCESS) target_small_pool = VK_NULL_HANDLE;
+        logf("vk: render targets of up to %llu MB in blocks of %llu MB apart from the others%s", (unsigned long long)(target_split_bytes() >> 20),
+             (unsigned long long)(pi.blockSize >> 20), target_small_pool ? "" : ": not made");
+    }
     return target_image_pool;
 }
+
+/// The targets' pool for an image of that size (0: not known, the large ones')
+VmaPool target_pool_of(uint64_t bytes) {
+    return target_small_pool && bytes && bytes <= target_split_bytes() ? target_small_pool : target_image_pool;
+}
+bool targets_pool(VmaPool p) { return p && (p == target_image_pool || p == target_small_pool); }
 
 // (longshot, RX 7800 XT: part of a pool's blocks made at the start, not when the game first needs them. Each is a vkAllocateMemory of
 // 128 MB, ~170 ms on AMD's driver, on the replay thread: ~70 of them in a walk across Hyrule Field, the frame rate dropping to the low
@@ -379,11 +407,15 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
     ImageNeed own_need{&ci};   // (the size class's, where the caller asked nothing)
     if (VmaPool pool = textures && textures_pool() ? textures_pool_for(ci, need ? need : &own_need)
                        : target && target_images_pool() ? target_images_pool() : images_pool()) {
+        if (pool == target_image_pool && target_small_pool) {
+            const VkMemoryRequirements* mr = need ? need->get() : own_need.get();
+            pool = target_pool_of(mr ? mr->size : 0);
+        }
         VmaAllocationCreateInfo pai = ai;
         pai.pool = pool;
         pai.usage = VMA_MEMORY_USAGE_UNKNOWN;
-        if (pool == target_image_pool) pai.pUserData = &target_blocks_tag;
-        if ((pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,
+        if (targets_pool(pool)) pai.pUserData = &target_blocks_tag;
+        if ((!targets_pool(pool) || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,
                                                                                      nullptr) == VK_SUCCESS)
             return made();
         if (pool == image_pool && !dedicated) {   // (bigger than its 8 MB blocks: one of its own, not in a 64 MB block of VMA's)
@@ -658,7 +690,7 @@ bool create_image_in_class(ImageNeed& need, VkImage& image, VmaAllocation& alloc
     VkMemoryRequirements cr = *mr;
     cr.size = cls, cr.alignment = std::max<VkDeviceSize>(mr->alignment, target_pool::kClassAlign);
     VmaAllocationCreateInfo ai{};
-    ai.pool = pool;
+    ai.pool = target_pool_of(cls);
     ai.pUserData = &target_blocks_tag;
     // (a render target's, as create_image gives one: VMA takes the pool's own for a pool's block, this one stands where it does not)
     ai.priority = memory_priority::image(memory_tiers(), true, false);
@@ -827,12 +859,12 @@ void destroy_sparse_buffer(VkBuffer buffer) {   // (its blocks' memory is the ca
 /// (every heap: what VMA has in blocks and allocations there, what the process uses of it, its budget; one line)
 /// The image pools: their blocks, the images in them, and the free ranges between them (every 600 presents, with the heaps)
 void vma_log_image_blocks() {
-    for (VmaPool pool : {image_pool, target_image_pool, texture_pool}) {
+    for (VmaPool pool : {image_pool, target_image_pool, target_small_pool, texture_pool}) {
         if (!pool) continue;
         VmaDetailedStatistics d{};
         vmaCalculatePoolStatistics(vma, pool, &d);
         logf("vk: image blocks%s: %u blocks %llu MB, %u images %llu MB; %u free ranges, the largest %llu MB",
-             pool == target_image_pool ? " (render targets)" : pool == texture_pool ? " (textures, compacted)" : "", d.statistics.blockCount,
+             pool == target_image_pool ? " (render targets)" : pool == target_small_pool ? " (small render targets)" : pool == texture_pool ? " (textures, compacted)" : "", d.statistics.blockCount,
              (unsigned long long)(d.statistics.blockBytes >> 20), d.statistics.allocationCount,
              (unsigned long long)(d.statistics.allocationBytes >> 20), d.unusedRangeCount,
              (unsigned long long)(d.unusedRangeSizeMax >> 20));
@@ -869,6 +901,9 @@ void vma_log_pools() {
     one(texture_pool, tb, ti);
     one(texture_small_pool, sb, si);
     one(target_image_pool, gb, gi);
+    uint64_t gsb, gsi;
+    one(target_small_pool, gsb, gsi);
+    gb += gsb, gi += gsi;
     one(image_pool, ib, ii);
     VmaBudget b[VK_MAX_MEMORY_HEAPS]{};
     vmaGetHeapBudgets(vma, b);

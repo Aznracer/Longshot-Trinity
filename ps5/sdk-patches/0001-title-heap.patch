@@ -2,9 +2,30 @@ Longshot Trinity: the title heap over PS5_PayloadSDK 55a2de0
 
 Four arenas instead of eight (0.75 GiB of a title's 2.4 GiB mapped held nothing), and a segment made of several pieces of
 direct memory when no single run is long enough: 246 MiB free in 542 pieces refused a 5 MiB segment and ended the title.
+
+v0.8.90: ps5_heap_holes, what of the free space lies in blocks of 64 KiB and up, for the log.
 ---
+diff --git a/platform/include/ps5platform/heap.h b/platform/include/ps5platform/heap.h
+index b309058..ee95d61 100644
+--- a/platform/include/ps5platform/heap.h
++++ b/platform/include/ps5platform/heap.h
+@@ -78,6 +78,14 @@ void ps5_heap_trim(void);
+ 
+ void ps5_heap_stats(struct ps5_heap_stats *stats);
+ 
++/* (Longshot Trinity) What of the arenas' free space lies in blocks of 64 KiB and up: their bytes, the whole units and the whole
++ * 2 MiB in them, and the arenas' free ends. Takes each arena's lock for the walk of those blocks. */
++#define PS5_HEAP_HOLES 1
++struct ps5_heap_holes {
++   size_t bytes, unit_bytes, large_bytes, top_bytes;
++};
++void ps5_heap_holes(struct ps5_heap_holes *holes);
++
+ /* The heap itself, for a title with an allocator of its own: NULL when direct
+  * memory refuses, with no fallback. realloc, free and usable_size take the
+  * heap's blocks only (ps5_heap_owns). */
 diff --git a/platform/src/dlmalloc/mspace.c b/platform/src/dlmalloc/mspace.c
-index 4452fe1..f0cab71 100644
+index 4452fe1..d3390d0 100644
 --- a/platform/src/dlmalloc/mspace.c
 +++ b/platform/src/dlmalloc/mspace.c
 @@ -40,6 +40,11 @@ int ps5p_heap_unmap(void *address, size_t bytes);
@@ -19,11 +40,74 @@ index 4452fe1..f0cab71 100644
  #define DEFAULT_MMAP_THRESHOLD ((size_t)32 << 20)
  /* An arena keeps this much free at its top before a free gives any back. At
   * dlmalloc's 2 MiB a title that frees and allocates in bursts (a game area
+@@ -68,3 +73,57 @@ ps5p_mspace_trim(mspace space)
+ {
+    return mspace_trim(space, 0);
+ }
++
++/* (Longshot Trinity) An arena's free blocks of a direct memory unit and up, for a report of what could go back to the console
++ * without their segments being empty: their bytes, and of those the whole units (64 KiB) and the whole 2 MiB inside them, past
++ * the header each keeps; and the free end of the newest segment. Only the bins of such blocks are walked, a few thousand
++ * blocks at most, under the arena's lock */
++void
++ps5p_mspace_holes(mspace space, size_t *bytes, size_t *units, size_t *large, size_t *top)
++{
++   mstate m = (mstate)space;
++   if (!ok_magic(m) || PREACTION(m))
++      return;
++   *top += m->topsize;
++   bindex_t first;
++   compute_tree_index(malloc_getpagesize, first);
++   for (bindex_t i = first; i < NTREEBINS; ++i) {
++      tchunkptr node = *treebin_at(m, i);
++      if (!node)
++         continue;
++      /* In order without a stack: down to the left first, and up by the parents. A bin's root has none in the tree */
++      tchunkptr const root = node;
++      tchunkptr from = NULL;
++      for (;;) {
++         tchunkptr next;
++         if (from == NULL || from == node->parent) {
++            tchunkptr same = node;
++            do {
++               const size_t size = chunksize(same);
++               if (size >= malloc_getpagesize) {
++                  const size_t start = (size_t)same + sizeof(struct malloc_tree_chunk), end = (size_t)same + size;
++                  const size_t unit = malloc_getpagesize, two = (size_t)2 << 20;
++                  const size_t u0 = (start + unit - 1) & ~(unit - 1), u1 = end & ~(unit - 1);
++                  const size_t l0 = (start + two - 1) & ~(two - 1), l1 = end & ~(two - 1);
++                  *bytes += size;
++                  *units += u1 > u0 ? u1 - u0 : 0;
++                  *large += l1 > l0 ? l1 - l0 : 0;
++               }
++               same = same->fd;
++            } while (same != node);
++            next = node->child[0] ? node->child[0] : node->child[1];
++         } else {
++            next = from == node->child[0] ? node->child[1] : NULL;
++         }
++         if (next) {
++            from = node, node = next;
++            /* (a child is entered from its parent) */
++            continue;
++         }
++         if (node == root)
++            break;
++         from = node, node = node->parent;
++      }
++   }
++   POSTACTION(m);
++}
 diff --git a/platform/src/heap.c b/platform/src/heap.c
-index c534a21..9cf4810 100644
+index c534a21..ef2a5d3 100644
 --- a/platform/src/heap.c
 +++ b/platform/src/heap.c
-@@ -48,7 +48,8 @@ int ps5p_mspace_trim(mspace space);
+@@ -44,11 +44,13 @@ size_t mspace_usable_size(const void *pointer);
+ void mspace_free(mspace space, void *pointer);
+ size_t ps5p_mspace_in_use(mspace space);
+ int ps5p_mspace_trim(mspace space);
++void ps5p_mspace_holes(mspace space, size_t *bytes, size_t *units, size_t *large, size_t *top);
+ 
  
  /* Enough segments of the arenas' 2 MiB granularity (src/dlmalloc/mspace.c) to
   * fill the whole range: 16 GiB / 2 MiB. */
@@ -33,7 +117,7 @@ index c534a21..9cf4810 100644
  /* Left unmapped between two mappings, so that dlmalloc never joins them into
   * one segment. It gives a segment back only whole, and one that grew by
   * joining is held by any block left anywhere in it: after a title had compiled
-@@ -74,7 +75,9 @@ static unsigned long long libc_fallbacks;
+@@ -74,7 +76,9 @@ static unsigned long long libc_fallbacks;
  static uintptr_t range_base;
  static size_t range_bytes;
  
@@ -44,7 +128,7 @@ index c534a21..9cf4810 100644
  
  /* 0 none, 1 in progress, 2 ready, 3 refused. */
  static int range_state;
-@@ -100,6 +103,62 @@ reserve_range(void)
+@@ -100,6 +104,62 @@ reserve_range(void)
     return false;
  }
  
@@ -107,7 +191,7 @@ index c534a21..9cf4810 100644
  static void *
  heap_map_locked(size_t bytes)
  {
-@@ -110,7 +169,9 @@ heap_map_locked(size_t bytes)
+@@ -110,7 +170,9 @@ heap_map_locked(size_t bytes)
     unsigned slot = 0;
     size_t offset = 0;
     for (; slot < segment_count; slot++) {
@@ -118,7 +202,7 @@ index c534a21..9cf4810 100644
           break;
        offset = segments[slot].offset + segments[slot].bytes + HEAP_GAP;
     }
-@@ -119,7 +180,7 @@ heap_map_locked(size_t bytes)
+@@ -119,7 +181,7 @@ heap_map_locked(size_t bytes)
  
     int64_t start = -1;
     if (ps5p_allocate_direct(bytes, &start) != 0)
@@ -127,6 +211,22 @@ index c534a21..9cf4810 100644
     void *const at = (void *)(range_base + offset);
     void *mapped = at;
     if (sceKernelMapDirectMemory(&mapped, bytes, HEAP_PROTECTION, PS5_KERNEL_MAP_FIXED, start,
+@@ -289,6 +351,15 @@ ps5_heap_stats(struct ps5_heap_stats *stats)
+          stats->in_use_bytes += ps5p_mspace_in_use(arenas[i]);
+ }
+ 
++void
++ps5_heap_holes(struct ps5_heap_holes *holes)
++{
++   memset(holes, 0, sizeof *holes);
++   for (unsigned i = 0; i < HEAP_ARENAS; i++)
++      if (__atomic_load_n(&arena_states[i], __ATOMIC_ACQUIRE) == 2)
++         ps5p_mspace_holes(arenas[i], &holes->bytes, &holes->unit_bytes, &holes->large_bytes, &holes->top_bytes);
++}
++
+ void
+ ps5_heap_trim(void)
+ {
 diff --git a/platform/tests/host_kernel.c b/platform/tests/host_kernel.c
 index 28f67af..4909d24 100644
 --- a/platform/tests/host_kernel.c
@@ -194,10 +294,43 @@ index 4e0df83..aa00bf2 100644
  void host_klog_text(char *out, unsigned long size);
  
 diff --git a/platform/tests/test_platform.c b/platform/tests/test_platform.c
-index c8f459b..e5f71dd 100644
+index c8f459b..4f5d910 100644
 --- a/platform/tests/test_platform.c
 +++ b/platform/tests/test_platform.c
-@@ -1876,6 +1876,27 @@ test_heap(void)
+@@ -1747,6 +1747,32 @@ test_heap(void)
+          "heap: freeing it returns the segment's direct memory");
+    check(stats.peak_bytes >= mapped + ((size_t)100 << 20), "heap: the peak remembers it");
+ 
++   /* (Longshot Trinity) The holes between blocks still held, counted against what was freed there: every other one of 64 blocks
++    * of many sizes, some the same (a bin's tree and its chains), from 1 KiB, too small to count, to 5 MiB */
++   {
++      static void *kept[64];
++      struct ps5_heap_holes before, after;
++      size_t freed = 0, units = 0;
++      for (int i = 0; i < 64; i++)
++         kept[i] = __wrap_malloc(i % 2 ? 4096 : (size_t)(i % 8 == 0 ? 1024 : (i % 7 + 1) * 100000 + (i % 3) * 1500000));
++      ps5_heap_holes(&before);
++      for (int i = 0; i < 64; i += 2) {
++         const size_t bytes = i % 8 == 0 ? 0 : (size_t)(i % 7 + 1) * 100000 + (size_t)(i % 3) * 1500000;
++         freed += bytes >= 65536 ? bytes : 0, units += bytes >= 65536 ? bytes - 65536 : 0;
++         __wrap_free(kept[i]);
++      }
++      ps5_heap_holes(&after);
++      const size_t free_before = before.bytes + before.top_bytes, free_after = after.bytes + after.top_bytes;
++      check(free_after >= free_before + freed && free_after <= free_before + freed + ((size_t)8 << 20),
++            "heap: the holes counted are the blocks freed");
++      check(after.unit_bytes <= after.bytes && after.unit_bytes + after.top_bytes + ((size_t)4 << 20) >= units &&
++               after.large_bytes <= after.unit_bytes && after.unit_bytes % 65536 == 0 && after.large_bytes % (2u << 20) == 0,
++            "heap: and the whole units in them");
++      for (int i = 1; i < 64; i += 2)
++         __wrap_free(kept[i]);
++      ps5_heap_trim();
++   }
++
+    /* What a burst leaves: after most of 150 MiB is freed, a trim gives back
+     * the segments nothing is left in, wherever they lie among the ones still
+     * held (they are never joined into one). */
+@@ -1876,6 +1902,27 @@ test_heap(void)
           memset(large, 0x77, (size_t)40 << 20);
        __wrap_free(large);
     }

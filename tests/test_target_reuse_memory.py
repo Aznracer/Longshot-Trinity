@@ -611,7 +611,7 @@ class ReuseMemoryTests(unittest.TestCase):
         self.assertIn("vmaGetAllocationInfo(vma, allocation, &info)", info)
         self.assertIn("info.pUserData != &target_blocks_tag", info)
         image = block(self.vma, "bool create_image(const VkImageCreateInfo& ci")
-        self.assertIn("if (pool == target_image_pool) pai.pUserData = &target_blocks_tag;", image)
+        self.assertIn("if (targets_pool(pool)) pai.pUserData = &target_blocks_tag;", image)
         self.assertIn("static const uint64_t", block(self.vma, "uint64_t target_block_bytes()"))   # (read once)
 
     def test_the_counts_are_logged_and_the_switch_is_documented(self):

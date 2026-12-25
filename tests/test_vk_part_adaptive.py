@@ -67,6 +67,13 @@ static void test_parser() {
     CHECK(parse_part_adaptive_mode("") == 1, "empty -> 1");
     CHECK(parse_part_adaptive_mode("   \t\r\n ") == 1, "whitespace -> 1");
     CHECK(parse_part_adaptive_mode("1") == 1, "1 -> 1");
+    CHECK(parse_part_adaptive_mode("3") == 3 && parse_part_adaptive_mode(" 4 ") == 4 && parse_part_adaptive_mode("34") == 1, "3 and 4");
+    CHECK(ramp_max(1, 120, 512) == 512 && ramp_max(5, 120, 512) == 512 && ramp_max(3, 120, 512) == 320 && ramp_max(4, 120, 512) == 240,
+          "where the ramp ends");
+    CHECK(ramp_max(4, 300, 512) == 300 && ramp_max(3, 120, 200) == 200, "the ramp's end within RX_VK_PART_MIN and RX_VK_PART_MAX");
+    for (int parts = 0; parts < 6; parts++)
+        CHECK(part_threshold(parts, 32, 120, ramp_max(3, 120, 512), true) == (parts == 0 ? 32 : parts == 1 ? 120 : parts == 2 ? 240 : 320),
+              "the ramp to 320");
     CHECK(parse_part_adaptive_mode("on") == 1, "on -> 1");
     CHECK(parse_part_adaptive_mode("TRUE") == 1, "TRUE -> 1");
     CHECK(parse_part_adaptive_mode("other") == 1, "other -> 1");

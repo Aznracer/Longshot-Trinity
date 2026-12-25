@@ -86,6 +86,7 @@ picture shown at 4K on the TV or 1080p over Remote Play, textures up to 4096 and
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v0.8.90 | not measured yet | not measured yet | |
 | v0.8.89 | 45 to 57 fps, 50 on average | | TV, 4K |
 | v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV, 4K |
 | v0.8.87 | 44 to 48 fps | | Remote Play, 1080p |
@@ -93,6 +94,8 @@ picture shown at 4K on the TV or 1080p over Remote Play, textures up to 4096 and
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v0.8.90:** short black flickers on far rocks: a depth picture the game reads there is kept up to date again; less memory held by render targets; a memory lookup fix
+  from Grapnel Shot Next
 - **v0.8.89:** grass, foliage and the game's visibility checks no longer make the graphics chip finish everything else first; a
   wait after compute work alone is shorter
 - **v0.8.88:** saves imported from a folder or the builder, and backed up by it; two fixes from PC Longshot
@@ -113,7 +116,7 @@ Trinity is built on other people's work:
 - **[mihawk-99](https://github.com/mihawk-99/PS5_Vulkan):** PS5_Vulkan, PS5_Hookshot and MihawkGen
 - **KrisEnigma:** HDR10 output on the PS5
 - Eden, Mesa (RADV) and the other projects in [`third_party`](third_party), under their own licenses
-- **[Grapnel Shot Next](https://github.com/hypnotiqphil/PS5_GrapnelShotNext)** by hypnotiqphil (GPL-3.0): the packed shader code's own memory, room made before an image, the faster thread lookups, and klog and the shader cache no longer holding the game (v0.8.85), and the GPU's submissions made by one thread (v0.8.86). The packed shader code itself is **[Longshot Oberon](https://github.com/rimidalv333/longshot-oberon)**'s, by rimidalv333.
+- **[Grapnel Shot Next](https://github.com/hypnotiqphil/PS5_GrapnelShotNext)** by hypnotiqphil (GPL-3.0): the packed shader code's own memory, room made before an image, the faster thread lookups, and klog and the shader cache no longer holding the game (v0.8.85), the GPU's submissions made by one thread (v0.8.86), and a remembered memory pool that answers only for its own addresses (v0.8.90). The packed shader code itself is **[Longshot Oberon](https://github.com/rimidalv333/longshot-oberon)**'s, by rimidalv333.
 
 ## License
 

@@ -169,7 +169,7 @@ int part_adaptive_mode() {
         return mode;
     }();
     const int v = host && host->ab_value ? host->ab_value("RX_VK_PART_ADAPTIVE", base) : base;
-    return v == 5 ? v : std::clamp(v, 0, 2);
+    return v >= 3 && v <= 5 ? v : std::clamp(v, 0, 2);
 }
 
 /// (longshot) Milliseconds on the steady clock: the log's last line and the preparation's watchdog

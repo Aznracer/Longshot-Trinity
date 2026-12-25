@@ -1,12 +1,8 @@
-# v0.8.89
-**New since v0.8.88**
-- Less waiting on the graphics chip, most of all in Hyrule Field. In the slow places it was made to stop and finish everything about 930 times a frame. Three causes of that are gone or lighter:
-  - each patch of grass or leaves, up to five times each (`RX_VK_MESH_LIGHT=0` in `longshot_env.txt` goes back to the old way)
-  - each check of whether something should be drawn, three times each (`RX_VK_COND_LIGHT=0`)
-  - waits where only compute work came before (`RX_VK_COMPUTE_BARRIER=0`)
-- Measured standing still in Hyrule Field on a PS5 Pro, against each of them turned off: up to 1.3 ms less GPU time a frame, about 1 fps faster each. Over a whole ride it is about 1 fps in all: the graphics chip now waits for the processor more
-- Known: a few very short black flickers on the far rocks in Hyrule Field, there in earlier versions too
-- The README has the Trinity picture, and what each version brought with its frame rates
+# v0.8.90
+**New since v0.8.89**
+- Aimed at the short black flickers on far rocks in Hyrule Field: the game reads a small depth picture there, and Trinity left old data in its place (`RX_VK_DEPTH_TWIN=0` in `longshot_env.txt` goes back to that)
+- Less memory held by render targets: small ones no longer keep large blocks from going back to the console. The blocks were about half empty before (`RX_VK_TARGET_SPLIT_MB=0` for the old way)
+- A remembered memory lookup could answer for the block next to it (from Grapnel Shot Next, by hypnotiqphil)
 
 **Upgrading from v0.8.84 or later**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one

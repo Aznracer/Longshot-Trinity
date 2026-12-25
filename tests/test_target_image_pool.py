@@ -56,6 +56,12 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertIn("pi.blockSize = block_size;", pool)
         self.assertIn("std::min<uint64_t>(kImageBlock, 16ull << 20)", pool)
         self.assertIn("void vma_log_image_blocks()", vma)
+        # (Longshot Trinity v0.8.90: the small ones in blocks apart, of the same memory type, whoever makes them)
+        self.assertIn("pi.blockSize = std::min(block_size, kTargetSmallBlock);", pool)
+        self.assertLess(pool.index("&target_image_pool)"), pool.index("&target_small_pool)"))
+        self.assertIn("bytes && bytes <= target_split_bytes() ? target_small_pool : target_image_pool", block(vma, "VmaPool target_pool_of(uint64_t bytes)"))
+        self.assertIn("pool = target_pool_of(mr ? mr->size : 0);", image)
+        self.assertIn("ai.pool = target_pool_of(cls);", block(vma, "bool create_image_in_class("))
 
     def test_the_dead_targets_are_swept_every_present_after_one_unused(self):
         frame = block(self.tex, "void texture_frame(uint64_t completed)")
@@ -126,7 +132,7 @@ class TargetImagePoolTests(unittest.TestCase):
         vma = (ROOT / "gpu" / "vk" / "vk_vma.cpp").read_text(encoding="utf-8")
         self.assertIn("target_image_pool_type = type;", block(vma, "VmaPool target_images_pool()"))
         image = block(vma, "bool create_image(const VkImageCreateInfo& ci")
-        self.assertIn("(pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, "
+        self.assertIn("(!targets_pool(pool) || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, "
                       "&allocation,", image)
         takes = block(vma, "bool target_pool_takes(const VkImageCreateInfo& ci, ImageNeed* need)")
         self.assertIn("mr->memoryTypeBits >> target_image_pool_type & 1", takes)

@@ -1854,6 +1854,18 @@ static void *cpu_meter(void *unused) {
         fprintf(stderr, "[ps5] heap: %llu MiB mapped in %u segments, %llu MiB of it in blocks in use, %u arenas\n",
                 (unsigned long long)(heap.mapped_bytes >> 20), heap.segments, (unsigned long long)(heap.in_use_bytes >> 20), heap.arenas);
 #endif
+#ifdef PS5_HEAP_HOLES   /* (Longshot Trinity v0.8.90, ps5/sdk-patches: once a minute, how much of the heap's free space whole units could give back) */
+        static int holes_at;
+        if (holes_at++ % 12 == 6) {
+            struct ps5_heap_holes holes;
+            const double h0 = now_ms();
+            ps5_heap_holes(&holes);
+            fprintf(stderr, "[ps5] heap holes: %llu MiB free in blocks of 64 KiB and up, %llu MiB of it whole 64 KiB units, %llu MiB whole 2 MiB; "
+                    "%llu MiB at the arenas' ends (counted in %.2f ms)\n", (unsigned long long)(holes.bytes >> 20),
+                    (unsigned long long)(holes.unit_bytes >> 20), (unsigned long long)(holes.large_bytes >> 20),
+                    (unsigned long long)(holes.top_bytes >> 20), now_ms() - h0);
+        }
+#endif
         fprintf(stderr, "[ps5] cpu: %.0f%% of one core (user %.0f%%, system %.0f%%) over %.1f s; guest pages %llu MiB; heap %llu MiB "
                 "(peak %llu); stacks %lld MiB in %lld; direct memory %lld MiB, largest free piece %llu MiB\n",
                 100 * (user + sys) / (t - t0), 100 * user / (t - t0), 100 * sys / (t - t0), (t - t0) / 1e3,

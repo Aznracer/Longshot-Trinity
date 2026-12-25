@@ -31,6 +31,7 @@ inline bool ascii_eq_icase(const char* s, size_t len, const char* lit) noexcept 
 ///   "0", "off", "false", "no" (trimmed, case-insensitive) -> 0 (off)
 ///   "2", "check"              (trimmed, case-insensitive) -> 2 (parity check)
 ///   "5", "feedback"           (trimmed, case-insensitive) -> 5 (by what the GPU still has: PartFeedback)
+///   "3", "4"                                              -> the same (the ramp, no longer than ramp_max: v0.8.90)
 ///   unset, blank, or anything else                        -> 1 (the ramp. Trinity: 42.8 fps against 41.4 with 5 in Hyrule Field at
 ///                                                            4K, 8000 frames each within one run on a PS5 Pro, v0.8.77)
 inline int parse_part_adaptive_mode(const char* s) noexcept {
@@ -49,7 +50,15 @@ inline int parse_part_adaptive_mode(const char* s) noexcept {
         return 2;
     if (ascii_eq_icase(p, n, "5") || ascii_eq_icase(p, n, "feedback"))
         return 5;
+    if (n == 1 && (*p == '3' || *p == '4')) return *p - '0';
     return 1;
+}
+
+/// (Longshot Trinity v0.8.90) Where the ramp ends: 512 draws and dispatches by default, 320 with mode 3, 240 with 4. With fewer drains
+/// (v0.8.89) the GPU is done with a part of 512 in Hyrule Field before the next one, ~2 ms of the render thread's, is recorded, and
+/// waited 3 to 4 ms a frame
+inline int64_t ramp_max(int mode, int64_t kPartMin, int64_t kPartMax) noexcept {
+    return mode == 3 || mode == 4 ? std::clamp<int64_t>(mode == 3 ? 320 : 240, std::min(kPartMin, kPartMax), kPartMax) : kPartMax;
 }
 
 /// Returns the draw/dispatch count threshold before maybe_split() cuts a submission part.

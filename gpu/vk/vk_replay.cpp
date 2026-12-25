@@ -2837,7 +2837,8 @@ int feedback_index(uint64_t part, int parts) {
 /// Asked at each draw: the GPU is looked at once a part, and only by one that is long enough to end)
 [[gnu::always_inline]] inline int64_t part_need(int mode, int64_t first, int64_t min, int64_t max, bool ramp) {
     const bool look = mode == 5 && rec_cur && rec_parts >= 2 && rec_parts + 1 < kMaxParts && part_work + 1 >= min && !dump_on();
-    return part_adaptive_fast::part_threshold(look ? feedback_index(rec_cur->part, rec_parts) : rec_parts, first, min, max, ramp || mode == 5);
+    return part_adaptive_fast::part_threshold(look ? feedback_index(rec_cur->part, rec_parts) : rec_parts, first, min,
+                                              part_adaptive_fast::ramp_max(mode, min, max), ramp || mode >= 3);
 }
 void maybe_split(VkCommandBuffer& cmd) {
     static const int64_t kPartMin = std::max<int64_t>(1, env_int("RX_VK_PART_MIN", 120)),
