@@ -38,6 +38,8 @@ static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 static void texture_gpu_wrote(uint64_t, uint64_t) { ++texture_writes; }
+static const bool g_co_tail = false;   // (console_order.h: tests/test_console_order.py)
+static void memory_co_read_in_place(uint64_t, uint64_t) {}
 // (gpu/vk/wb_learn.h's table: every write-back queued here; tests/test_wb_learn.py runs its rules)
 static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
 static bool wb_skips_log() { return false; }

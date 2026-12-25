@@ -4952,7 +4952,7 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
 [[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
-    if (const BufferRef copy = memory_co_bind(addr, size, co_bind_align())) [[unlikely]] return copy;   // (console_order.h)
+    if (const BufferRef copy = memory_co_bind(addr, size, co_bind_align())) [[unlikely]] return copy;   // (console_order.h: a frame's tail; else noted)
     if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     if (ubo_ssbo_fast_mode == 1) {
@@ -4991,6 +4991,7 @@ thread_local ReadSpan tl_geometry_span{};
 /// in, which nearly every next one is in too, then fast_read_bind's table, then gpu_buffer_bind. The span stands for one
 /// submission (its stamp), so each pool is still noted as in use by the first binding of every submission
 [[gnu::always_inline]] inline BufferRef geometry_bind_at(uint64_t addr, uint64_t size) {   // (size may be less than the GPU reads: never a copy)
+    if (g_co_tail) [[unlikely]] memory_co_in_place(kCoRead, addr);   // (console_order.h: however much of it is read)
     if (ubo_ssbo_fast_mode != 1 || !size) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     const bool heat = span_heat_wanted();
@@ -5004,9 +5005,12 @@ thread_local ReadSpan tl_geometry_span{};
     return b;
 }
 
-/// The same where size is all the GPU reads: a copy where the game changes it under the frame before (console_order.h)
+/// The same where size is all the GPU reads: a copy in a frame's tail (console_order.h)
 [[gnu::always_inline]] inline BufferRef geometry_bind(uint64_t addr, uint64_t size) {
-    if (const BufferRef copy = memory_co_bind(addr, size, 16)) [[unlikely]] return copy;
+    if (g_co_tail) [[unlikely]] {
+        if (const BufferRef copy = memory_co_bind_slow(addr, size, 16)) return copy;
+        return gpu_buffer_bind(addr, size, false);
+    }
     return geometry_bind_at(addr, size);
 }
 
@@ -5694,7 +5698,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                 ? tex_desc_memo_mode
                                 : 0;
         tex_desc_memo::State* sm_st = sm_mode != 0 ? &tex_desc_memo_tls() : nullptr;
-        uint64_t sm_stamp = sm_mode != 0 ? lean_bind_stamp() : 0;
+        uint64_t sm_stamp = sm_mode != 0 ? lean_bind_stamp() + g_co_writes : 0;   // (console_order.h: g_co_writes)
         const VkDescriptorBufferInfo sm_null =
             dev.null_descriptor ? VkDescriptorBufferInfo{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}
                                 : VkDescriptorBufferInfo{zero_buffer, 0, 16};
@@ -5878,6 +5882,13 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // pointer table's, a wide binding's): not copied back, but a GPU write hazard for the readback refresh of a later
                 // recording in the submission (vk_memory.cpp memory_rb_refresh)
                 if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);
+                if (b && g_co_on) {   // (console_order.h: what is no copy in a frame's tail. The exposure's sums are the renderer's own there: sums_out, below)
+                    if (d.is_written) {
+                        if (!(n == 0x1040 && sums_program(p.key) && memory_sums_apart(host->gpu_guest(base)))) memory_co_in_place(kCoWritten, p.key);
+                    } else if (bare) {
+                        memory_co_in_place(kCoBare, p.key);
+                    }
+                }
                 if (b) gp_table_cover(p.key, st, base, n, b);   // (as bound at last, the smaller retry's and the wide one's)
                 if (d.is_written && b && n == 0x1040 && sums_program(p.key)) [[unlikely]]
                     sums_out = {b.buffer, b.offset + (addr - base), n - (addr - base), host->gpu_guest(base), host->gpu_guest(addr)};
@@ -6026,7 +6037,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                             }
                         }
                     }
-                    const uint64_t stamp_now = lean_bind_stamp();
+                    const uint64_t stamp_now = lean_bind_stamp() + g_co_writes;
                     if (stamp_now != sm_stamp) sm_stamp = stamp_now;
                     if (b.buffer && size != 0 && size <= (256ull << 20) &&
                         (!info.native_global_bounds || d.count > 1 || d.cbuf_index == 0)) {
@@ -6068,6 +6079,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     VkBufferView bv = VK_NULL_HANDLE;
                     if (handle && texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view))
                         bv = texel_buffer_view(&t, has_view ? &v : nullptr, storage);
+                    if (bv && g_co_on) memory_co_in_place(kCoTexels, p.key);   // (console_order.h)
                     out.views.push_back(bv);
                 }
                 w.pTexelBufferView = &out.views[first];
@@ -7531,10 +7543,12 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
     {   // (frame overlap, vk_replay.cpp: each draw and dispatch counted here, where every one comes by whatever it pushes.
         // A dispatch, the mesh fallback's compute stages, and a draw whose program follows pointers through the page table
         // (a pool never bound has no mirror there) read the game's memory at the GPU's time as far as the replay knows)
-        bool follows = !at;
-        if (at && p.uses_push)
-            for (const Stage& st : p.stages) follows |= st.info.uses_global_memory;
+        bool pointers = false;
+        if (p.uses_push)
+            for (const Stage& st : p.stages) pointers |= st.info.uses_global_memory;
+        const bool follows = !at || pointers;
         frame_overlap_op(follows);
+        if (pointers && g_co_on) memory_co_in_place(kCoPointers, p.key);   // (console_order.h)
     }
     if (!p.uses_push) return;   // (most programs read none: a push a draw was ~5% of the replay's commands)
     uint8_t data[kPushSize]{};
@@ -11553,7 +11567,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // in the same recording): the set it pushed or bound named that texture's old views, which go once the GPU is past the texture's
     // last use, a use the reused set no longer counted. The draws after it would sample freed memory, whatever the driver put there
     // next: plants and fences glowing white
-    const uint64_t reg_gen = registrations_generation(), ub_gen = ub_generation();
+    const uint64_t reg_gen = registrations_generation(), ub_gen = ub_generation() + (g_co_writes << 40);   // (console_order.h: g_co_writes)
     static const bool no_reuse = desc_reuse_level() == 0;   // (RX_VK_DESC_REUSE=never: every draw builds its own)
     const uint64_t dgen = texture_destroy_generation();
     // (longshot: a mesh fallback draw also pushes the writes at the compute bind point, for its task and mesh
@@ -15897,11 +15911,12 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     return {cur->stream, at, n, 0};
 }
 
-BufferRef stream_submitted(uint64_t gpu, uint64_t n, uint64_t align) {
+BufferRef stream_copy_aligned(const void* src, uint64_t n, uint64_t align) {   // (console_order.h: vk_memory.cpp memory_co_bind_slow)
     if (!cur || !n) return {};
     const uint64_t at = stream_alloc(n, std::max<uint64_t>({align, dev.props.limits.minUniformBufferOffsetAlignment,
                                                             dev.props.limits.minStorageBufferOffsetAlignment}));
-    if (at == UINT64_MAX || !memory_read_as_submitted(gpu, cur->mapped + at, n)) return {};
+    if (at == UINT64_MAX) return {};
+    std::memcpy(cur->mapped + at, src, n);
     return {cur->stream, at, n, 0};
 }
 

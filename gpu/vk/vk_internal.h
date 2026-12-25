@@ -335,14 +335,12 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size);   // (empty when no pool hold
 /// imported pool. written: the GPU may write it (copied back to guest memory at the submission's end).
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written);
 BufferRef stream_copy(const void* src, uint64_t n);   // vk_draw.cpp: bytes in the recording's stream, as a binding
-/// (console_order.h) n bytes of guest memory as submitted, in the recording's stream: empty with no recording, no room or nothing readable
-BufferRef stream_submitted(uint64_t gpu, uint64_t n, uint64_t align);
-// ---- (Longshot Trinity v0.8.93, console_order.h: RX_VK_CONSOLE_ORDER, on on a PS5 Pro) the frame loop in the console's order. The render thread's:
-// the end of a frame's binds (its present is recorded), the pages the CPU's signal brings (before its capture is taken), and a bind of guest
-// memory for reading: a copy where the game changes the range while the GPU may still read it, nothing (bind it where it is) else
+/// (console_order.h) n bytes in the recording's stream, for any kind of binding: empty with no recording or no room
+BufferRef stream_copy_aligned(const void* src, uint64_t n, uint64_t align);
+// ---- (Longshot Trinity v0.8.93, console_order.h: RX_VK_CONSOLE_ORDER, on on a PS5 Pro) the frame loop in the console's order. In a frame's tail
+// (g_co_tail: a part of its own, so the draws before it bind as they always did) the game's memory is bound as copies; what still reads it where it lies is
+// noted (memory_co_in_place), and the game is let on only once the GPU is past it
 bool console_order_wanted();   // (asked for, the render thread on, no mirrors)
-/// The newest part up to submission `upto` that read guest memory [guest, guest + size), one of the ranges whose reads waited (memory_rb_waited; 0: none known)
-uint64_t memory_co_reader_part(uint64_t guest, uint64_t size, uint64_t upto);
 void memory_co_start();
 // (vk_draw.cpp's dispatches) the exposure's sums: whether the game reads them from their copies; a program's 16 bytes at `sums` in the block at `guest`, given a
 // place to be copied to right after it; and, on the game's threads, the newest not given yet around guest address `at` of a submission up to
@@ -351,27 +349,26 @@ bool memory_sums_on();
 BufferRef memory_sums_slot(uint64_t guest, uint64_t sums);
 int memory_sums_take(uint64_t at, uint64_t through, uint32_t out[4]);
 bool memory_sums_apart(uint64_t guest);   // (whether the block at guest is read from its copies)
-void memory_co_frame_end();
-void memory_co_window();
+enum CoWhy { kCoPointers, kCoBare, kCoWritten, kCoTexels, kCoRead, kCoLarge, kCoGpuOwn, kCoChanged, kCoNoRoom, kCoWhyCount };
+extern bool g_co_on;     // (the console's order is in use: set once, before anything is recorded)
+extern bool g_co_tail;   // (the frame being recorded is in its tail; the render thread's)
+extern uint64_t g_co_writes;   // (the GPU's writes noted in tails so far: a copy made before one, or descriptors that hold it, are not used after it)
+/// Work being recorded reads (or a storage buffer of it writes) the game's memory where it lies: why, and the program or address
+void memory_co_in_place(CoWhy why, uint64_t at);
+uint64_t memory_co_in_place_n();   // (how many were noted so far: whether a work did)
+/// A bind for reading left where it lies, in the tail: noted, unless the CPU has not written there for long (a mesh, a network's weights)
+void memory_co_read_in_place(uint64_t guest, uint64_t size);
+bool memory_co_tail_due(uint64_t serial);          // (right before a work of that program: the frame's tail begins here)
+void memory_co_tail_begin(bool began);             // (g_co_tail set before the part's end is made; began: it was)
+void memory_co_work(uint64_t serial, bool in_place);
+void memory_co_recorded(uint64_t value);           // (submission `value` is recorded whole)
+bool memory_co_tail_part(uint64_t value, uint64_t* part);   // (the newest part up to it that reads in place; false: not known. Any thread)
+void memory_co_frame_end();                        // (a present is recorded)
 void memory_co_log(double frames);
-extern bool g_co_watch;          // (a page is learned, or this frame's binds are noted)
-extern bool g_co_note;           // (this frame's binds are noted)
-extern uint64_t g_co_near[256];  // (a bit a page, by its number's low 14 bits, set where a learned page is)
+/// In the tail, a copy of guest memory as submitted, for a read-only bind; empty: bind it where it lies (noted then)
 BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align);
 inline BufferRef memory_co_bind(uint64_t gpu, uint64_t size, uint64_t align) {
-    if (!g_co_watch) [[likely]] return {};
-    // (most binds have no such page near them: 64 of them a look, up to 4 MB)
-    if (!g_co_note && size && size <= (4ull << 20) && gpu < (1ull << 40)) {
-        const uint64_t p0 = gpu >> 12, p1 = (gpu + size - 1) >> 12;
-        uint64_t near = 0;
-        for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
-            uint64_t bits = g_co_near[w & 255];
-            if (w == p0 >> 6) bits &= ~0ull << (p0 & 63);
-            if (w == p1 >> 6) bits &= ~0ull >> (63 - (p1 & 63));
-            near |= bits;
-        }
-        if (!near) return {};
-    }
+    if (!g_co_tail) [[likely]] return {};
     return memory_co_bind_slow(gpu, size, align);
 }
 /// Authored constants in the recording's stream: never recycled until its recording completes.

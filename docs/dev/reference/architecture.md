@@ -297,20 +297,26 @@ thread.
 ### The console's order
 
 On a PS5 Pro (Longshot Trinity, `RX_VK_CONSOLE_ORDER`, on there; from Longshot Oberon 4.5.0) the frame wait ends once `F(k-1)` is
-recorded, when `S(k)` is still to come, and the main thread waits for `G(k-1)` right after `S(k)` instead
-([`console_order.h`](../../../gpu/vk/console_order.h)). The render thread records frame k meanwhile, and the main thread starts frame
-k+1 with frame k-1 done on the GPU, as on the console: nothing runs further ahead than there. What the main thread does between the
-two, with frame k-1 still on the GPU, is guarded:
+recorded and the GPU has only that frame's tail left, when `S(k)` is still to come, and the main thread waits for `G(k-1)` right after
+`S(k)` instead ([`console_order.h`](../../../gpu/vk/console_order.h)). The render thread records frame k meanwhile, and the main thread
+starts frame k+1 with frame k-1 done on the GPU, as on the console: nothing runs further ahead than there.
 
-- **Its reads of GPU results** wait for the part that wrote the range, and the last one that reads it, not for the frame
-  (`co_read`). A result of the frame in flight is read as it is. Three of them take the frame before's instead, through the
-  `wait.*` hook sites ([`oot_gpu_results.c`](../../../game/oot_gpu_results.c)): the visible counts, the exposure's sums, and the sky
-  light's block, which the GPU resets itself.
-- **Its writes** to a page the frame before had bound: the page is learned the first time, and bound as a copy from then on
-  (`memory_co_bind`).
+The tail is what comes after the frame's last work that reads the game's memory where it lies: the passes over the whole picture, the
+interface, the present. Where it begins is taken from the frame before, and a part of the submission ends right there (`co_tail_split`).
+From then on each bind of the game's memory is a copy in the recording's stream (`memory_co_bind`), with the bytes that lie there at that
+moment. What cannot be a copy is noted by its part (`memory_co_in_place`): a program that follows pointers, a storage buffer that is
+written, a range the GPU wrote or the CPU has changed since, a large one. The frame wait ends only past the last such part, so a tail begun
+too early costs time and no picture. The scene's draws, before the tail, bind as they always did. What the main thread does between its wait and `S(k)`:
 
-`vk: the console's order` says how often it was let on, what it waited for after the signal, and which reads waited;
-`nvn: the console's order` names those reads by their place in the game. `HOS_AB=RX_VK_CONSOLE_ORDER=0` measures it against the plain
+- **Its reads of GPU results** wait for the part that wrote the range, not for the frame (`co_read`). A result of the frame in
+  flight is read as it is. With `HOS_GPU_RESULTS=1` three of them take the frame before's instead, through the `wait.*` hook sites
+  ([`oot_gpu_results.c`](../../../game/oot_gpu_results.c)): the visible counts, the exposure's sums, and the sky light's block, which
+  the GPU resets itself.
+- **Its writes** are under nothing the GPU still reads.
+
+`vk: the console's order` says how often it was let on, what it waited for before and after the signal, and which reads waited;
+`vk: the console's order, a frame's tail` says how many draws and dispatches the tail has, and which work is the last before it: the one to look at for a
+longer tail. `nvn: the console's order` names the reads by their place in the game. `HOS_AB=RX_VK_CONSOLE_ORDER=0` measures it against the plain
 wait within one run.
 
 ### What the log counts

@@ -87,8 +87,9 @@ Frame rates are from a PS5 Pro: the game's own frames, without the ones frame ge
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v0.8.93 | not measured yet | not measured yet | |
-| v0.8.92 | not measured yet | not measured yet | |
+| v0.8.94 | not measured yet | not measured yet | |
+| v0.8.93 (a test, not released) | 41 to 55 fps, 47 on average, mostly at dusk and by night | 41 to 60 fps, 52 on average | TV: 1440p output, 4K display |
+| v0.8.92 | not measured | not measured | |
 | v0.8.91 | 47 to 59 fps, 53 on average | 47 to 60 fps, 55 on average, in Lake Hylia, the Sacred Grove and the Graveyard | Remote Play: 1440p output, 1080p display |
 | v0.8.90 | 43 to 60 fps, 50 on average: 47 standing still, 54 riding | | Remote Play: 1440p output, 1080p display |
 | v0.8.89 | 45 to 57 fps, 50 on average | | TV: 1440p output, 4K display |
@@ -98,8 +99,10 @@ Frame rates are from a PS5 Pro: the game's own frames, without the ones frame ge
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
-- **v0.8.93:** the graphics chip starts on the next frame while the game finishes the one before, as on the Switch 2 (from Longshot
-  Oberon); the game no longer waits for it when it writes a texture (from PC Longshot)
+- **v0.8.94:** the graphics chip starts on the next frame while it finishes the end of the one before, and the grass, the foliage and
+  the rest of the scene are drawn the way they were before v0.8.93; Link's right eye stays in place with an upscaler on (from PC Longshot)
+- **v0.8.93:** the first try at that, after Longshot Oberon: grass and foliage shimmered in it; the game no longer waits for the
+  graphics chip when it writes a texture (from PC Longshot)
 - **v0.8.92:** the short black flickers on far rocks when Epona dashes in Hyrule Field
 - **v0.8.91:** memory that sat unused inside the game's heap goes back to the console, about 530 MB
 - **v0.8.90:** fewer short black flickers on far rocks: a depth picture the game reads is kept up to date again; a little less
@@ -117,15 +120,16 @@ What each version brought ([all releases](https://github.com/Aznracer/Longshot-T
 
 The game's own frames, without the ones frame generation adds:
 
-| | Runs on | Frame rate | Game resolution | Frame generation |
-| --- | --- | --- | --- | --- |
-| The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | |
-| **Longshot Trinity** v0.8.91 | PS5 Pro | 53 fps on average in Hyrule Field, 47 to 59; 55 on average over 14 places (v0.8.88) | 1440p | Up to 120 |
-| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 120 |
-| [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | 2x to 4x |
+| | Runs on | Frame rate | Game resolution | Textures | Frame generation |
+| --- | --- | --- | --- | --- | --- |
+| The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | |
+| **Longshot Trinity** v0.8.94 | PS5 Pro | 53 fps on average in Hyrule Field, 47 to 59 (v0.8.91); 55 on average over 14 places (v0.8.88) | 1440p | Up to 4096 | Up to 120 |
+| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 1536 | Up to 120 |
+| [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 2x to 4x |
 
 This is a guide, not a race: each figure is from its own place, settings and console, and nobody has run them side by side. Trinity
-draws 1.8 times the pixels of 1080p, and about twice Oberon's 3D picture. For 60 frames a second on a base PS5, look at Oberon.
+draws 1.8 times the pixels of 1080p, and about twice Oberon's 3D picture. Textures are the largest side in texels: a bigger one is
+shown at half its size, or a quarter, until it fits. For 60 frames a second on a base PS5, look at Oberon.
 
 ## Credits
 

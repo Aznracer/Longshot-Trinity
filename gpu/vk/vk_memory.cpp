@@ -1276,6 +1276,7 @@ void memory_gpu_writes_begin() {
 void memory_gpu_writes_note(uint64_t guest, uint64_t size) {
     static const bool on = uniform_snapshot_on() || console_order_wanted();   // (the console's order: a range the GPU writes is no copy's, memory_co_bind)
     if (!on || !guest || !size) return;
+    if (g_co_tail) g_co_writes++;   // (console_order.h)
     uint64_t lo = guest, hi = guest + size;
     gpu_writes_lo = std::min(gpu_writes_lo, lo), gpu_writes_hi = std::max(gpu_writes_hi, hi);
     gpu_writes_value = std::max(gpu_writes_value, mem_rec_value);
@@ -2843,7 +2844,11 @@ void note_in_place_read(bool outside = false) {
     while (seen < part && !mem_in_place_part.compare_exchange_weak(seen, part)) {}
 }
 } // namespace
-void memory_recording_part(uint64_t part) { mem_rec_part.store(part); }
+void co_part_begins(uint64_t part);   // (console_order.h, below)
+void memory_recording_part(uint64_t part) {
+    mem_rec_part.store(part);
+    if (g_co_on && !g_co_tail) co_part_begins(part);
+}
 uint64_t memory_in_place_part() { return mem_in_place_part.load(); }
 
 // ---- (longshot) Who wrote a page the CPU reads back, as the replay records: RX_VK_READBACK_EARLY and RX_VK_LOG_RB_WRITERS ----
@@ -5702,6 +5707,7 @@ bool memory_rb_refresh(VkCommandBuffer up) {
 }
 
 BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
+    if (g_co_tail) [[unlikely]] memory_co_read_in_place(gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu), size);   // (console_order.h)
     uint64_t avail = 0;
     if (!host->gpu_ptr(gpu, &avail) || avail < size) return {};
     const uint64_t guest = host->gpu_guest(gpu);
@@ -6040,6 +6046,9 @@ void note_direct_write(Pool& p, uint64_t off, uint64_t size) {   // (pools_mu he
 
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (written) texture_gpu_wrote(gpu, size);
+    // (console_order.h: a read that is no copy, in a frame's tail. What the GPU writes there itself, an event, a counter, a copy's target, changes its own
+    // bytes alone, and the game's reads of them have their own waits; a program's storage buffers are noted where they are bound, vk_draw.cpp)
+    else if (g_co_tail) [[unlikely]] memory_co_read_in_place(gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu), size);
     // (below 1 TB a GPU address is the guest address itself, and a pool holds the whole range or nothing: the host's
     // two translations are for the virtual pools above)
     uint64_t guest = gpu;
@@ -8681,11 +8690,10 @@ void memory_capture_peek(int64_t* pages, int64_t* pools) {
     }
     *pools = (int64_t)seen.size();
 }
-// ---- (Longshot Trinity v0.8.93, from Longshot Oberon 4.5.0; console_order.h) what the game changes while the GPU still finishes the frame
-// before. The game's main thread is let on once a frame is recorded and held for the GPU only after it has signalled the next one; in
-// between it writes ~20 pages. A page of those that the frame just recorded had bound where it lies is learned, and bound as a copy from
-// then on, in the recording's stream. Everything else the GPU reads in place, as on the console: the game rewrites it only once that
-// frame is done. The render thread only
+// ---- (Longshot Trinity v0.8.93, from Longshot Oberon 4.5.0; console_order.h) the game's memory while the GPU still finishes the frame ----
+// The game's main thread is let on at a frame's end while the GPU still draws the tail of the frame before (vk_replay.cpp co_frame_wait), and changes its
+// blocks then. The tail binds copies of the game's memory, in the recording's stream; whatever else reads the memory where it lies is noted by its part,
+// and the game is let on only past the last such part. The render thread's, but for memory_co_tail_part
 bool console_order_wanted() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_CONSOLE_ORDER");
@@ -8701,137 +8709,134 @@ bool console_order_wanted() {
     }();
     return on;
 }
-bool g_co_watch = false, g_co_note = false;
-uint64_t g_co_near[256]{};
+bool g_co_on = false, g_co_tail = false;
+uint64_t g_co_writes = 0;
 namespace {
-std::unique_ptr<console_order::WindowPages> co_pages;
 struct {
-    int64_t windows, pages, binds, copies, bytes;   // (windows seen and their pages; binds given a copy, the copies made for them)
-    int64_t plain_big, plain_gpu, plain_room;       // (binds of a learned page left where they lie: over kCoMost, the GPU's own, no room)
-} co_st;
-constexpr uint64_t kCoMost = 256ull << 10;   // (a bind up to this size is copied)
-// (the ranges the game's reads waited for, early_ranges, and where the GPU last read each: the render thread's own list; its entries' readers under
-// wb_pages_mu, which the game's threads ask them with)
-struct CoRead {
-    uint64_t lo = 0, hi = 0;
-    console_order::Readers readers;
-};
-std::vector<CoRead> co_reads;
-bool co_reads_take() {   // (whether they changed)
-    std::lock_guard lk(wb_pages_mu);
-    bool same = co_reads.size() == early_ranges.size();
-    for (size_t i = 0; same && i < co_reads.size(); i++) same = co_reads[i].lo == early_ranges[i].first && co_reads[i].hi == early_ranges[i].second;
-    if (same) return false;
-    std::vector<CoRead> now;
-    for (const auto& [lo, hi] : early_ranges) {
-        CoRead r{lo, hi, {}};
-        for (const CoRead& o : co_reads)
-            if (o.lo == lo && o.hi == hi) r.readers = o.readers;
-        now.push_back(r);
-    }
-    co_reads = std::move(now);
+    std::mutex mu;                       // (parts)
+    console_order::InPlaceParts parts;
+    console_order::Tail tail;            // (the render thread's)
+    std::atomic<uint64_t> noted{0};      // (memory_co_in_place's count)
+    CoWhy why = kCoRead;                 // (the newest, and its program or address)
+    uint64_t at = 0;
+    uint64_t gens[33]{};                 // (gen_now at the last frames' ends: a page whose generation is older than them all has not been written since)
+    uint32_t frame = 0;
+    // (counters: memory_co_log)
+    int64_t binds = 0, copies = 0, bytes = 0, quiet = 0, works = 0, after = 0, begins = 0, in_tail[kCoWhyCount]{};
+    CoWhy last_why = kCoRead;
+    uint64_t last_at = 0;
+    struct Seen { CoWhy why; uint64_t at; int64_t n; } seen[12]{};   // (what the frames' last such work was, by program: the most frequent are said)
+    size_t nseen = 0;
+} co_t;
+constexpr uint64_t kCoMost = 1ull << 20;       // (a bind up to this size is copied)
+constexpr uint64_t kCoAlways = 64ull << 10;    // (past this only one the CPU has written lately)
+/// Whether no page of the range was written, as the captures and the GPU's stamps have it, for the last 32 frames
+bool co_quiet(uint64_t guest, uint64_t size) {
+    const uint64_t old = co_t.gens[(co_t.frame + 1) % std::size(co_t.gens)];
+    if (!old || !guest || !size || size > (32ull << 20)) return false;
+    for (uint64_t p = guest >> kPageShift, e = (guest + size - 1) >> kPageShift; p <= e; p++)
+        if (p >= kPages || page_gen(p) > old) return false;
     return true;
 }
-void co_read_note(uint64_t guest, uint64_t size) {   // (a bind for reading, in the part being recorded)
-    for (CoRead& r : co_reads) {
-        if (guest >= r.hi || guest + size <= r.lo) continue;
-        if (r.readers.value == mem_rec_value && r.readers.part == rec_part()) continue;   // (this thread alone writes them)
-        std::lock_guard lk(wb_pages_mu);
-        r.readers.read(mem_rec_value, rec_part());
-    }
-}
-void co_watch_update() {
-    static uint64_t seen = ~0ull;
-    const bool reads = co_pages && co_reads_take();
-    if (co_pages && (reads || co_pages->changes() != seen)) {
-        seen = co_pages->changes();
-        std::fill(std::begin(g_co_near), std::end(g_co_near), 0ull);
-        const auto near = [](uint64_t p) { g_co_near[p >> 6 & 255] |= 1ull << (p & 63); };
-        co_pages->each_learned([&](uint32_t p) { near(p); });
-        for (const CoRead& r : co_reads)
-            for (uint64_t p = r.lo >> kPageShift; p <= (r.hi - 1) >> kPageShift && p - (r.lo >> kPageShift) < 1024; p++) near(p);
-    }
-    g_co_note = co_pages && co_pages->noting();
-    g_co_watch = co_pages && (co_pages->noting() || co_pages->any() || !co_reads.empty());
-}
 } // namespace
-uint64_t memory_co_reader_part(uint64_t guest, uint64_t size, uint64_t upto) {
-    std::lock_guard lk(wb_pages_mu);
-    uint64_t part = 0;
-    for (const CoRead& r : co_reads)
-        if (guest < r.hi && guest + size > r.lo) part = std::max(part, r.readers.upto(upto));
-    return part;
+void co_part_begins(uint64_t part) {   // (before a frame's tail every bind may be in place: the part counts whole)
+    std::lock_guard lk(co_t.mu);
+    co_t.parts.note(part);
 }
 void memory_co_start() {
-    if (!co_pages) co_pages = std::make_unique<console_order::WindowPages>();
-    co_watch_update();
+    g_co_on = console_order_wanted();
+}
+uint64_t memory_co_in_place_n() { return co_t.noted.load(std::memory_order_relaxed); }
+void memory_co_in_place(CoWhy why, uint64_t at) {
+    if (!g_co_on) return;
+    co_t.noted.store(co_t.noted.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    co_t.why = why, co_t.at = at;
+    if (!g_co_tail) return;   // (its part counts whole)
+    co_t.in_tail[why]++;
+    std::lock_guard lk(co_t.mu);
+    co_t.parts.note(rec_part());
+}
+void memory_co_read_in_place(uint64_t guest, uint64_t size) {
+    if (co_quiet(guest, size)) co_t.quiet++;
+    else memory_co_in_place(size > kCoMost ? kCoLarge : kCoRead, guest);
+}
+bool memory_co_tail_due(uint64_t serial) { return g_co_on && serial && co_t.tail.due(serial); }
+void memory_co_tail_begin(bool began) {
+    if (began) co_t.tail.begin(), co_t.begins++;
+    else g_co_tail = false;
+}
+void memory_co_work(uint64_t serial, bool in_place) {
+    co_t.tail.work(serial, in_place);
+    if (in_place) co_t.last_why = co_t.why, co_t.last_at = co_t.at;
+}
+void memory_co_recorded(uint64_t value) {
+    std::lock_guard lk(co_t.mu);
+    co_t.parts.recorded(value);
+}
+bool memory_co_tail_part(uint64_t value, uint64_t* part) {
+    std::lock_guard lk(co_t.mu);
+    return co_t.parts.upto(value, part);
 }
 void memory_co_frame_end() {
-    if (!co_pages) return;
-    co_pages->frame_end();
-    co_watch_update();
-}
-void memory_co_window() {
-    if (!co_pages) return;
-    static thread_local std::vector<uint32_t> pg;
-    pg.clear();
-    {
-        std::lock_guard lk(cap_mu);
-        if (!captures.empty()) pg = captures.front()->pages;
-    }
-    co_st.windows++, co_st.pages += (int64_t)pg.size();
-    const size_t n = co_pages->window(pg.data(), pg.size());
-    if (!n) return;
-    static int told;
-    if (told < 40) {
-        told++;
-        char line[256];
-        int at = 0;
-        size_t shown = 0;
-        line[0] = 0;
-        for (const uint32_t p : pg)
-            if (shown < 8 && at < (int)sizeof line - 24 && co_pages->hit((uint64_t)p << kPageShift, 1))
-                at += snprintf(line + at, sizeof line - (size_t)at, " %#llx", (unsigned long long)p << kPageShift), shown++;
-        logf("vk: the console's order: %zu more pages the game writes at a frame's end were bound by the frame before: bound as copies from "
-             "now on, %zu in all (this frame's:%s)", n, co_pages->learned(), line);
-    }
-    co_watch_update();
+    if (!g_co_on) return;
+    g_co_tail = false;
+    co_t.gens[++co_t.frame % std::size(co_t.gens)] = gen_now;
+    int64_t works = 0, after = 0;
+    co_t.tail.frame_end(&works, &after);
+    if (!works) return;
+    co_t.works += works, co_t.after += after;
+    for (size_t i = 0; i < co_t.nseen; i++)
+        if (co_t.seen[i].why == co_t.last_why && co_t.seen[i].at == co_t.last_at) return void(co_t.seen[i].n++);
+    if (co_t.nseen < std::size(co_t.seen)) co_t.seen[co_t.nseen++] = {co_t.last_why, co_t.last_at, 1};
 }
 BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align) {
-    if (!gpu || !size || !co_pages) return {};
+    if (!gpu || !size) return {};
     const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
     if (!guest) return {};
-    if (!co_reads.empty()) co_read_note(guest, size);
-    if (co_pages->noting()) co_pages->note(guest, size);
-    if (!co_pages->hit(guest, size)) return {};
-    // (a pass's blocks are bound by each of its draws: this recording's copies, by what they were asked with. The stream lasts as long as
-    // the recording, whose end changes the stamp)
+    align = std::max<uint64_t>(align, 16);
+    // (a pass's blocks are bound by each of its draws: this part's copies, by what they were asked with, until the GPU writes something new. The stream
+    // lasts as long as the recording, whose end changes the stamp)
     struct Copy {
-        uint64_t gpu = 0, size = 0, stamp = 0, view = 0;
+        uint64_t gpu = 0, size = 0, stamp = 0, view = 0, writes = 0;
         BufferRef ref{};
     };
     static Copy copies[256];
     const uint64_t stamp = gpu_bind_stamp(), view = memory_capture_view();
     Copy& c = copies[(gpu >> 8 ^ gpu >> 16 ^ size >> 4) & 255];
-    if (c.ref && c.gpu == gpu && c.size == size && c.stamp == stamp && c.view == view && c.ref.offset % std::max<uint64_t>(align, 16) == 0) {
-        co_st.binds++;
+    if (c.ref && c.gpu == gpu && c.size == size && c.stamp == stamp && c.view == view && c.writes == g_co_writes && c.ref.offset % align == 0) {
+        co_t.binds++;
         return c.ref;
     }
+    if (size > kCoAlways && co_quiet(guest, size)) {   // (a mesh nothing writes: read where it lies)
+        co_t.quiet++;
+        return {};
+    }
     if (size > kCoMost) {
-        co_st.plain_big++;
+        memory_co_in_place(kCoLarge, guest);
         return {};
     }
     if (memory_gpu_writes_any() && memory_gpu_written(guest, size)) {   // (its bytes are not in guest memory yet)
-        co_st.plain_gpu++;
+        memory_co_in_place(kCoGpuOwn, guest);
         return {};
     }
-    const BufferRef r = stream_submitted(gpu, size, std::max<uint64_t>(align, 16));
+    // (as submitted, and only where that is what lies there now. Where it is not, either the CPU has written it since, or the GPU has, through a pointer whose
+    // range nothing notes as written: the capture then has older bytes than the GPU would read. Read where it lies, as before, that comes out right)
+    static std::vector<uint8_t> was, now;
+    if (was.size() < size) was.resize(size), now.resize(size);
+    const uint8_t* live = now.data();
+    if (gpu < (1ull << 40) && guest + size <= host->guest_size()) live = host->guest_base() + guest;
+    else if (!host->gpu_read(gpu, now.data(), size)) live = nullptr;
+    if (!live || !memory_read_as_submitted(gpu, was.data(), size) || std::memcmp(live, was.data(), size)) {
+        memory_co_in_place(kCoChanged, guest);
+        return {};
+    }
+    const BufferRef r = stream_copy_aligned(was.data(), size, align);
     if (!r) {
-        co_st.plain_room++;
+        memory_co_in_place(kCoNoRoom, guest);
         return {};
     }
-    c = {gpu, size, stamp, view, r};
-    co_st.binds++, co_st.copies++, co_st.bytes += (int64_t)size;
+    c = {gpu, size, stamp, view, g_co_writes, r};
+    co_t.binds++, co_t.copies++, co_t.bytes += (int64_t)size;
     return r;
 }
 // ---- the exposure's sums, handed to the CPU frame by frame ----
@@ -8909,12 +8914,21 @@ int memory_sums_take(uint64_t at, uint64_t through, uint32_t out[4]) {
     return 1;
 }
 void memory_co_log(double frames) {
-    if (!co_pages || frames <= 0) return;
-    const double w = (double)std::max<int64_t>(1, co_st.windows);
-    logf("vk: the console's order, a frame's end: %.1f pages written before the signal, %zu of them learned (bound by the frame before); a frame: %.1f "
-         "binds from %.1f copies (%.1f KB), left where they lie %.1f past %llu KB, %.1f the GPU's own, %.1f with no room", co_st.pages / w,
-         co_pages->learned(), co_st.binds / frames, co_st.copies / frames, co_st.bytes / 1024.0 / frames, co_st.plain_big / frames,
-         (unsigned long long)(kCoMost >> 10), co_st.plain_gpu / frames, co_st.plain_room / frames);
-    co_st = {};
+    if (!g_co_on || frames <= 0) return;
+    static const char* const kWhy[kCoWhyCount] = {"pointers", "a bare pointer", "a storage buffer written", "a texel view", "a read", "a large read", "the GPU's own", "changed since",
+                                                  "no room"};
+    char last[420], tail[300];
+    int n = 0, m = 0;
+    last[0] = tail[0] = 0;
+    std::sort(co_t.seen, co_t.seen + co_t.nseen, [](const auto& a, const auto& b) { return a.n > b.n; });
+    for (size_t i = 0; i < co_t.nseen && i < 6 && n < 340; i++)
+        n += snprintf(last + n, sizeof last - (size_t)n, "%s %s %#llx in %lld", n ? "," : "", kWhy[co_t.seen[i].why], (unsigned long long)co_t.seen[i].at, (long long)co_t.seen[i].n);
+    for (int i = 0; i < kCoWhyCount && m < 240; i++)
+        if (co_t.in_tail[i]) m += snprintf(tail + m, sizeof tail - (size_t)m, "%s %.1f %s", m ? "," : "", co_t.in_tail[i] / frames, kWhy[i]);
+    logf("vk: the console's order, a frame's tail: %.1f of its %.1f works come after the last that reads the game's memory where it lies, begun in %lld frames; that work:%s; in the "
+         "tail %.1f binds from %.1f copies (%.1f KB), %.1f of meshes nothing writes, and all the same in place:%s", co_t.after / frames, co_t.works / frames, (long long)co_t.begins,
+         n ? last : " none", co_t.binds / frames, co_t.copies / frames, co_t.bytes / 1024.0 / frames, co_t.quiet / frames, m ? tail : " none");
+    co_t.binds = co_t.copies = co_t.bytes = co_t.quiet = co_t.works = co_t.after = co_t.begins = 0, co_t.nseen = 0;
+    std::fill(std::begin(co_t.in_tail), std::end(co_t.in_tail), 0);
 }
 } // namespace mkwvk

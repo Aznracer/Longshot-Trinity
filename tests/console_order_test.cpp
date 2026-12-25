@@ -29,7 +29,7 @@ static void logf(const char* f, ...) {
     log_text += b;
     log_text += '\n';
 }
-namespace fps_stats { enum { kWaitRender }; }
+namespace fps_stats { enum { kWaitRender, kGpuWait }; }
 struct FpsWait { explicit FpsWait(int) {} ~FpsWait() {} };
 enum { FR_WAIT };
 enum { MKWVK_CO_FRAME_WAIT, MKWVK_CO_OWED, MKWVK_CO_PAY, MKWVK_CO_PENDING, MKWVK_CO_RESET, MKWVK_CO_SUMS, MKWVK_CO_ON };
@@ -64,10 +64,11 @@ struct Host {
 static Host host_;
 static Host* host = &host_;
 static bool console_order_wanted() { return true; }
+static bool co_ab_side() { return host->ab_value("RX_VK_CONSOLE_ORDER", 1) != 0; }
 static int rec_timeline = 1;
 static bool per_queue_fences_off() { return false; }
-struct Written { uint64_t value = 0, part = 0, reader = 0; };
-static std::map<uint64_t, Written> written;   // (a range by its address: the newest submission that wrote it, its writer's part, the last part that read it)
+struct Written { uint64_t value = 0, part = 0; };
+static std::map<uint64_t, Written> written;   // (a range by its address: the newest submission that wrote it, its writer's part)
 static uint64_t memory_writeback_value(uint64_t g, uint64_t, bool* ever, uint64_t* part = nullptr, uint64_t* whole = nullptr) {
     uint64_t none = 0;
     if (!part) part = &none;
@@ -82,7 +83,8 @@ static uint64_t memory_writeback_value(uint64_t g, uint64_t, bool* ever, uint64_
 static std::vector<uint64_t> waited;
 static void memory_rb_waited(uint64_t g, uint64_t) { waited.push_back(g); }
 static uint64_t memory_in_place_writer_part(uint64_t g, uint64_t, uint64_t whole) { return written[g].value == whole ? written[g].part : 0; }
-static uint64_t memory_co_reader_part(uint64_t g, uint64_t, uint64_t) { return written[g].reader; }
+static console_order::InPlaceParts in_place;   // (as vk_memory.cpp keeps it)
+static bool memory_co_tail_part(uint64_t value, uint64_t* part) { return in_place.upto(value, part); }
 static bool wait_recorded_part(uint64_t part, uint64_t, int* ok) {
     std::unique_lock lk(gpu_mu);
     *ok = gpu_cv.wait_for(lk, std::chrono::seconds(5), [part] { return parts_done.load() >= part; });
@@ -125,64 +127,59 @@ static void rules() {
     CHECK("a present's value and its last submission's end a frame", f.ends_frame(6) && f.ends_frame(5));
     CHECK("another's do not", !f.ends_frame(4) && !f.ends_frame(7));
 
-    console_order::Readers r;
-    CHECK("no reader", !r.upto(100));
-    r.read(10, 3), r.read(10, 5);
-    CHECK("the newest part of a submission", r.upto(10) == 5 && !r.upto(9));
-    r.read(12, 8);
-    CHECK("the frame before's, with a newer one behind it", r.upto(11) == 5 && r.upto(12) == 8);
+    console_order::InPlaceParts p;
+    uint64_t part = 77;
+    CHECK("nothing recorded: not known", !p.upto(5, &part));
+    p.note(3), p.recorded(4), p.note(6), p.note(5), p.recorded(9), p.recorded(10), p.note(8);
+    CHECK("the newest such part when that submission was recorded", p.upto(4, &part) && part == 3 && p.upto(9, &part) && part == 6);
+    CHECK("a later submission with none of its own: the same", p.upto(10, &part) && part == 6);
+    CHECK("one in between is in the recording of the next", p.upto(7, &part) && part == 6);
+    CHECK("one not recorded yet is not known", !p.upto(11, &part) && !p.upto(0, &part));
+    for (uint64_t v = 11; v < 300; v++) p.note(v * 2), p.recorded(v);
+    CHECK("an old one: a later part than it needs, never an earlier", p.upto(20, &part) && part >= 40);
 
-    auto pages = std::make_unique<console_order::WindowPages>();
-    using W = console_order::WindowPages;
-    pages->frame_end();   // (the first frame's binds are noted from here on)
-    CHECK("noted at the start", pages->noting() && !pages->any());
-    pages->note(0x100000, 0x100), pages->note(0x205ff0, 0x20), pages->note(0x100000, 0x100);
-    pages->frame_end();
-    const uint32_t wrote[] = {0x300, 0x100, 0x206};
-    CHECK("the pages the frame before had bound are learned, each once", pages->window(wrote, 3) == 2 && pages->learned() == 2 && pages->any());
-    CHECK("a bind that touches one is told", pages->hit(0x100000, 1) && pages->hit(0xff000, 0x1001) && pages->hit(0x206000, 0x10));
-    CHECK("its neighbours are not", !pages->hit(0xff000, 0x1000) && !pages->hit(0x101000, 0x1000) && !pages->hit(0x300000, 0x1000));
-    CHECK("a wide one over 1 GB finds it", pages->hit(0, 1ull << 30) && !pages->hit(0x40000000, 1ull << 31));
-    CHECK("known already: none new", pages->window(wrote, 3) == 0);
-    for (uint64_t i = 0; i < W::kForget + 600; i++) pages->frame_end();
-    CHECK("one not written for a minute is let go", !pages->any() && !pages->hit(0x100000, 1));
-    int noted = 0;
-    for (int i = 0; i < 700; i++) noted += pages->noting(), pages->frame_end();
-    CHECK("one frame in seven noted in steady play", noted >= 99 && noted <= 101);
-}
-
-// (vk_internal.h's look before a bind, included as co_bind.inc: which binds go on to the pages' own list)
-struct BufferRef { int buffer = 0; explicit operator bool() const { return buffer != 0; } };
-bool g_co_watch = false, g_co_note = false;
-uint64_t g_co_near[256]{};
-BufferRef memory_co_bind_slow(uint64_t, uint64_t, uint64_t) { return {1}; }
-#include "co_bind.inc"
-static void near_look() {
-    const auto asked = [](uint64_t at, uint64_t n) { return (bool)memory_co_bind(at, n, 16); };
-    CHECK("nothing watched: no look", !asked(0, 1ull << 30));
-    g_co_watch = true;
-    const uint64_t page = 0x12345;
-    g_co_near[page >> 6 & 255] |= 1ull << (page & 63);
-    CHECK("the page itself, by its first and last byte", asked(page << 12, 1) && asked((page << 12) + 4095, 1));
-    CHECK("not its neighbours", !asked((page - 1) << 12, 4096) && !asked((page + 1) << 12, 4096));
-    CHECK("a range that ends on it, or begins on it", asked((page - 3) << 12, 3 * 4096 + 1) && asked((page << 12) + 4000, 300 * 4096));
-    CHECK("ranges beside it", !asked((page - 300) << 12, 300 * 4096) && !asked((page + 1) << 12, 700 * 4096));
-    CHECK("a wide one over it", asked((page - 500) << 12, 1000 * 4096));
-    CHECK("wider than the look: always", asked((page + 1) << 12, (4ull << 20) + 1));
-    g_co_note = true;
-    CHECK("a noted frame's: always", asked((page + 1) << 12, 16));
+    // a frame: the scene (programs 1 to 3; 3 follows pointers), then four passes over the picture, the third with program 5 again
+    console_order::Tail t;
+    int64_t works = 0, after = 0;
+    const auto frame = [&](int scene, bool copied) {   // (the work the tail began before, from 1; 0: none)
+        int began = 0, n = 0;
+        const auto one = [&](uint64_t prog, bool pointers) {
+            n++;
+            if (t.due(prog)) t.begin(), began = n;
+            t.work(prog, pointers || (t.began() && !copied && prog == 6));
+        };
+        for (int i = 0; i < scene; i++) one(1, false), one(5, false), one(3, true), one(2, false), one(3, true);
+        one(4, false), one(5, false), one(6, false), one(5, false);
+        t.frame_end(&works, &after);
+        return began;
+    };
+    CHECK("the first frame has no tail", frame(4, true) == 0 && works == 24 && after == 4);
+    CHECK("the next one's begins after the last work that reads in place", frame(4, true) == 21 && t.begins() == 1);
+    CHECK("with fewer draws before it too", frame(2, true) == 11 && frame(7, true) == 36);
+    CHECK("a pass that could not be a copy, once: the frame after has no tail to speak of", frame(4, false) == 21 && after == 1 && frame(4, true) == 0);
+    CHECK("then it has again", frame(4, true) == 21);
+    CHECK("twice: that program is left before the tail for a while", frame(4, false) == 21 && frame(4, false) == 0 && frame(4, false) == 0 && frame(4, false) == 0);
+    for (int i = 0; i < 1800; i++) frame(1, true);
+    CHECK("and tried again after it", frame(4, true) == 21);
 }
 
 static void waits() {
     using namespace std::chrono_literals;
-    // frame N-2: submission 1, present 2; N-1: submission 3, present 4 (behind a signal)
+    // frame N-2: submission 1, present 2, whose last part that reads the game's memory where it lies is 3; N-1: submission 3, present 4 (behind a signal)
     co_fence_submit(1), co_fence_present(2), co_fence_submit(3), co_fence_present(4);
+    in_place.note(3), in_place.recorded(1), in_place.recorded(2), in_place.note(9);
     co_recorded = 2, signal_open = true;
-    CHECK("recorded, its signal to come: let on ahead of the GPU", co_hook(MKWVK_CO_FRAME_WAIT, 2, 0) == 2 && completed() == 0 && plain_waits == 0);
+    {
+        std::thread gpu([] { std::this_thread::sleep_for(20ms); part_reach(3); });
+        CHECK("recorded, its signal to come: let on ahead of the GPU", co_hook(MKWVK_CO_FRAME_WAIT, 2, 0) == 2 && completed() == 0 && plain_waits == 0);
+        CHECK("and past the last part that reads the game's memory where it lies", parts_done == 3);
+        gpu.join();
+    }
+    CHECK("the frame's second wait, for one before it: still owed", co_hook(MKWVK_CO_FRAME_WAIT, 1, 0) == 2 && co.owed == 2 && completed() == 0 && plain_waits == 0);
     CHECK("what was held back is on its way", flushes == 1);
     CHECK("the signal still open: nothing to pay yet", !co_hook(MKWVK_CO_OWED, 0, 0));
     // the game's reads between the two
-    written[0x10] = {2, 5, 0};
+    written[0x10] = {2, 5};
     {
         std::thread gpu([] { std::this_thread::sleep_for(20ms); part_reach(5); });
         co_read(0x10, 64);
@@ -190,15 +187,9 @@ static void waits() {
         CHECK("and its range is remembered, so that its writers end their parts", waited.size() == 1 && waited[0] == 0x10);
         gpu.join();
     }
-    written[0x20] = {2, 5, 7};
-    {
-        std::thread gpu([] { std::this_thread::sleep_for(20ms); part_reach(7); });
-        co_read(0x20, 64);
-        CHECK("one the GPU reads again later: up to that part", parts_done == 7 && completed() == 0);
-        gpu.join();
-    }
-    written[0x30] = {1, 1, 0};
+    written[0x30] = {1, 1};
     gpu_reach(1);
+    CHECK("the second wait, for one the GPU has done: nothing is paid for it", co_hook(MKWVK_CO_FRAME_WAIT, 1, 0) == 1 && co.owed == 2 && plain_waits == 0);
     const int64_t t0 = gf_now();
     co_read(0x30, 64);
     CHECK("a finished one waits for nothing", gf_now() - t0 < 5000000);
@@ -215,10 +206,14 @@ static void waits() {
     }
     CHECK("past the signal, nothing owed any more", co_hook(MKWVK_CO_OWED, 0, 0) == 2);
     CHECK("and it is the newest frame waited for", co.paid == 2);
-    written[0x40] = {4, 9, 0};
+    written[0x40] = {4, 9};
     const int64_t t1 = gf_now();
     co_read(0x40, 64);
     CHECK("a result of the frame in flight is read as it is", gf_now() - t1 < 5000000 && completed() == 2);
+
+    // (from here on no part but those done reads in place)
+    for (uint64_t v = 3; v < 60; v++) in_place.recorded(v);
+    part_reach(9);
 
     // the next frame's: not recorded for longer than it is given, then no signal due, then a fence that ends no frame
     signal_open = true, co_recorded = 2;
@@ -229,11 +224,14 @@ static void waits() {
     CHECK("a fence in a frame's middle: the plain wait", co_hook(MKWVK_CO_FRAME_WAIT, 5, 0) == 0 && co.owed == 0);
     gpu_reach(4);
     CHECK("done already", co_hook(MKWVK_CO_FRAME_WAIT, 4, 0) == 1 && co.owed == 0);
+    co_fence_submit(70), co_fence_present(71), co_recorded = 71;
+    CHECK("its last part in place not known: the plain wait", co_hook(MKWVK_CO_FRAME_WAIT, 71, 0) == 0 && co.owed == 0);
+    co_recorded = 6;
 
     // a signal that never comes: the next wait pays; and a read with a newer writer over the range pays it all
     co_fence_present(7), co_recorded = 7;
     CHECK("let on", co_hook(MKWVK_CO_FRAME_WAIT, 7, 0) == 2);
-    written[0x50] = {8, 12, 0};
+    written[0x50] = {8, 12};
     {
         std::thread gpu([] { std::this_thread::sleep_for(20ms); gpu_reach(7); });
         co_read(0x50, 64);
@@ -252,7 +250,7 @@ static void waits() {
     co_hook(MKWVK_CO_PAY, 0, 0);
 
     // what the game reads and writes at a frame's end by its own hooks (game/oot_gpu_results.c)
-    written[0x60] = {12, 1, 0};
+    written[0x60] = {12, 1};
     CHECK("the GPU has yet to write it", co_hook(MKWVK_CO_PENDING, 0x60, 64) == 1);
     CHECK("it has written this, and never that", !co_hook(MKWVK_CO_PENDING, 0x10, 64) && !co_hook(MKWVK_CO_PENDING, 0x70, 64));
     CHECK("the hook is in use", co_hook(MKWVK_CO_ON, 0, 0) == 1);
@@ -291,12 +289,11 @@ static void waits() {
     co_fence_submit(22), co_fence_present(23), co_recorded = 23, signal_open = true;
     CHECK("the A/B's other side: the plain wait", co_hook(MKWVK_CO_FRAME_WAIT, 23, 0) == 0 && co.owed == 0);
     co_log(600);
-    CHECK("the log's line", log_text.find("vk: the console's order (600 presents): the game let on once its frame was recorded 8 times") != std::string::npos);
+    CHECK("the log's line", log_text.find("vk: the console's order (600 presents): the game let on ahead of the GPU 8 times") != std::string::npos);
 }
 
 int main() {
     rules();
-    near_look();
     waits();
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::puts("ok");

@@ -1,9 +1,10 @@
-# v0.8.93
+# v0.8.94
 **New since v0.8.90**
-- Higher frame rates where the graphics chip is the limit, as in Hyrule Field: it starts on the next frame while the game finishes the one before, as on the Switch 2, where it used to have nothing to do for about 3.5 ms of every frame (from Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_CONSOLE_ORDER=0` in `longshot_env.txt` for the old way)
+- The graphics chip starts on the next frame while it finishes the end of the one before, as on the Switch 2. It used to have nothing to do for about 3.5 ms of every frame in Hyrule Field (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_CONSOLE_ORDER=0` in `longshot_env.txt` for the old way)
 - Shorter stops after arriving in a place: the game no longer waits for the graphics chip each time it writes a texture (from PC Longshot, by Veix)
 - The short black flickers on far rocks in Hyrule Field, mostly when Epona dashes: the first frame after the game moves its picture buffers read a small depth picture before anything was in it
 - About 530 MB that sat unused inside the game's heap goes back to the console: more room before the game has to close itself, above all around warps (`HOS_PS5_HEAP_GIVE=0` in `longshot_env.txt` for the old way)
+- With an upscaler on, Link's right eye no longer goes blurry and drifts as he moves (from PC Longshot, by Veix)
 - For testing: `RX_VK_FLICKER_LOG=1` finds a part of the picture that goes black for one frame, tells the log what that frame did, and saves pictures of it in `flicker/`
 
 **Upgrading from v0.8.84 or later**

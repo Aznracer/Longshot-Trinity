@@ -80,8 +80,8 @@ def check_source():
 
     # (each draw and dispatch only counted where it pushes its constants; the removed things stay removed)
     push = block(draw, "void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {")
-    need(push.index("frame_overlap_op(follows);") < push.index("if (!p.uses_push) return;") and "bool follows = !at;" in push and
-         "follows |= st.info.uses_global_memory;" in push, "a draw or dispatch is not counted, or not as reading the game's memory when it does")
+    need(push.index("frame_overlap_op(follows);") < push.index("if (!p.uses_push) return;") and "const bool follows = !at || pointers;" in push and
+         "pointers |= st.info.uses_global_memory;" in push, "a draw or dispatch is not counted, or not as reading the game's memory when it does")
     op = block(replay, "void frame_overlap_op(bool follows) {")
     need("fo.follows += follows;" in op and "part_end_wanted" not in op and "split_part(" not in op,
          "counting a draw ends a part: the short first parts are back")

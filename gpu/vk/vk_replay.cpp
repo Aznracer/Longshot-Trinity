@@ -1313,7 +1313,11 @@ struct PartSubmit {
     uint64_t seq;      // (its number on the recordings' timeline; 0: none)
     uint64_t reflex;   // (NVIDIA Reflex: the game frame its work belongs to, reflex_frame() as it was recorded; 0: none)
     bool uploads, signal_value, upload_begun;
+    bool send;         // (console_order.h: what is held goes to the GPU with this part, and nothing after it: co_send_part)
 };
+/// (console_order.h) The part that ends now is the last before a frame's tail. Held submits go out as one, and one signal at its end says all of it is done: the
+/// tail held with this part would have the game wait for both. The render thread's
+bool co_send_part = false;
 // ---- (console_order.h) the newest fence value whose work is recorded whole, for the game's main thread ----
 std::atomic<uint64_t> co_recorded{0};
 std::mutex co_rec_mu;
@@ -1322,6 +1326,7 @@ bool co_reset_due = false;   // (blocks to be filled anew at the start of the ne
 void co_reset_record(VkCommandBuffer cmd);
 void co_note_recorded(uint64_t v) {
     if (!v || !console_order_wanted() || v <= co_recorded.load(std::memory_order_relaxed)) return;
+    memory_co_recorded(v);   // (first: whoever sees v recorded asks which part of it was the last to read in place)
     {
         std::lock_guard lk(co_rec_mu);
         if (v > co_recorded.load(std::memory_order_relaxed)) co_recorded.store(v, std::memory_order_release);
@@ -1416,7 +1421,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     if (rec::parts_wanted()) {
         if (seq && batch_on()) map_recording();
         const uint64_t whole = signal_value ? signal.value : 0;
-        post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun});
+        post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun, co_send_part});
         co_note_recorded(whole);
         return;
     }
@@ -1440,11 +1445,11 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         // (RX_VK_BATCH_MAX=<command buffers>: held at most this many, default 32)
         static const size_t cap = getenv("RX_VK_BATCH_MAX") ? (size_t)std::max(1, atoi(getenv("RX_VK_BATCH_MAX"))) : 32;
         if (submits_on()) {   // (SUBQ1: sent by the submit thread as soon as the GPU has room)
-            if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_send_locked();
+            if (pend.cbs.size() >= cap || co_send_part) flush_reason = FR_CAP, queue_send_locked();
             else submits_poke();
             return;
         }
-        if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
+        if (pend.cbs.size() >= cap || co_send_part) flush_reason = FR_CAP, queue_flush_locked();
         if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
         return;
     }
@@ -1502,11 +1507,11 @@ void part_submit(const PartSubmit& s) {
             static const size_t cap = getenv("RX_VK_BATCH_MAX") ? (size_t)std::max(1, atoi(getenv("RX_VK_BATCH_MAX"))) : 32;
             if (submits_on()) {   // (SUBQ1: as submit_recording; a wait owed this part has it handed over at once)
                 const bool owed = rec::take_flush_owed();
-                if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_send_locked();
+                if (pend.cbs.size() >= cap || s.send) flush_reason = FR_CAP, queue_send_locked();
                 else if (owed) flush_reason = FR_WAIT, queue_send_locked();
                 else submits_poke();
             } else {
-            if (pend.cbs.size() >= cap) flush_reason = FR_CAP, queue_flush_locked();
+            if (pend.cbs.size() >= cap || s.send) flush_reason = FR_CAP, queue_flush_locked();
             if (!pend.cbs.empty() && batch_gpu_idle()) flush_reason = FR_OTHER, queue_flush_locked();   // (the GPU idle: batch_gpu_idle)
             // (a wait that gave up on the parts before this one was held: its flush may have found nothing, and it waits for this)
             if (!pend.cbs.empty() && rec::take_flush_owed()) flush_reason = FR_WAIT, queue_flush_locked();
@@ -2170,6 +2175,12 @@ void maybe_split(VkCommandBuffer& cmd);
 // (longshot) A part's end that waits for the next plain draw (maybe_split, split_part): see part_ends_before_draw
 void split_part(VkCommandBuffer& cmd);
 bool part_end_wanted = false;
+void co_tail_split(VkCommandBuffer& cmd);   // (console_order.h, below)
+/// (HOS_AB=RX_VK_CONSOLE_ORDER=0: false on that side, the frame loop as it was, with no tail and the plain wait)
+bool co_ab_side() {
+    static const bool ab = host->ab_value != nullptr;
+    return !ab || host->ab_value("RX_VK_CONSOLE_ORDER", 1) != 0;
+}
 void early_split(VkCommandBuffer& cmd);   // (RX_VK_READBACK_EARLY: a part's end after a readback's writer)
 bool early_split_pending = false;   // (RX_VK_READBACK_EARLY: a writer of a waited-for range is in the part being recorded)
 extern int64_t part_work;
@@ -2236,6 +2247,11 @@ bool op_is_work(uint32_t op) {
            op == NOP_DISPATCH_INDIRECT;
 }
 
+/// One the state lets through (console_order.h: the work a frame's tail is counted in)
+bool op_is_recorded(uint32_t op, const NvnState& s) {
+    return op_is_work(op) && s.render_enabled && (!s.raster_discard || op == NOP_DISPATCH || op == NOP_DISPATCH_INDIRECT);
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
@@ -2252,6 +2268,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         if (part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
             s.render_enabled && !s.raster_discard)
             split_part(cmd);
+        // (console_order.h: the frame's tail begins with this work, in a part of its own)
+        const bool co_work = g_co_on && op_is_recorded(h.op, s);
+        const uint64_t co_noted = co_work ? memory_co_in_place_n() : 0;
+        if (co_work && !g_co_tail && memory_co_tail_due(s.prog.serial)) co_tail_split(cmd);
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
@@ -2765,6 +2785,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         default: break;
         }
+        if (co_work) memory_co_work(s.prog.serial, memory_co_in_place_n() != co_noted);
         if (op_is_work(h.op)) {
             if (rb_writers) memory_count_work();
             maybe_split(cmd);
@@ -2932,6 +2953,17 @@ void split_part(VkCommandBuffer& cmd) {
     if (early_end_asked) st_early_splits++;
     early_split_pending = early_end_asked = false;   // (the writer's part has ended, by its count or after it)
     if (readback_early_on()) (void)memory_split_wanted();
+}
+
+/// (console_order.h) The part ends here because the frame's tail begins with the work that follows: what is bound from now on is a copy, and the game is
+/// let on once the GPU is past the parts before. Where no part may end (the last one there is room for, a dump) the frame has no tail
+void co_tail_split(VkCommandBuffer& cmd) {
+    if (part_ends_before_draw() || !co_ab_side()) return;   // (Intel: the tail may begin with a dispatch)
+    const uint64_t part = rec_cur ? rec_cur->part : 0;
+    g_co_tail = co_send_part = true;   // (before the next part begins: it is not one that counts whole)
+    split_part(cmd);
+    co_send_part = false;
+    memory_co_tail_begin(rec_cur && rec_cur->part != part);
 }
 
 /// (RX_VK_READBACK_EARLY) The part ends after a writer of a range a read has waited for (replay(), at least
@@ -4014,12 +4046,11 @@ void finish() {
 void wait_writebacks_reading(const void*, uint64_t) {}   // (nothing to write back: the GPU writes guest memory)
 // ---- (Longshot Trinity v0.8.93, from Longshot Oberon 4.5.0) the frame loop in the console's order ----
 // console_order.h has the game's frame and what is done about it; here is what the game's main thread owes and pays. Its wait
-// at a frame's end (fence f, the last submission of the frame before the one it has just handed over) returns once f is recorded,
-// if the CPU's signal the handed over frame waits for is still to come (co_signal_due); f is owed until that signal, right
+// at a frame's end (fence f, the last submission of the frame before the one it has just handed over) returns once f is recorded and the GPU
+// is past the last part of it that reads the game's memory where it lies, if the CPU's signal the handed over frame waits for is still to come (co_signal_due); f is owed until that signal, right
 // after which the same thread waits for the GPU to reach it (host/nvn_native.c nvnEventSignal: co_hook). Any other such wait of that
 // thread pays first. A wait with no signal due is the plain one.
-// RX_VK_CONSOLE_ORDER=0: the plain waits. HOS_AB=RX_VK_CONSOLE_ORDER=0 measures them against this within one run: the reads and the
-// copies stay as they are, with nothing owed
+// RX_VK_CONSOLE_ORDER=0: the plain waits. HOS_AB=RX_VK_CONSOLE_ORDER=0 measures them against this within one run (co_ab_side)
 struct {
     std::atomic<uint64_t> owed{0};               // (0: nothing)
     std::atomic<const void*> owner{nullptr};     // (the thread that owes it: co_self)
@@ -4028,7 +4059,7 @@ struct {
     int unpaid = 0;                              // (the game's main thread: frames whose rest was still owed at the next wait, all signals made)
     std::atomic<int64_t> let_on_at{0};
     // (counters: co_log)
-    std::atomic<int64_t> early{0}, done{0}, full{0}, unrecorded{0}, rec_ns{0}, window_ns{0}, window_max{0}, pays{0}, pay_waits{0}, pay_ns{0}, pay_early{0};
+    std::atomic<int64_t> early{0}, again{0}, done{0}, full{0}, unrecorded{0}, rec_ns{0}, tail_ns{0}, window_ns{0}, window_max{0}, pays{0}, pay_waits{0}, pay_ns{0}, pay_early{0};
     std::atomic<int64_t> rd{0}, rd_newer{0}, rd_writer{0}, rd_writer_ns{0}, rd_owed{0}, rd_owed_ns{0};
 } co;
 std::mutex co_fence_mu;
@@ -4064,21 +4095,28 @@ void co_pay(bool early) {
     while (was < f && completed() >= f && !co.paid.compare_exchange_weak(was, f, std::memory_order_release)) {}
     if (co.owed.compare_exchange_strong(f, 0, std::memory_order_acq_rel)) co.pays++, co.pay_early += early;
 }
-/// The wait at a frame's end: 1 f is done, 2 the game may go on all the same (recorded, and owed), 0 the plain wait
+/// The wait at a frame's end: 1 f is done, 2 the game may go on all the same (recorded, the GPU past what of it reads the game's memory where it lies, and
+/// the rest owed), 0 the plain wait
 int co_frame_wait(uint64_t f) {
-    if (co.owed.load(std::memory_order_acquire)) {   // (its last signal never came: a load, or an event nothing signals. The frame in between ran further
+    uint64_t was = co.asked.load(std::memory_order_relaxed);
+    while (was < f && !co.asked.compare_exchange_weak(was, f, std::memory_order_release)) {}
+    // (the game waits twice a frame, the second time for a frame long done: nothing is paid for that)
+    if (completed() >= f) {
+        co.done++;
+        return 1;
+    }
+    if (const uint64_t owed = co.owed.load(std::memory_order_acquire); owed) {
+        if (f <= owed && co.owner.load(std::memory_order_relaxed) == co_self()) {   // (let on ahead of it already)
+            co.again++;
+            return 2;
+        }
+        // (its last signal never came: a load, or an event nothing signals. The frame in between ran further
         // ahead of the GPU than on the console: after three such with a signal made, the rest is paid at the first one from then on)
         if (co.met.load(std::memory_order_relaxed) && ++co.unpaid == 3 && !co.at_first.exchange(true))
             logf("vk: the console's order: some event the frames wait for is not signalled: the rest of a frame's wait comes after its first signal now");
         co_pay(true);
     }
-    co.asked.store(f, std::memory_order_release);
-    if (completed() >= f) {
-        co.done++;
-        return 1;
-    }
-    static const bool ab = host->ab_value != nullptr;
-    if (ab && !host->ab_value("RX_VK_CONSOLE_ORDER", 1)) return 0;
+    if (!co_ab_side()) return 0;
     {
         std::lock_guard lk(co_fence_mu);
         if (!co_fences.ends_frame(f)) return 0;
@@ -4094,7 +4132,8 @@ int co_frame_wait(uint64_t f) {
             return 0;
         }
     }
-    co.rec_ns += gf_now() - t0;
+    const int64_t t1 = gf_now();
+    co.rec_ns += t1 - t0;
     queue_flush_for(FR_WAIT, 0);   // (what is recorded is on its way to the GPU: nothing of f is held back in a batch)
     if (completed() >= f) {
         co.done++;
@@ -4103,6 +4142,24 @@ int co_frame_wait(uint64_t f) {
     if (!co_signal_due()) {
         co.full++;
         return 0;
+    }
+    uint64_t part = 0;
+    if (!memory_co_tail_part(f, &part)) {
+        co.full++;
+        return 0;
+    }
+    if (part) {
+        FpsWait fw(fps_stats::kGpuWait);
+        int ok = 0;
+        if (!wait_recorded_part(part, 1000000000ull, &ok) || !ok) {
+            co.full++;
+            return 0;
+        }
+        co.tail_ns += gf_now() - t1;
+    }
+    if (completed() >= f) {
+        co.done++;
+        return 1;
     }
     co.owner.store(co_self(), std::memory_order_relaxed);
     co.met.store(false, std::memory_order_relaxed);
@@ -4198,12 +4255,12 @@ void co_read(uint64_t gpu, uint64_t size) {
     case console_order::Read::Newer: co.rd_newer++; return;
     case console_order::Read::Writer: {
         // (between the let-on and the signal: the game's own reads of that frame. Its writer's part, as RX_VK_READBACK_EARLY has it: that
-        // frame is recorded whole, so its writers are all noted; the whole of it where that is not known. And up to the last part that reads
-        // the range: the game writes it next, a sum back to zero, a block filled anew, and on the console the GPU is done with it by then)
+        // frame is recorded whole, so its writers are all noted; the whole of it where that is not known. What reads the range later in that frame
+        // is behind the GPU already, or has a copy: co_frame_wait)
         const int64_t t0 = gf_now();
         memory_rb_waited(guest, size);
         const uint64_t writer = memory_in_place_writer_part(guest, size, whole);
-        const uint64_t target = std::max({writer, part, memory_co_reader_part(guest, size, v)});
+        const uint64_t target = std::max(writer, part);
         int ok = 0;
         if (!((writer || !whole) && target && wait_recorded_part(target, UINT64_MAX, &ok) && ok)) {
             co_pay(true);
@@ -4226,11 +4283,11 @@ void co_log(double frames) {
     if (!co_on() || frames <= 0) return;
     const int64_t early = co.early.exchange(0), done = co.done.exchange(0), full = co.full.exchange(0), pays = co.pays.exchange(0),
                   wn = co.rd_writer.exchange(0), on = co.rd_owed.exchange(0), waits = co.pay_waits.exchange(0);
-    logf("vk: the console's order (%.0f presents): the game let on once its frame was recorded %lld times (after %.2f ms a frame), the GPU done "
-         "by then %lld, waited for in full %lld, not recorded in time %lld; %.2f ms from there to its signal (%.2f at most), then %.2f ms a frame for "
+    logf("vk: the console's order (%.0f presents): the game let on ahead of the GPU %lld times (after %.2f ms a frame for its recording and %.2f for the last part that reads its "
+         "memory), asked again then %lld, the GPU done by then %lld, waited for in full %lld, not recorded in time %lld; %.2f ms from there to its signal (%.2f at most), then %.2f ms a frame for "
          "the GPU (%lld of %lld waited, %lld of them before the signal); reads of GPU results: %lld, %lld of them of the frame in flight, read as "
          "they were, %lld waited for their writer (%.2f ms each), %lld for the whole frame (%.2f ms each)", frames, (long long)early,
-         co.rec_ns.exchange(0) / 1e6 / frames, (long long)done, (long long)full, (long long)co.unrecorded.exchange(0),
+         co.rec_ns.exchange(0) / 1e6 / frames, co.tail_ns.exchange(0) / 1e6 / frames, (long long)co.again.exchange(0), (long long)done, (long long)full, (long long)co.unrecorded.exchange(0),
          co.window_ns.exchange(0) / 1e6 / (double)std::max<int64_t>(1, early), co.window_max.exchange(0) / 1e6, co.pay_ns.exchange(0) / 1e6 / frames,
          (long long)waits, (long long)pays, (long long)co.pay_early.exchange(0), (long long)co.rd.exchange(0), (long long)co.rd_newer.exchange(0),
          (long long)wn, wn ? co.rd_writer_ns.exchange(0) / 1e6 / (double)wn : 0.0, (long long)on, on ? co.rd_owed_ns.exchange(0) / 1e6 / (double)on : 0.0);
@@ -9435,7 +9492,6 @@ void replay_thread_main() {
 #endif
                 std::lock_guard lk(replay_mu);
                 memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK)
-                memory_co_window();   // (console_order.h: which of what it brings the frame before had bound)
                 memory_take_capture(j.queue, completed());
                 st_resume_captures++;
             }
@@ -10109,7 +10165,7 @@ bool replay_start() {
     }
     if (co_on()) {
         memory_co_start();
-        logf("vk: the frame loop in the console's order: the game goes on once its frame is recorded and waits for the GPU after its signal "
+        logf("vk: the frame loop in the console's order: the game goes on once the GPU has only the end of its frame left, and waits for that after its signal "
              "(RX_VK_CONSOLE_ORDER=0: before it)");
     }
     logf("vk: replay ready (%s; push descriptors %s (%u), extended dynamic state 3 %s, custom border colours %s)",

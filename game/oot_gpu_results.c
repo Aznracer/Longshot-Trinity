@@ -1,15 +1,14 @@
 /* (Longshot Trinity v0.8.93, from Longshot Oberon 4.5.0 by rimidalv333, its TURBO6 and TURBO10; gpu/vk/console_order.h) The GPU's results the game
    reads, and the blocks it fills anew for the GPU, at a frame's end. There its main thread runs what may change only while the GPU is idle
-   (0x80441630), just after it has waited for the frame before. In the console's order that frame is still being drawn here, and each of these
-   was a wait for it, late in the frame. Instead:
+   (0x80441630), just after it has waited for the frame before. In the console's order the end of that frame is still being drawn here, and each of these
+   may be a wait for it. With HOS_GPU_RESULTS=1 (off by default since v0.8.94: the picture is made of the same results as on the console), instead:
    - the visible counts of glows and flares (f_80354060: per object a slot a frame, read, turned into 0..1, set to zero): where the GPU has not
      written the slot yet, the object's slot of the frame before that, which is done; this one is read, and set to zero, a frame later;
    - the block the GPU gathers the sky's light in (f_80357060: 0x90 bytes, never read, reset each frame): reset on the GPU, in the commands of the
      frame that is about to go, where the game's own store would change it under the frame still being drawn;
    - the exposure's sums (f_80357060): the newest ones of a frame the game has waited for, from their copies, apart from the block the GPU adds them
      up in; the game's zero goes beside them. The mean over the last frames is made of them, so a frame older is the same picture.
-   The hook sites wait.* (game/sites/sites.toml; a build may be without them: then every read waits, as it did). RX_VK_CONSOLE_ORDER=0 or
-   HOS_GPU_RESULTS=0: every read waits and is made where it lies, as it did */
+   The hook sites wait.* (game/sites/sites.toml; a build may be without them: then every read waits, as it does with the switch unset) */
 #include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "a64.h"
 #include "game.h"
@@ -23,7 +22,7 @@ static int on(void) {
     int n = __atomic_load_n(&v, __ATOMIC_RELAXED);
     if (n < 0) {
         const char *e = getenv("HOS_GPU_RESULTS");
-        n = !(e && env_value_off(e)) && hos_gpu_in_order();   /* (the renderer runs by now: it has made what is read here) */
+        n = e && !env_value_off(e) && hos_gpu_in_order();   /* (the renderer runs by now: it has made what is read here) */
         __atomic_store_n(&v, n, __ATOMIC_RELAXED);
         hos_log("game: the GPU's results still being made are read from the frame before: %s (HOS_GPU_RESULTS)", n ? "on" : "off");
     }

@@ -419,8 +419,8 @@ NV(nvnMemoryPoolGetBufferAddress) {
 NV(nvnMemoryPoolFlushMappedRange) {}   /* CPU writes are seen through write watch */
 /* ---- (Longshot Trinity v0.8.93, from Longshot Oberon 4.5.0; gpu/vk/console_order.h) the frame loop in the console's order ----
    The game's main thread waits at a frame's end for the GPU to be done with the frame before (nvnSyncWait), does what may change only then,
-   signals the frame it has just handed over (nvnEventSignal), and goes on. Here the wait ends once that frame is recorded, and the rest of it
-   comes right after the signal, so that the render thread has the next frame meanwhile. co_open: between the two, the game's reads of the
+   signals the frame it has just handed over (nvnEventSignal), and goes on. Here the wait ends once that frame is recorded and the GPU is past what of
+   it reads the game's memory where it lies, and the rest of it comes right after the signal, so that the render thread has the next frame meanwhile. co_open: between the two, the game's reads of the
    GPU's results are timed by where the game makes them, for the log */
 static volatile LONG co_open;
 static int co_main_thread(void) {
@@ -1299,7 +1299,7 @@ NV(nvnSyncWait) {
     int early = 0;
     if (frame) {
         early = (int)rx_co_hook(MKWVK_CO_FRAME_WAIT, s->fence, 0);
-        co_open = early == 2;
+        if (early != 1) co_open = early == 2;   /* (its second wait of a frame is for one long done: what is owed for the first stays so) */
         if (early == 1 || (!early && rx_nvn_wait(s->fence, 0))) {
             if (away) hos_vcore_back();
             RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);

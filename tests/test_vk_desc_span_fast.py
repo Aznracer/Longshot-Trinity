@@ -223,6 +223,8 @@ static uint64_t g_pool_of_calls = 0;
 static uint64_t g_note_in_place = 0;
 
 static void texture_gpu_wrote(uint64_t, uint64_t) {}
+static const bool g_co_tail = false;   // (console_order.h: tests/test_console_order.py)
+static void memory_co_read_in_place(uint64_t, uint64_t) {}
 static bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
 static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}

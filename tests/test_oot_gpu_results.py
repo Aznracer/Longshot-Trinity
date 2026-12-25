@@ -8,6 +8,7 @@ and written where it lies, each read's wait as before. And the sites: the instru
 python -I -B tests/test_oot_gpu_results.py [--cc gcc]
 """
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -186,9 +187,15 @@ def main():
         (t / "main.c").write_text(MAIN, encoding="utf-8")
         exe = t / ("t.exe" if sys.platform == "win32" else "t")
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-Wall", f"-I{t}", str(t / "main.c"), str(t / "oot_gpu_results.c"), "-o", str(exe)], check=True)
-        for order in ("on", "off"):
-            r = subprocess.run([str(exe), order], capture_output=True, text=True)
-            need(r.returncode == 0, f"the order {order}:\n{r.stdout}{r.stderr}")
+        # (asked for in the console's order, asked for out of it, and, "off", not asked for: every read waits)
+        for order, asked in (("on", "1"), ("off", "1"), ("off", None), ("off", "0")):
+            env = {k: v for k, v in os.environ.items() if k != "HOS_GPU_RESULTS"}
+            if asked is not None:
+                env["HOS_GPU_RESULTS"] = asked
+            r = subprocess.run([str(exe), order], capture_output=True, text=True, env=env)
+            need(r.returncode == 0, f"the order {order}, HOS_GPU_RESULTS {asked}:\n{r.stdout}{r.stderr}")
+        env = {k: v for k, v in os.environ.items() if k != "HOS_GPU_RESULTS"}
+        need(subprocess.run([str(exe), "on"], capture_output=True, text=True, env=env).returncode != 0, "on without being asked for")
     print("ok: the GPU's results at a frame's end")
 
 
