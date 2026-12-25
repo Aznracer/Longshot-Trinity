@@ -151,6 +151,9 @@ constexpr uint32_t kPair = 32;
 /// props, held items; with kSingle)
 constexpr uint32_t kNoWeight = 128;
 
+/// The most bones taken of a palette. Link's has 281, and his eyes' mesh uses the last one
+constexpr uint64_t kMaxBones = 300;
+
 /// The cameras' buffer, 36 words: this frame's camera (as drawn, jittered), the frame before's (its jitter taken off), this
 /// frame's jitter in clip space, the render size
 constexpr uint32_t kHeadWords = 36;

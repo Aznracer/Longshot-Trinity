@@ -702,7 +702,7 @@ uint64_t device_address(const BufferRef& r) {
     return base ? base + r.offset : 0;
 }
 
-constexpr uint64_t kPoseBytes = 4 << 20;   // (a pose buffer: 280 bones of 48 bytes are 13 KB a draw, 300 of them)
+constexpr uint64_t kPoseBytes = 4 << 20;   // (a pose buffer: 281 bones of 48 bytes are 13 KB a draw, 300 of them)
 
 /// The skinned draws into the scene (cam's depth) with a pose of the frame before (the engine's last), drawn into the motion
 /// image over the camera's motion. Each one's pose (bones and origin), as its draw read it (temporal_note_skinned_draw),
@@ -1329,13 +1329,13 @@ void temporal_note_skinned_draw(const SkinnedDraw& k) {
     {
         take();
         std::lock_guard lk(s.mu, std::adopt_lock);
-        // (only the bones its vertices use are taken: a palette holds up to 280, a model uses a few dozen)
+        // (only the bones its vertices use are taken: Link's palette holds 281, most models use a few dozen)
         auto mb = s.model_bones.find(model);
         if (mb == s.model_bones.end()) {
             if (s.model_bones.size() > 4096) s.model_bones.clear();
             mb = s.model_bones.emplace(model, bones_used(k)).first;
         }
-        nbones = (uint32_t)std::min<uint64_t>(mb->second, std::min<uint64_t>(k.bones_size / 48, 280));
+        nbones = (uint32_t)std::min<uint64_t>(mb->second, std::min<uint64_t>(k.bones_size / 48, dlss_actor::kMaxBones));
         if (!nbones) return spent();
     }
     // (its pose as this draw sees it: the origin and bones at the stream's place (ub_read: the submission's memory with the

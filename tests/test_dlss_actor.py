@@ -36,6 +36,11 @@ def main():
     args = parser.parse_args()
     header = (ROOT / "gpu" / "vk" / "dlss_actor.h").read_text(encoding="utf-8")
     want = fields(header, "struct Push {", "};")
+    # (Link's palette has 281 bones, and his eyes' mesh uses the last one: left out, his right eye had no motion of its own)
+    most = re.search(r"constexpr uint64_t kMaxBones = (\d+);", header)
+    temporal = (ROOT / "gpu" / "vk" / "vk_temporal.cpp").read_text(encoding="utf-8")
+    if not most or int(most.group(1)) < 281 or "std::min<uint64_t>(k.bones_size / 48, dlss_actor::kMaxBones)" not in temporal:
+        raise SystemExit("the bones taken of a palette do not hold Link's 281")
     if len(want) != 16:
         raise SystemExit("dlss_actor::Push: %d fields read: %s" % (len(want), want))
     for name in ("dlss_actor.vert", "dlss_actor.frag"):
