@@ -5588,6 +5588,8 @@ bool program_ubo_delta_safe(const Program& p) {
     return ok;
 }
 
+thread_local uint64_t twin_to_read = 0;   // (Longshot Trinity) the storage of a depth picture's twin the descriptors just built read: vk_texture.cpp depth_twin_pending
+
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
@@ -6248,6 +6250,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const VkImageView raw_view = view;
                 const bool depth_img = view && is_depth_texture(tex);
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                if (view && depth_twin_pending(tex)) twin_to_read = tex->gpu;   // (its depth's texels first: draw, dispatch)
                 if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
@@ -8866,7 +8869,7 @@ void end_pass(VkCommandBuffer cmd) {
                 copy_block_attachment(cmd, *ps.tex[i], ps.block_image[i], ps.level[i], ps.layer[i], false);
         full_barrier(cmd, "barrier (after BC slice stores)");
     }
-    if (ps.depth_tex) depth_twin_copy(cmd, ps.depth_tex, ps.depth_level, ps.depth_layer);   // (Longshot Trinity: vk_texture.cpp)
+    if (ps.depth_tex && (ps.written & (1u << 8))) depth_twin_note(ps.depth_tex, ps.depth_level, ps.depth_layer);   // (Longshot Trinity: vk_texture.cpp)
     if (dump_on() && !dump_mesh_indirect().empty()) {
         for (const auto& [key, addr] : dump_mesh_indirect()) {
             const BufferRef r = gpu_buffer_bind(addr, 16, false);
@@ -11575,6 +11578,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
         ub_prog_key = 0;
+        if (twin_to_read) [[unlikely]] end_pass(cmd), depth_twin_read(cmd, twin_to_read), twin_to_read = 0;
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
@@ -15173,6 +15177,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     build_descriptors(s, p);
     ub_prog_key = 0;
+    if (twin_to_read) [[unlikely]] depth_twin_read(cmd, twin_to_read), twin_to_read = 0;
     for (const auto& ds : dw().depth_samples)
         texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     grid_patch_want = false;

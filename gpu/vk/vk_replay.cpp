@@ -2652,6 +2652,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 st_barrier_flags[bits]++;
             }
             end_pass(cmd);
+            depth_twin_flush(cmd);
             if (!game_fragment_barrier(cmd, bits)) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
             st_barriers++;
             mesh_conv_at_barrier(cmd, p + h.size, end);   // (RX_VK_MESH_CONV=2)

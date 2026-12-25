@@ -274,7 +274,12 @@ uint64_t texture_bytes();
 /// (why: its label in RX_VK_PASS_TIMING's barrier lines)
 void full_barrier(VkCommandBuffer cmd, const char* why = "barrier (other)");
 /// (Longshot Trinity) at a pass's end: a D32F depth target's texels into the colour texture over its storage (vk_texture.cpp)
-void depth_twin_copy(VkCommandBuffer cmd, Texture* d, uint32_t level, uint32_t layer);
+/// a depth target a pass drew, noted at its end; the noted ones copied at the game's barrier; whether a texture about to be sampled is the
+/// twin of a noted one, and that one's copy (outside a pass)
+void depth_twin_note(const Texture* d, uint32_t level, uint32_t layer);
+void depth_twin_flush(VkCommandBuffer cmd);
+bool depth_twin_pending(const Texture* t);
+void depth_twin_read(VkCommandBuffer cmd, uint64_t gpu);
 inline bool is_depth_texture(const Texture* t) {
     return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
 }
