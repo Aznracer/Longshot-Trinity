@@ -72,7 +72,7 @@ the same one.
 | `args` | definition; a location may repeat them | `<register>:<type>[:<name>]` for each register the site's subscribers read: `x` registers hold `ptr`, `u64`, `i64`; `w` ones `u32`, `i32`, `u16`, `i16`, `u8`, `i8`, `bool`; `s` ones `f32`; `d` ones `f64`. A build whose code holds them in other registers gives them in its location, each the same type and name, in the same order | `[]` |
 | `returns` | definition | `void`, or a type: what a filter at an entry may return in x0 or s0 | `void` |
 | `module` | definition | `main`, the game's code (the SDK's functions are hooked by symbol: `builder/crates/edits/src/entry_hooks.rs`) | `main` |
-| `require` | definition | `false`: a build's locations may leave the site out (it is then not placed in that build). Every other site must be located in every supported build | `true` |
+| `require` | definition | `false`: a build's locations may leave the site out (it is then not placed in that build). And a located one that does not resolve is left out too, with every other such site of its function, and the build goes on (the lift's log names them): for a feature whose callback notices that its hooks never come by. Its function may be the one the location names, checked by its `point` alone. Every other site must be located in every supported build | `true` |
 | `function` | location | the function's name in this build, `f_` and its address | required |
 | `signature` | location | the instruction words that find the function and the site (below) | one of these three |
 | `in` | location | another site's name: this site is in the function that site is found in ([anchors](#anchors)) | |

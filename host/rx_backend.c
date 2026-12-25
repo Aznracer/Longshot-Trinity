@@ -982,6 +982,12 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);
 }
+int64_t rx_co_hook(int what, uint64_t a, uint64_t b) { return vk && vk->co_hook ? vk->co_hook(what, a, b) : 0; }
+/* (host/game_host.h) the same, for the game's own reads of what the GPU wrote and its writes to it (game/oot_gpu_results.c) */
+int hos_gpu_in_order(void) { return rx_co_hook(MKWVK_CO_ON, 0, 0) > 0; }
+int hos_gpu_pending(uint64_t guest, uint64_t size) { return rx_co_hook(MKWVK_CO_PENDING, guest, size) > 0; }
+int hos_gpu_reset(uint64_t guest, uint64_t from) { return rx_co_hook(MKWVK_CO_RESET, guest, from) > 0; }
+int hos_gpu_sums(uint64_t at, uint32_t out[4]) { return (int)rx_co_hook(MKWVK_CO_SUMS, at, (uint64_t)(uintptr_t)out); }
 /* (nvn_native.c: virtual pages about to be unmapped or remapped) the Vulkan back end writes what the GPU drew there into
    their memory first */
 void rx_nvn_vmap_changing(uint64_t gpu, uint64_t size) {

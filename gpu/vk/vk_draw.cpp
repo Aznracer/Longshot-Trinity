@@ -844,7 +844,7 @@ VkDescriptorPool make_pool(uint32_t shift = 0) {
 
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind)
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;   // (vertex too: a binding served from a copy, gpu_buffer_bind; a draw's arguments: memory_co_bind)
 // Commit ownership only after the complete mapping and its container entry exist.
 bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     if (!bytes || index > r.streams.size()) return false;
@@ -4944,10 +4944,15 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     }
 }
 
+/// (console_order.h) what a copy bound in place of a uniform or storage range is aligned to
+[[gnu::always_inline]] inline uint64_t co_bind_align() {
+    return std::max(dev.props.limits.minUniformBufferOffsetAlignment, dev.props.limits.minStorageBufferOffsetAlignment);
+}
 [[gnu::always_inline]] inline bool span_heat_wanted() { return dev.policy.mirrors != 0; }   // (mirrors_by_heat alone reads it)
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
 [[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
+    if (const BufferRef copy = memory_co_bind(addr, size, co_bind_align())) [[unlikely]] return copy;   // (console_order.h)
     if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     if (ubo_ssbo_fast_mode == 1) {
@@ -4985,7 +4990,7 @@ thread_local ReadSpan tl_geometry_span{};
 /// (Longshot Trinity v0.8.75, from PC Longshot 4.3's #4274) A draw's vertex, index and argument buffers: the pool the last one was
 /// in, which nearly every next one is in too, then fast_read_bind's table, then gpu_buffer_bind. The span stands for one
 /// submission (its stamp), so each pool is still noted as in use by the first binding of every submission
-[[gnu::always_inline]] inline BufferRef geometry_bind(uint64_t addr, uint64_t size) {
+[[gnu::always_inline]] inline BufferRef geometry_bind_at(uint64_t addr, uint64_t size) {   // (size may be less than the GPU reads: never a copy)
     if (ubo_ssbo_fast_mode != 1 || !size) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     const bool heat = span_heat_wanted();
@@ -4997,6 +5002,12 @@ thread_local ReadSpan tl_geometry_span{};
     b = gpu_buffer_bind_with_span(addr, size, &span);
     if (span.buf != VK_NULL_HANDLE) tl_geometry_span = span, tl_read_span_table.insert(addr, span);
     return b;
+}
+
+/// The same where size is all the GPU reads: a copy where the game changes it under the frame before (console_order.h)
+[[gnu::always_inline]] inline BufferRef geometry_bind(uint64_t addr, uint64_t size) {
+    if (const BufferRef copy = memory_co_bind(addr, size, 16)) [[unlikely]] return copy;
+    return geometry_bind_at(addr, size);
 }
 
 thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
@@ -5590,7 +5601,17 @@ bool program_ubo_delta_safe(const Program& p) {
 
 thread_local uint64_t twin_to_read = 0;   // (Longshot Trinity) the storage of a depth picture's twin the descriptors just built read: vk_texture.cpp depth_twin_pending
 
+/// (console_order.h) Where an exposure program's sums were bound, for its dispatch: cleared before it, copied out after it (vk_memory.cpp memory_sums_slot).
+/// Five programs add such sums up (Longshot Oberon 4.5.0 found the last three): how much of the view lies in shadow, where clouds cast some (592079442d7129da)
+/// and where none do (6e36cb36b062d2e2: towns, indoors), and how bright the light around is, by the probes (435a0138b9013040) or by their cube maps
+/// (b8a28daf94f69a23, 3130c9aa31eae439)
+struct SumsOut { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceSize offset = 0, size = 0; uint64_t guest = 0, sums = 0; };
+thread_local SumsOut sums_out;
+constexpr bool sums_program(uint64_t key) {
+    return key == 0x592079442d7129daull || key == 0x6e36cb36b062d2e2ull || key == 0x435a0138b9013040ull || key == 0xb8a28daf94f69a23ull || key == 0x3130c9aa31eae439ull;
+}
 void build_descriptors(const NvnState& s, const Program& p) {
+    if (sums_out.buffer) [[unlikely]] sums_out = {};
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
 #endif
@@ -5858,6 +5879,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // recording in the submission (vk_memory.cpp memory_rb_refresh)
                 if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);
                 if (b) gp_table_cover(p.key, st, base, n, b);   // (as bound at last, the smaller retry's and the wide one's)
+                if (d.is_written && b && n == 0x1040 && sums_program(p.key)) [[unlikely]]
+                    sums_out = {b.buffer, b.offset + (addr - base), n - (addr - base), host->gpu_guest(base), host->gpu_guest(addr)};
                 {   // (EvilOOT) the wanted programs' storage descriptors in order, once: descriptor n = the IR's "#n"
                     static std::mutex lm;
                     static std::unordered_set<uint64_t> told;
@@ -12017,7 +12040,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
                 r = kept_vb[b].ref;
             else {
-                r = geometry_bind(vb_addr, vb_size);
+                r = s.vbuf[b].size ? geometry_bind(vb_addr, vb_size) : geometry_bind_at(vb_addr, vb_size);
                 kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
             }
             if (!r) {
@@ -12102,7 +12125,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         BufferRef cnt = d.count_addr ? geometry_bind(d.count_addr, 4) : BufferRef{};
         if (!args) SKIP_HERE();
         if (d.indexed) {
-            BufferRef ib = geometry_bind(d.ibuf, 4);
+            BufferRef ib = geometry_bind_at(d.ibuf, 4);
             if (!ib) SKIP_HERE();
             bind_index(cmd, ib.buffer, ib.offset, itype);
             occ.issue();
@@ -15222,6 +15245,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
     if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
     work_since_barrier = true;
+    // (console_order.h) the exposure's sums cleared here, right before the program that adds a frame's up: the game's zeros go beside its copies
+    const bool sums = sums_out.buffer && sums_out.size >= 16 && !(sums_out.offset & 3) && sums_program(p.key) && memory_sums_on();
+    if (sums) {
+        vkCmdFillBuffer(cmd, sums_out.buffer, sums_out.offset, 16, 0);
+        full_barrier(cmd, "barrier (the exposure's sums cleared)");
+    }
     if (!p.stages.empty() && p.stages[0].info.uses_cooperative_matrix) {   // (the game's networks, once each: what they read and write)
         static std::mutex mu;
         static std::unordered_map<uint64_t, int> seen;
@@ -15327,6 +15356,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             vkCmdDispatch(cmd, x, y, z);
         }
     }
+    if (sums)   // (and copied out for the game's read of this frame's; the recording's end makes the copy visible to the host)
+        if (const BufferRef to = memory_sums_slot(sums_out.guest, sums_out.sums)) {
+            full_barrier(cmd, "barrier (the exposure's sums copied out)");
+            const VkBufferCopy sc{sums_out.offset, to.offset, 16};
+            vkCmdCopyBuffer(cmd, sums_out.buffer, to.buffer, 1, &sc);
+        }
     sim_turf_sample_demand(cmd, s, p);
     route_network_drawn(s, p);
     if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
@@ -15859,6 +15894,14 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     const uint64_t at = stream_alloc(n, align);
     if (at == UINT64_MAX) return {};
     std::memcpy(cur->mapped + at, src, n);
+    return {cur->stream, at, n, 0};
+}
+
+BufferRef stream_submitted(uint64_t gpu, uint64_t n, uint64_t align) {
+    if (!cur || !n) return {};
+    const uint64_t at = stream_alloc(n, std::max<uint64_t>({align, dev.props.limits.minUniformBufferOffsetAlignment,
+                                                            dev.props.limits.minStorageBufferOffsetAlignment}));
+    if (at == UINT64_MAX || !memory_read_as_submitted(gpu, cur->mapped + at, n)) return {};
     return {cur->stream, at, n, 0};
 }
 

@@ -279,6 +279,8 @@ void rx_nvn_pool_created(uint64_t gpu, uint64_t size);   /* (the Vulkan back end
 void rx_nvn_vmap_changing(uint64_t gpu, uint64_t size);
 /* the CPU set an event's value (nvnEventSignal): in order with the submits, for the GPU's waits on it */
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value);
+/* (Longshot Trinity v0.8.93) MkwVkRenderer.co_hook (gpu/vk/vk_api.h MKWVK_CO_*): the game's frame wait in the console's order; 0 with no renderer or without it */
+int64_t rx_co_hook(int what, uint64_t a, uint64_t b);
 
 #ifdef __cplusplus
 }

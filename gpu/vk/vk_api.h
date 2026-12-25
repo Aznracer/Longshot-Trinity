@@ -14,8 +14,9 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 50   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows;
-                                  49: console_pro: the console's kind, for the render thread's Auto; 50: page_written, nvn_storage_*) */
+#define MKWVK_API_VERSION 51   /* (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows;
+                                  49: console_pro: the console's kind, for the render thread's Auto; 50: page_written, nvn_storage_*;
+                                  51: co_hook) */
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -501,7 +502,19 @@ typedef struct MkwVkRenderer {
        new place; the texture is finalized and initialized on this thread then. n 0: it is done. 1: the renderer follows the move
        (the texture's own storage given to it as its data is no write then) */
     int (*nvn_storage_moving)(uint64_t src, uint64_t dst, uint64_t n, int to_work);
+    /* (version 51, Longshot Trinity v0.8.93) the frame loop in the console's order (gpu/vk/console_order.h), for the game's main thread
+       (host/nvn_native.c): MKWVK_CO_* below. Null or 0: the plain waits */
+    int64_t (*co_hook)(int what, uint64_t a, uint64_t b);
 } MkwVkRenderer;
+/* MkwVkRenderer.co_hook: FRAME_WAIT, the main thread's wait with no timeout for the fence `a`: 1, the GPU has reached it; 2, it may
+   go on all the same (its frame is recorded and the CPU's signal is still to come: the rest is owed); 0: the plain wait. OWED, after an event's signal: whether the
+   main thread now has to wait for what it owes (1), or is past its signal with nothing owed (2). PAY: that wait. For the game's own reads and
+   writes between the two (game/oot_gpu_results.c): PENDING, whether the GPU has yet to write guest memory [a, a + b) for work handed over; RESET,
+   the MKWVK_CO_RESET_BYTES at guest address b into guest address a on the GPU, before the work the next CPU signal lets go: 1 taken; SUMS, the
+   exposure's sums around guest address a, the newest the game has not had yet of a frame it has waited for, into the four words at b: 1 given, 0
+   none new, -1 the block is not kept apart (read it where it lies); ON, 1: the hook is in use */
+enum { MKWVK_CO_FRAME_WAIT, MKWVK_CO_OWED, MKWVK_CO_PAY, MKWVK_CO_PENDING, MKWVK_CO_RESET, MKWVK_CO_SUMS, MKWVK_CO_ON };
+#define MKWVK_CO_RESET_BYTES 0x90
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */
 typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);

@@ -40,6 +40,13 @@ extern "C" {
 /* ---- the options (host/rx_backend.c) */
 int rx_option(int id, int otherwise);   /* an option's value as the Insert menu has it, else otherwise */
 void rx_option_set(int id, int value);  /* the game's change of one, which the menu shows */
+/* (Longshot Trinity v0.8.93, gpu/vk/vk_api.h MKWVK_CO_*) the game's frame in the console's order: whether the GPU has yet to write guest memory
+   [guest, guest + size); the MKWVK_CO_RESET_BYTES at `from` put at `guest` on the GPU, before the work of the frame about to go (0: not taken);
+   the exposure's sums around `at` of the newest frame waited for (1; 0: none new; -1: read them where they lie) */
+int hos_gpu_in_order(void);   /* whether the renderer has the frame loop in that order: 0, and none of the rest is of use */
+int hos_gpu_pending(uint64_t guest, uint64_t size);
+int hos_gpu_reset(uint64_t guest, uint64_t from);
+int hos_gpu_sums(uint64_t at, uint32_t out[4]);
 int hos_dlss_jitter_clip(uint64_t projection, float out[2]);   /* the temporal upscalers' jitter, in the game's projection */
 
 /* ---- the frame's clock and the picture (host/nn_vi.c, host/display.c, host/hos_main.c, host/hos_thread.c) */

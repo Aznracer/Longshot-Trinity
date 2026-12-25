@@ -37,6 +37,10 @@ void game_close_log(void);                  /* the game's last log lines at a cl
 void hos_cheats_frame(void);                /* (host/nn_vi.c, each present) the cheats' writes (cheats.c) */
 void hos_wide_ui_tick(void);                /* (host/rx_backend.c, each present) the HUD's layout for the picture's shape */
 
+/* (host/nvn_native.c, nvnMemoryPoolInvalidateMappedRange) whether the read this call at lr is for takes an older result, and so waits for no
+   GPU work (oot_gpu_results.c) */
+int game_reads_older(uint64_t lr);
+
 /* ---- input (host/nn_hid.c) */
 extern volatile int game_live_action;       /* (test runs) the live input file's "!cheat <action>" (oot_tools.c) */
 int game_flight_shortcut_ready(void);       /* Flight's shortcut may toggle: Link seen and no event */

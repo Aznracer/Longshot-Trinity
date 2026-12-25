@@ -1558,3 +1558,51 @@ name = "occ.rasterEnd"
 function = "f_808226e0"
 in = "occ.raster"
 offset = 0x117c
+
+# The GPU's results at a frame's end (game/oot_gpu_results.c). f_80354060 reads and clears one object's visible count, f_80357060 the exposure's sums, and
+# fills the sky light's block anew; its call at +0x5bc is what fills it (from Longshot Oberon 4.5.0, whose lift names the call's return address).
+[[site]]
+name = "wait.count"
+function = "f_80354060"
+point = { words = "bc756900" }   # (ldr s0, [x8, x21])
+
+[[site]]
+name = "wait.countClear"
+function = "f_80354060"
+in = "wait.count"
+point = { words = "b8286abf" }   # (str wzr, [x21, x8])
+
+[[site]]
+name = "wait.skyReset"
+function = "f_80357060"
+point = { words = "8b0802c8 9100c100" }   # (add x8, x22, x8; add x0, x8, #0x30)
+
+[[site]]
+name = "wait.skyResetDone"
+function = "f_80357060"
+in = "wait.skyReset"
+offset = 0x5c0
+
+[[site]]
+name = "wait.sum"
+function = "f_80357060"
+in = "wait.skyReset"
+point = { words = "bc686aa0" }   # (ldr s0, [x21, x8])
+
+[[site]]
+name = "wait.sumClear"
+function = "f_80357060"
+in = "wait.skyReset"
+point = { words = "b8286abf" }   # (str wzr, [x21, x8])
+
+[[site]]
+name = "wait.sums"
+function = "f_80357060"
+in = "wait.skyReset"
+point = { words = "bd400e82" }   # (ldr s2, [x20, #12])
+
+[[site]]
+name = "wait.sumsClear"
+function = "f_80357060"
+in = "wait.skyReset"
+point = { words = "a9007e9f" }   # (stp xzr, xzr, [x20])

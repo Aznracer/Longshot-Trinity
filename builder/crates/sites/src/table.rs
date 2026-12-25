@@ -914,7 +914,8 @@ pub fn check_site(raw: &Table, engine: Option<&BTreeSet<String>>) -> Result<Site
                 _ => return Err("in: another site's name, whose function this site is in".into()),
             }
         }
-        None if !has_signature && !has_fingerprint => {
+        // (a site a build may do without, whose point says what the code is: its function is the one the location names)
+        None if !has_signature && !has_fingerprint && (require || !raw.contains_key("point")) => {
             return Err("signature, in or fingerprint: how the site's function is found".into());
         }
         None => None,

@@ -23,6 +23,7 @@
 #include "scene_format.h"   /* (the scene's light in RGBA16F with PsychoV35) */
 #include "../gpu/render/rx_nvn.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_RENDER_THREAD: the present poll, nvnEventGetValue) */
+#include "../game/game.h"   /* (the game's hook this file calls: game_reads_older) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -416,15 +417,71 @@ NV(nvnMemoryPoolGetBufferAddress) {
     RET(((const nvn_pool *)P(0))->gpu);
 }
 NV(nvnMemoryPoolFlushMappedRange) {}   /* CPU writes are seen through write watch */
+/* ---- (Longshot Trinity v0.8.93, from Longshot Oberon 4.5.0; gpu/vk/console_order.h) the frame loop in the console's order ----
+   The game's main thread waits at a frame's end for the GPU to be done with the frame before (nvnSyncWait), does what may change only then,
+   signals the frame it has just handed over (nvnEventSignal), and goes on. Here the wait ends once that frame is recorded, and the rest of it
+   comes right after the signal, so that the render thread has the next frame meanwhile. co_open: between the two, the game's reads of the
+   GPU's results are timed by where the game makes them, for the log */
+static volatile LONG co_open;
+static int co_main_thread(void) {
+    HosThread *t = hos_self();
+    return t && !strcmp(hos_thread_name(t), "sead::MainThread");
+}
+#define CO_PLACES 24
+static struct { volatile LONG64 lr, n, ns, most; } co_place[CO_PLACES];
+static void co_read_note(uint64_t lr, int64_t ns) {
+    for (int i = 0; i < CO_PLACES; i++) {
+        LONG64 was = co_place[i].lr;
+        if (!was) was = InterlockedCompareExchange64(&co_place[i].lr, (LONG64)lr, 0);
+        if (was && was != (LONG64)lr) continue;
+        InterlockedIncrement64(&co_place[i].n);
+        InterlockedAdd64(&co_place[i].ns, ns);
+        if (ns > co_place[i].most) co_place[i].most = ns;   /* (two at once: one of them is kept) */
+        return;
+    }
+}
+static void co_places_log(void) {   /* (the main thread, every 600 frames) */
+    static int n;
+    if (++n % 600) return;
+    char line[900];
+    int at = 0;
+    line[0] = 0;
+    for (int i = 0; i < CO_PLACES && at < (int)sizeof line - 80; i++) {
+        const long long k = (long long)InterlockedExchange64(&co_place[i].n, 0), ns = (long long)InterlockedExchange64(&co_place[i].ns, 0),
+                        most = (long long)InterlockedExchange64(&co_place[i].most, 0);
+        if (!k) continue;
+        at += snprintf(line + at, sizeof line - (size_t)at, "%s %#llx %lld (%.2f ms each, %.2f at most)", at ? "," : "",
+                       (unsigned long long)co_place[i].lr, k, ns / 1e6 / (double)k, most / 1e6);
+    }
+    hos_log("nvn: the console's order (600 frames): the game's reads of GPU results between its wait and its signal, by the place in the game:%s", at ? line : " none");
+}
+/* (the signal is made) what the main thread owes, waited for now: the GPU done with the frame before the one it has just let go */
+static void co_signalled(void) {
+    if (!co_open || !co_main_thread()) return;
+    const int64_t owed = rx_co_hook(MKWVK_CO_OWED, 0, 0);
+    if (!owed) return;   /* (another signal is still to come) */
+    co_open = 0;
+    if (owed == 1) {
+        const int away = hos_vcore_away();
+        rx_co_hook(MKWVK_CO_PAY, 0, 0);
+        if (away) hos_vcore_back();
+    }
+    co_places_log();
+}
 NV(nvnMemoryPoolInvalidateMappedRange) {   /* the CPU is about to read what the GPU wrote */
     if (no_pool(c, "invalidate mapped range")) return;
+    if (game_reads_older(c->x[30])) return;   /* (a read the game makes of the frame before's instead: game/oot_gpu_results.c) */
 #ifdef TRACY_ENABLE
     HT_ZONE(tz, "nvnMemoryPoolInvalidateMappedRange");   /* (a readback: may wait for the GPU) */
     HT_ZONE_TEXTF(tz, "%llu bytes, lr %#llx", (unsigned long long)U64(2), (unsigned long long)c->x[30]);
 #endif
     const nvn_pool *o = (const nvn_pool *)P(0);
     if (U64(2) && (int64_t)U64(1) >= 0 && !(o->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && o->mem)
+    {
+        const int64_t t0 = co_open ? hos_now_ns() : 0;
         rx_nvn_invalidate(o->gpu + U64(1), U64(2));
+        if (t0) co_read_note(c->x[30], hos_now_ns() - t0);
+    }
 }
 NV(nvnMemoryPoolSetDebugLabel) {}
 /* NVNmappingRequest (0x28 bytes): physical pool (guest pointer), physical offset, virtual offset, size, storage class */
@@ -560,7 +617,11 @@ NV(nvnBufferInvalidateMappedRange) {
     if (o->pool && U64(2) && (int64_t)U64(1) >= 0) {
         const nvn_pool *p = POOL(o->pool);
         if (!(p->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) && p->mem)
+        {
+            const int64_t t0 = co_open ? hos_now_ns() : 0;
             rx_nvn_invalidate(p->gpu + (uint64_t)o->off + U64(1), U64(2));
+            if (t0) co_read_note(c->x[30], hos_now_ns() - t0);
+        }
     }
 }
 NV(nvnBufferSetDebugLabel) {}
@@ -1223,7 +1284,9 @@ NV(nvnSyncWait) {
                             (unsigned long long)rx_nvn_fence(), (unsigned long long)rx_nvn_replayed());
     if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
-    if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
+    /* (its main thread's wait at a frame's end, which has no timeout: the console's order, above. 1: done already, 2: let on, the rest owed) */
+    const int frame = U64(1) >= 500000000ull && co_main_thread();
+    if (!frame && rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
 #ifdef TRACY_ENABLE
@@ -1233,7 +1296,17 @@ NV(nvnSyncWait) {
 #endif
     const int away = hos_vcore_away();
     const int64_t t0 = hos_now_ns();
-    const int ok = rx_nvn_wait(s->fence, block ? ~0ull >> 1 : U64(1));
+    int early = 0;
+    if (frame) {
+        early = (int)rx_co_hook(MKWVK_CO_FRAME_WAIT, s->fence, 0);
+        co_open = early == 2;
+        if (early == 1 || (!early && rx_nvn_wait(s->fence, 0))) {
+            if (away) hos_vcore_back();
+            RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);
+            return;
+        }
+    }
+    const int ok = early || rx_nvn_wait(s->fence, block ? ~0ull >> 1 : U64(1));
     wait_note(ok ? 0 : 1, t0);
     if (away) hos_vcore_back();
     RET(ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
@@ -1298,6 +1371,7 @@ NV(nvnEventSignal) {
     v = U32(1) == NVN_EVENT_SIGNAL_MODE_ADD ? v + U32(2) : U32(2);
     nvn_gpu_write(e->gpu, &v, 4);
     rx_nvn_event_signal(e->gpu, v);
+    co_signalled();   /* (the console's order: the rest of the frame's wait) */
 }
 
 /* ---- queue ---- */

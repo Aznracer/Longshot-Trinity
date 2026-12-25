@@ -204,6 +204,47 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
         )));
     }
     let lift = Lift::new(image, plan);
+    if let Ok(placement) = find_and_place(&sites, image, &lift, &host) {
+        return Ok(Some((sites, placement)));
+    }
+    // (some do not resolve. A site no build has to have, require = false, may be left out, but only with every other such
+    // site of its function: they are one change of it, and half of one is worse than none. The required ones as ever)
+    let named = |s: &Site| s.code().map_or(0, |c| c.function);
+    let (mut kept, optional): (Vec<Site>, Vec<Site>) = sites.iter().cloned().partition(|s| s.require);
+    let mut placement = find_and_place(&kept, image, &lift, &host)?;
+    let mut functions: Vec<u64> = optional.iter().map(named).collect();
+    functions.sort_unstable();
+    functions.dedup();
+    let mut left_out = Vec::new();
+    for function in functions {
+        let of: Vec<&Site> = optional.iter().filter(|s| named(s) == function).collect();
+        let more: Vec<Site> =
+            sites.iter().filter(|s| kept.contains(s) || of.iter().any(|o| o.name == s.name)).cloned().collect();
+        match find_and_place(&more, image, &lift, &host) {
+            Ok(p) => (kept, placement) = (more, p),
+            Err(e) => {
+                let names: Vec<&str> = of.iter().map(|s| s.name.as_str()).collect();
+                let why = e.to_string();
+                let why: Vec<&str> = why.lines().filter(|l| l.starts_with("  ")).map(str::trim).collect();
+                left_out.push(format!(
+                    "hooks: left out {} in f_{function:08x}, which this game's code does not have to have ({})",
+                    names.join(", "),
+                    why.join("; ")
+                ));
+            }
+        }
+    }
+    placement.log.extend(left_out);
+    Ok(Some((kept, placement)))
+}
+
+/// Every one of `sites` found in the image and the lift, and placed.
+fn find_and_place(
+    sites: &[Site],
+    image: &Image,
+    lift: &Lift<'_>,
+    host: &HostList,
+) -> Result<Placement, ResolveError> {
     let mut found = Found::new();
     let mut modules: Vec<&str> = sites.iter().map(|s| s.module.as_str()).collect();
     modules.sort_unstable();
@@ -213,10 +254,9 @@ pub fn apply(tables: &Tables, image: &Image, plan: &Plan) -> Result<Option<(Vec<
         let space = Space::of(image, module)
             .ok_or_else(|| ResolveError::Host(format!("the image has no module {module} with code")))?;
         found.extend(resolve(&group, &space)?);
-        locate(&group, &lift, &mut found, &space)?;
+        locate(&group, lift, &mut found, &space)?;
     }
-    let placement = place(&sites, &lift, &found, &host)?;
-    Ok(Some((sites, placement)))
+    place(sites, lift, &found, host)
 }
 
 #[cfg(test)]

@@ -16,6 +16,8 @@ What Longshot Trinity added
   - the shader preparation on a computer (ps5/prep) and its step in the builder
   - packed shader code owned by its handle (gpu/vk/vk_lazy_modules.cpp), after Longshot Oberon and Grapnel Shot Next
   - the memory looked at before an image is made (gpu/vk/room_ahead.h), after Grapnel Shot Next
+  - the frame loop in the console's order as it is here (gpu/vk/console_order.h, game/oot_gpu_results.c), after Longshot Oberon 4.5.0, whose
+    rules and hooks most of it is
   - the textures let go as memory runs out (gpu/vk/fast_release.h)
   - render conditions evaluated on the GPU (gpu/vk/host_shaders/cond_eval.comp)
   - the queue between the title and klog (host/ps5/klog_queue.c), after Grapnel Shot Next

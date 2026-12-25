@@ -64,6 +64,7 @@ using mkwvk::PageMarks;
 static void logf(const char*, ...) {}
 static struct { struct { char deviceName[256]; } props; } dev = {{""}};   // (the device's name: not asked; the pools' mirror is)
 static bool replay_render_thread_on() { return false; }
+static bool console_order_wanted() { return false; }
 namespace {
 bool mirror_on() { return std::getenv("TEST_EARLY_MIRRORS") != nullptr; }   // (a discrete card's pools: the default is off)
 }  // namespace

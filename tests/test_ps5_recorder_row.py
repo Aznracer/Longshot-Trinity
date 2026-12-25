@@ -34,7 +34,7 @@ def main():
         ("return e ? atoi(e) : menu_render_thread() ? 1 : 0;" in mode, "the render thread's mode does not ask the row's render half"),
         ("rec::g_setting_thread = menu_recorder_thread" in replay, "the row's On does not reach the recorder"),
         # (the console's kind comes through the host: an API version for it, the slot, and the host filling it from the platform)
-        ("MKWVK_API_VERSION 50" in api and "(version 49, longshot) the console's kind" in api, "vk_api.h: no version 49, the console's kind"),
+        ("MKWVK_API_VERSION 51" in api and "(version 49, longshot) the console's kind" in api, "vk_api.h: no version 49, the console's kind"),
         ("int (*console_pro)(void);" in api, "vk_api.h: MkwVkHost has no console_pro"),
         ("host_console_pro," in backend, "rx_backend.c: the host does not fill console_pro"),
         ("return platform_is_pro();" in backend, "rx_backend.c: console_pro does not answer platform_is_pro()"),

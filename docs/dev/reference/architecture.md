@@ -287,11 +287,31 @@ something to tune away. These have all been measured and do not help:
 - **More presents ahead, or the presenter thread alone.** Frame k+1's draws still wait for `S(k+1)`.
 - **Recording ahead of the signal.** The game writes per-frame data just before every signal, so a
   frame's first part is never final early.
-- **Answering the frame wait early.** The frame's last recording both reads and writes the game's memory, so the only
-  earlier answer is two frames ahead, and that made shadows flicker.
+- **Answering the frame wait early, and nothing more.** The frame's last recording both reads and writes the game's memory, so the only
+  earlier answer is two frames ahead, and that made shadows flicker. What does work is answering it early and waiting the rest
+  right after the signal: [the console's order](#the-consoles-order).
 
 The way to a shorter frame is recording the geometry passes faster, because that is where the GPU outruns the render
 thread.
+
+### The console's order
+
+On a PS5 Pro (Longshot Trinity, `RX_VK_CONSOLE_ORDER`, on there; from Longshot Oberon 4.5.0) the frame wait ends once `F(k-1)` is
+recorded, when `S(k)` is still to come, and the main thread waits for `G(k-1)` right after `S(k)` instead
+([`console_order.h`](../../../gpu/vk/console_order.h)). The render thread records frame k meanwhile, and the main thread starts frame
+k+1 with frame k-1 done on the GPU, as on the console: nothing runs further ahead than there. What the main thread does between the
+two, with frame k-1 still on the GPU, is guarded:
+
+- **Its reads of GPU results** wait for the part that wrote the range, and the last one that reads it, not for the frame
+  (`co_read`). A result of the frame in flight is read as it is. Three of them take the frame before's instead, through the
+  `wait.*` hook sites ([`oot_gpu_results.c`](../../../game/oot_gpu_results.c)): the visible counts, the exposure's sums, and the sky
+  light's block, which the GPU resets itself.
+- **Its writes** to a page the frame before had bound: the page is learned the first time, and bound as a copy from then on
+  (`memory_co_bind`).
+
+`vk: the console's order` says how often it was let on, what it waited for after the signal, and which reads waited;
+`nvn: the console's order` names those reads by their place in the game. `HOS_AB=RX_VK_CONSOLE_ORDER=0` measures it against the plain
+wait within one run.
 
 ### What the log counts
 

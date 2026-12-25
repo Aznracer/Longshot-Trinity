@@ -411,6 +411,9 @@ WIRED = {
     "RX_VK_TEX_BTREE_GET_FAST": "gpu/vk/vk_texture.cpp",
     # (read by the render thread between two jobs: which processors the threads may run on, nothing else)
     "RX_VK_RENDER_CORE": "gpu/vk/vk_replay.cpp",
+    # (read by the game's main thread at each frame's end: whether that one wait ends early. What an early one owes is paid whatever the
+    # switch says next: tests/test_console_order.py)
+    "RX_VK_CONSOLE_ORDER": "gpu/vk/vk_replay.cpp",
     # (read at each recording's start: flips between adaptive part threshold ramp + lazy upload CB and fixed legacy parts)
     "RX_VK_PART_ADAPTIVE": "gpu/vk/vk_main.cpp",
     # (read at each recording's start: when off, sampled texture descriptors resolve directly through handle_hits and

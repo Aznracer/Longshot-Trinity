@@ -585,6 +585,9 @@ impl Session {
         let edits = edits(o, &image, host, &plan)?;
         if let Some(p) = &edits.placement {
             r.log(format!("lift: {} hook sites placed", p.sites.len()));
+            for l in p.log.iter().filter(|l| l.contains("left out")) {
+                r.log(format!("lift: {l}"));
+            }
         }
         for n in &edits.notes {
             r.log(format!("lift: {n}"));

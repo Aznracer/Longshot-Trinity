@@ -35,6 +35,7 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(nvn_vmap_changing);
     MKWVK_GUARD(nvn_texture_created);
     MKWVK_GUARD(nvn_event_signal);
+    MKWVK_GUARD(co_hook);
     MKWVK_GUARD(option);
     MKWVK_GUARD(nvn_submit_q);
     MKWVK_GUARD(nvn_fence_q);

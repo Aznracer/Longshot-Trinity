@@ -10,7 +10,8 @@
 // (RX_VK_LOG_EARLY_CHECK) found no read different from main's wait. What the probe cannot see: the game, let go at its
 // writer's part, writing memory a later part of the submission still reads in place (an exposure check, still to come).
 // Never, asked for or not, with the render thread (RX_VK_ASYNC, Threaded rendering, which records behind the game: not
-// measured with it; the Deck's Auto leaves it off).
+// measured with it; the Deck's Auto leaves it off). But with the console's order (console_order.h, Longshot Trinity v0.8.93): there a
+// read between the game's early wait and its signal waits for its writer's part alone, whose frame is recorded whole by then.
 //
 // RX_VK_LATE_DEFER: only where the buffer pools have no mirror; there a value given wins, and
 // unset it follows RX_VK_READBACK_EARLY: with the early reads the late pages' wait was the replay's, ~19 ms a frame, and left to
@@ -26,12 +27,13 @@ struct Facts {
     const char* env = nullptr;        // (RX_VK_READBACK_EARLY)
     bool render_thread = false;       // (the replay on the render thread)
     bool mirrors = false;             // (the buffer pools have a VRAM mirror: vk_memory.cpp mirror_on)
+    bool console_order = false;       // (the frame loop in the console's order: vk_memory.cpp console_order_wanted)
 };
 enum Why { OFF_MIRRORS, ON_SWITCH, OFF_SWITCH, OFF_RENDER_THREAD, ON_DEFAULT };
 
 inline Why choose(const Facts& f) {
     if (f.env && env_value_off(f.env)) return OFF_SWITCH;   // (an empty value is off too: env_on's reading)
-    if (f.render_thread) return OFF_RENDER_THREAD;
+    if (f.render_thread && !f.console_order) return OFF_RENDER_THREAD;
     if (f.env) return ON_SWITCH;
     return f.mirrors ? OFF_MIRRORS : ON_DEFAULT;   // (unset: on where the pools have no mirror)
 }

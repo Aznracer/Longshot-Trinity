@@ -439,11 +439,15 @@ impl Locator<'_> {
                     let e = *self.entry.get(inside).ok_or(Stop::Wait)?;
                     how = Some(format!("in {inside}'s function"));
                     e
-                } else {
-                    let fp = c.fingerprint.as_ref().ok_or_else(|| Stop::Bad("nothing finds its function".into()))?;
+                } else if let Some(fp) = &c.fingerprint {
                     let e = self.fingerprint(fp)?;
                     how = Some("fingerprint".into());
                     e
+                } else if !s.require && c.point.is_some() {
+                    how = Some("the function the table names".into());
+                    c.function
+                } else {
+                    return Err(Stop::Bad("nothing finds its function".into()));
                 };
                 self.entry.insert(name.into(), e);
                 e

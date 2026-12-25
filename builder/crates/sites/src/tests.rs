@@ -898,6 +898,44 @@ fn a_rule_needs_its_value_on_the_host() {
 }
 
 #[test]
+fn a_site_a_build_may_do_without_is_left_out_with_its_functions_others() {
+    // (three optional sites found by the function's name and their own words: two in F, one in the function after it)
+    let g = F + 0x100;
+    let fx = Fx::new()
+        .func(F, &[NOP, 0xbc75_6900, NOP, 0xb828_6abf, RET])
+        .func(g, &[NOP, 0xbd40_0e82, RET]);
+    let image = fx.image();
+    let one = |name: &str, function: &str, words: &str| {
+        format!(
+            "[[site]]\nname = \"{name}\"\ndoc = \"d\"\nat = \"after\"\nshape = \"data\"\nthread = \"worker\"\nrequire = false\n\
+             function = \"{function}\"\npoint = {{ words = \"{words}\" }}\n"
+        )
+    };
+    let run = |tag: &str, second: &str| {
+        let text = format!(
+            "format = 1\nbuild = \"{}\"\n{}{}{}",
+            image.module("main").unwrap().build_id,
+            one("wait.a", &format!("f_{F:08x}"), "bc756900"),
+            one("wait.b", &format!("f_{F:08x}"), second),
+            one("wait.c", &format!("f_{g:08x}"), "bd400e82"),
+        );
+        let (defs, locs) = split(&text);
+        let host = "HOS_SITE_ENGINE(wait_a, \"wait.a\", f)\nHOS_SITE_ENGINE(wait_b, \"wait.b\", f)\nHOS_SITE_ENGINE(wait_c, \"wait.c\", f)\n";
+        let t = TempTables::new(tag, &defs, &locs, host);
+        apply(&Tables::new(&t.0), &image, &fx.plan).unwrap().unwrap()
+    };
+    let (s, p) = run("optional-all", "b8286abf");
+    assert_eq!((s.len(), p.sites.len()), (3, 3));
+    assert_eq!(p.sites[0].point, Point::After { pc: F + 4 });
+    assert!(!p.log.iter().any(|l| l.contains("left out")), "{:?}", p.log);
+    let (s, p) = run("optional-one-gone", "b8286abe");
+    assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["wait.c"], "the other of its function goes with it");
+    assert_eq!(p.sites.len(), 1);
+    let told = p.log.last().unwrap();
+    assert!(told.contains("left out wait.a, wait.b in f_") && told.contains("wait.b: "), "{told}");
+}
+
+#[test]
 fn a_vslot_site_is_not_placed_yet() {
     let fx = Fx::new();
     let (defs, locs) = split(&table(&[VSLOT]));

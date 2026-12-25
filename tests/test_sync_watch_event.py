@@ -131,6 +131,8 @@ struct Job {
 };
 std::mutex submit_order_mu;
 bool bh_signal_meets(uint64_t, uint32_t) { return false; }
+struct { std::atomic<const void*> owner{nullptr}; std::atomic<bool> met{false}; } co;   // (console_order.h's: tests/test_console_order.py)
+const void* co_self() { return &co; }
 void memory_capture_submit() {}
 uint64_t memory_check_capture_seq() { return 0; }
 std::atomic<uint64_t> q_values{0};

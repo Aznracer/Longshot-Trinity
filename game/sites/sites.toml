@@ -1478,3 +1478,76 @@ doc = "Software occlusion rasterizer body and Hi-Z pyramid ended (its way out)"
 at = "before"
 shape = "event"
 thread = "worker"
+
+# The GPU's results at a frame's end, read a frame older where the GPU is still making them (game/oot_gpu_results.c; gpu/vk/console_order.h). Left out of a
+# build whose code differs there, each function's sites together: then those reads wait for the GPU.
+[[site]]
+name = "wait.count"
+doc = "A glow's or flare's visible count of this frame is about to be loaded (ldr s0, [x8, x21]; x19 its object): the callback gives s0 in its place"
+at = "replace"
+shape = "data"
+thread = "worker"
+require = false
+args = ["x8:u64:slot", "x21:u64:counts", "x19:ptr:object", "s0:f32:count"]
+
+[[site]]
+name = "wait.countClear"
+doc = "That slot is about to be set to zero (str wzr, [x21, x8]): the callback does it, or leaves it for the frame after"
+at = "replace"
+shape = "data"
+thread = "worker"
+require = false
+args = ["x21:u64:counts", "x8:u64:slot"]
+
+[[site]]
+name = "wait.skyReset"
+doc = "The block the GPU gathers the sky's light in is about to be filled anew (x8 its address): the callback may put another in its place"
+at = "after"
+shape = "data"
+thread = "worker"
+require = false
+args = ["x8:u64:block"]
+
+[[site]]
+name = "wait.skyResetDone"
+doc = "That block has been filled"
+at = "before"
+shape = "event"
+thread = "worker"
+require = false
+
+[[site]]
+name = "wait.sum"
+doc = "A sum of the exposure is about to be loaded (ldr s0, [x21, x8]): the callback gives s0 in its place"
+at = "replace"
+shape = "data"
+thread = "worker"
+require = false
+args = ["x21:u64:block", "x8:u64:offset", "s0:f32:sum"]
+
+[[site]]
+name = "wait.sumClear"
+doc = "That sum is about to be set back to zero (str wzr, [x21, x8]): the callback does it, where the sum was read"
+at = "replace"
+shape = "data"
+thread = "worker"
+require = false
+args = ["x21:u64:block", "x8:u64:offset"]
+
+[[site]]
+name = "wait.sums"
+doc = "The exposure's other block's sums are about to be loaded (ldr s2, [x20, #12]): the callback gives s2 in its place"
+at = "replace"
+shape = "data"
+thread = "worker"
+require = false
+args = ["x20:u64:block", "s2:f32:sum"]
+
+[[site]]
+name = "wait.sumsClear"
+doc = "Those sums are about to be set back to zero (stp xzr, xzr, [x20]): the callback does it, where they were read"
+at = "replace"
+shape = "data"
+thread = "worker"
+require = false
+args = ["x20:u64:block"]

@@ -85,6 +85,10 @@ bool guarded_copy(void* dst, const void* src, size_t n) { std::memcpy(dst, src, 
 std::vector<std::pair<uint64_t, uint64_t>> flushed;   // (offset, size)
 void flush_mapped_range(VmaAllocation, uint64_t offset, uint64_t size) { flushed.push_back({offset, size}); }
 bool mirrors = false, early = true;
+bool in_order = false;
+bool console_order_wanted() { return in_order; }
+uint64_t range_written = 0;   // (the newest write-back that reaches the bytes a read asks for)
+uint64_t memory_writeback_value(uint64_t, uint64_t, bool*, uint64_t* = nullptr, uint64_t* = nullptr) { return range_written; }
 bool readback_early_on() { return early; }
 std::vector<uint64_t> texture_pages;   // (pages a texture's own storage covers: vk_replay.cpp's tex_pages)
 bool texture_storage_any(uint64_t gpu, uint64_t size) {
@@ -130,28 +134,36 @@ int main() {
     late_defer[2] = {5, 1, 9};
     CHECK(late_defer_any());
     completed_now = 8;
-    late_defer_cpu_read(2, 5, 1, &a, buf.data());
+    late_defer_cpu_read(2, 5, 1, &a, buf.data(), 2 << 12, (2 << 12) + 64);
     CHECK(waited == std::vector<uint64_t>{9});   // (waited for the write-back it missed)
     CHECK(copies == 1 && buf[4096] == 0x42 && buf[2 * 4096 - 1] == 0x42 && buf[0] == 0xee && buf[2 * 4096] == 0xee);
     CHECK(flushed.size() == 1 && flushed[0].first == 4096 && flushed[0].second == 4096);
     CHECK(!late_defer_any());   // (once)
     CHECK(st_ld_reads == 1 && st_ld_read_waits == 1 && st_ld_read_wait_ms >= 0);   // (counted for the log)
-    late_defer_cpu_read(2, 5, 1, &a, buf.data());
+    late_defer_cpu_read(2, 5, 1, &a, buf.data(), 2 << 12, (2 << 12) + 64);
     CHECK(copies == 1 && waited.size() == 1);
     // the write-back done already: no wait, still copied again
     late_defer[3] = {5, 2, 9};
     std::memset(guest + 3 * 4096, 0x33, 4096);
-    late_defer_cpu_read(3, 5, 2, &a, buf.data());
+    late_defer_cpu_read(3, 5, 2, &a, buf.data(), 3 << 12, (3 << 12) + 64);
     CHECK(waited.size() == 1 && copies == 2 && buf[2 * 4096] == 0x33);
     CHECK(st_ld_reads == 2 && st_ld_read_waits == 1);
     // another capture's copy of the page (a later generation, or another slot): nothing copied, the stale note gone
     late_defer[3] = {5, 2, 12};
-    late_defer_cpu_read(3, 6, 0, &a, buf.data());
+    late_defer_cpu_read(3, 6, 0, &a, buf.data(), 3 << 12, (3 << 12) + 64);
     CHECK(waited.size() == 1 && copies == 2 && !late_defer_any());
     late_defer[3] = {5, 2, 12};
-    late_defer_cpu_read(3, 5, 3, &a, buf.data());
+    late_defer_cpu_read(3, 5, 3, &a, buf.data(), 3 << 12, (3 << 12) + 64);
     CHECK(waited.size() == 1 && copies == 2 && !late_defer_any());
     CHECK(st_ld_reads == 2 && st_ld_read_waits == 1);   // (another capture's copy: not a read of a late one)
+    // the console's order (console_order.h): a read beside the bytes a running submission writes takes the copy as it is, and the page stays late
+    in_order = true, completed_now = 20, range_written = 15;
+    late_defer[3] = {5, 2, 25};
+    late_defer_cpu_read(3, 5, 2, &a, buf.data(), 3 << 12, (3 << 12) + 64);
+    CHECK(waited.size() == 1 && copies == 2 && late_defer_any() && st_ld_beside == 1 && st_ld_reads == 2);
+    range_written = 25;   // (one of those very bytes: waited for, as before)
+    late_defer_cpu_read(3, 5, 2, &a, buf.data(), 3 << 12, (3 << 12) + 64);
+    CHECK((waited == std::vector<uint64_t>{9, 25}) && copies == 3 && !late_defer_any() && st_ld_beside == 1);
     std::puts("PASS: late pages left to their reads: the split by texture storage and write-back, one wait and copy at the read");
     return 0;
 }
@@ -177,6 +189,13 @@ int main() {
     for (const char* off : {"0", "off", "false", "no", ""}) CHECK(pick(off, false, false) == OFF_SWITCH);
     CHECK(pick("1", false) == ON_SWITCH);                   // (asked for)
     CHECK(pick("1", true) == OFF_RENDER_THREAD);            // (not with the render thread, even asked for)
+    {   // (but with the frame loop in the console's order: console_order.h)
+        Facts f;
+        f.render_thread = f.console_order = true;
+        CHECK(choose(f) == ON_DEFAULT);
+        f.env = "0";
+        CHECK(choose(f) == OFF_SWITCH);
+    }
     for (const char* off : {"0", "off", "false", "no", ""}) CHECK(pick(off, false) == OFF_SWITCH);
     CHECK(on(ON_SWITCH) && on(ON_DEFAULT) && !on(OFF_MIRRORS) && !on(OFF_SWITCH) && !on(OFF_RENDER_THREAD));
     // RX_VK_LATE_DEFER: follows the early reads unless given; never with mirrors
@@ -224,7 +243,7 @@ def check_text(text):
     if 'c->late.push_back((uint32_t)i), c->late_pv.push_back(pv);' not in make or 'c->late_pv.clear()' not in make:
         raise SystemExit("capture_make: the late pages' write-backs (late_pv) are not kept beside them")
     read = block(text, 'int64_t submitted_read_locked(uint64_t guest, void* dst, uint64_t n) {')
-    hook = read.find('if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map);')
+    hook = read.find('if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map, a, z);')
     if not 0 <= read.index('if (b == cap_bufs.end() || !b->second.map) continue;') < hook < read.index('std::memcpy('):
         raise SystemExit("submitted_read_locked: the late copy is not taken again before it is read")
     for head in ('bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {',

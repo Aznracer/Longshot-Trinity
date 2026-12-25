@@ -335,6 +335,45 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size);   // (empty when no pool hold
 /// imported pool. written: the GPU may write it (copied back to guest memory at the submission's end).
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written);
 BufferRef stream_copy(const void* src, uint64_t n);   // vk_draw.cpp: bytes in the recording's stream, as a binding
+/// (console_order.h) n bytes of guest memory as submitted, in the recording's stream: empty with no recording, no room or nothing readable
+BufferRef stream_submitted(uint64_t gpu, uint64_t n, uint64_t align);
+// ---- (Longshot Trinity v0.8.93, console_order.h: RX_VK_CONSOLE_ORDER, on on a PS5 Pro) the frame loop in the console's order. The render thread's:
+// the end of a frame's binds (its present is recorded), the pages the CPU's signal brings (before its capture is taken), and a bind of guest
+// memory for reading: a copy where the game changes the range while the GPU may still read it, nothing (bind it where it is) else
+bool console_order_wanted();   // (asked for, the render thread on, no mirrors)
+/// The newest part up to submission `upto` that read guest memory [guest, guest + size), one of the ranges whose reads waited (memory_rb_waited; 0: none known)
+uint64_t memory_co_reader_part(uint64_t guest, uint64_t size, uint64_t upto);
+void memory_co_start();
+// (vk_draw.cpp's dispatches) the exposure's sums: whether the game reads them from their copies; a program's 16 bytes at `sums` in the block at `guest`, given a
+// place to be copied to right after it; and, on the game's threads, the newest not given yet around guest address `at` of a submission up to
+// `through`: 1, 0 none new, -1 read them where they lie
+bool memory_sums_on();
+BufferRef memory_sums_slot(uint64_t guest, uint64_t sums);
+int memory_sums_take(uint64_t at, uint64_t through, uint32_t out[4]);
+bool memory_sums_apart(uint64_t guest);   // (whether the block at guest is read from its copies)
+void memory_co_frame_end();
+void memory_co_window();
+void memory_co_log(double frames);
+extern bool g_co_watch;          // (a page is learned, or this frame's binds are noted)
+extern bool g_co_note;           // (this frame's binds are noted)
+extern uint64_t g_co_near[256];  // (a bit a page, by its number's low 14 bits, set where a learned page is)
+BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align);
+inline BufferRef memory_co_bind(uint64_t gpu, uint64_t size, uint64_t align) {
+    if (!g_co_watch) [[likely]] return {};
+    // (most binds have no such page near them: 64 of them a look, up to 4 MB)
+    if (!g_co_note && size && size <= (4ull << 20) && gpu < (1ull << 40)) {
+        const uint64_t p0 = gpu >> 12, p1 = (gpu + size - 1) >> 12;
+        uint64_t near = 0;
+        for (uint64_t w = p0 >> 6; w <= p1 >> 6; w++) {
+            uint64_t bits = g_co_near[w & 255];
+            if (w == p0 >> 6) bits &= ~0ull << (p0 & 63);
+            if (w == p1 >> 6) bits &= ~0ull >> (63 - (p1 & 63));
+            near |= bits;
+        }
+        if (!near) return {};
+    }
+    return memory_co_bind_slow(gpu, size, align);
+}
 /// Authored constants in the recording's stream: never recycled until its recording completes.
 /// Fill mapped, then flush memory through binding.offset + binding.size before GPU use.
 struct UniformUpload {

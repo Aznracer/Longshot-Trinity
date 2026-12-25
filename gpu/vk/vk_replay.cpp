@@ -72,6 +72,7 @@
 #include "cxx_escape.h"   // (the replay's threads: their exceptions said, a start that fails at the commit limit stops as out of memory)
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
@@ -1313,6 +1314,20 @@ struct PartSubmit {
     uint64_t reflex;   // (NVIDIA Reflex: the game frame its work belongs to, reflex_frame() as it was recorded; 0: none)
     bool uploads, signal_value, upload_begun;
 };
+// ---- (console_order.h) the newest fence value whose work is recorded whole, for the game's main thread ----
+std::atomic<uint64_t> co_recorded{0};
+std::mutex co_rec_mu;
+std::condition_variable co_rec_cv;
+bool co_reset_due = false;   // (blocks to be filled anew at the start of the next work recorded: below; the render thread's)
+void co_reset_record(VkCommandBuffer cmd);
+void co_note_recorded(uint64_t v) {
+    if (!v || !console_order_wanted() || v <= co_recorded.load(std::memory_order_relaxed)) return;
+    {
+        std::lock_guard lk(co_rec_mu);
+        if (v > co_recorded.load(std::memory_order_relaxed)) co_recorded.store(v, std::memory_order_release);
+    }
+    co_rec_cv.notify_all();
+}
 void post_part_submit(const PartSubmit& s);   // (below)
 void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at = 0) {
 #ifdef TRACY_ENABLE
@@ -1400,8 +1415,15 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     // doc: docs/dev/reference/threads.md#the-hand-off-by-part
     if (rec::parts_wanted()) {
         if (seq && batch_on()) map_recording();
-        return post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun});
+        const uint64_t whole = signal_value ? signal.value : 0;
+        post_part_submit({&r, signal.value, seq, reflex_frame(), uploads, signal_value, upload_begun});
+        co_note_recorded(whole);
+        return;
     }
+    struct CoNote {   // (console_order.h: said on every way out, after the submit is made or held)
+        uint64_t v;
+        ~CoNote() { co_note_recorded(v); }
+    } co_note{signal_value ? signal.value : 0};
     std::lock_guard lk(dev.present_mu);   // (one queue: submits and presents take turns)
     if (batch_on()) {
         // (NVIDIA Reflex: the batch is tagged with the game frame its first command buffer belongs to, read here. A batch that
@@ -3439,6 +3461,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         temporal_prewarm(first.cmd);   // (longshot, RX_VK_DLSS_PREWARM: DLSS's feature, in a light frame before the first 3D one)
     }
     VkCommandBuffer cmd = rec_cur->cmd;
+    if (co_reset_due) co_reset_record(cmd);   // (console_order.h)
     const uint8_t* stop = nullptr;
     for (; cb < n; cb++, p = nullptr) {
         if (!handles[cb]) continue;
@@ -3989,6 +4012,231 @@ void finish() {
     wait_value(pushed.load());
 }
 void wait_writebacks_reading(const void*, uint64_t) {}   // (nothing to write back: the GPU writes guest memory)
+// ---- (Longshot Trinity v0.8.93, from Longshot Oberon 4.5.0) the frame loop in the console's order ----
+// console_order.h has the game's frame and what is done about it; here is what the game's main thread owes and pays. Its wait
+// at a frame's end (fence f, the last submission of the frame before the one it has just handed over) returns once f is recorded,
+// if the CPU's signal the handed over frame waits for is still to come (co_signal_due); f is owed until that signal, right
+// after which the same thread waits for the GPU to reach it (host/nvn_native.c nvnEventSignal: co_hook). Any other such wait of that
+// thread pays first. A wait with no signal due is the plain one.
+// RX_VK_CONSOLE_ORDER=0: the plain waits. HOS_AB=RX_VK_CONSOLE_ORDER=0 measures them against this within one run: the reads and the
+// copies stay as they are, with nothing owed
+struct {
+    std::atomic<uint64_t> owed{0};               // (0: nothing)
+    std::atomic<const void*> owner{nullptr};     // (the thread that owes it: co_self)
+    std::atomic<uint64_t> asked{0}, paid{0};     // (the newest fence the game's main thread has waited for, and the newest of them the GPU has reached)
+    std::atomic<bool> met{false}, at_first{false};   // (a signal that lets work go was made since the let-on; the rest is paid at the first such signal)
+    int unpaid = 0;                              // (the game's main thread: frames whose rest was still owed at the next wait, all signals made)
+    std::atomic<int64_t> let_on_at{0};
+    // (counters: co_log)
+    std::atomic<int64_t> early{0}, done{0}, full{0}, unrecorded{0}, rec_ns{0}, window_ns{0}, window_max{0}, pays{0}, pay_waits{0}, pay_ns{0}, pay_early{0};
+    std::atomic<int64_t> rd{0}, rd_newer{0}, rd_writer{0}, rd_writer_ns{0}, rd_owed{0}, rd_owed_ns{0};
+} co;
+std::mutex co_fence_mu;
+console_order::FrameFences co_fences;   // (co_fence_mu)
+void co_fence_submit(uint64_t v) {
+    std::lock_guard lk(co_fence_mu);
+    co_fences.submit(v);
+}
+void co_fence_present(uint64_t v) {
+    std::lock_guard lk(co_fence_mu);
+    co_fences.present(v);
+}
+bool co_on() {
+    static const bool on = console_order_wanted() && rec_timeline && !per_queue_fences_off();
+    return on;
+}
+const void* co_self() {
+    static thread_local const char me = 0;
+    return &me;
+}
+bool co_signal_due();    // (below, with the CPU's signals)
+bool co_signal_open();
+/// The owed fence waited for on the GPU, on whichever thread needs it done; early: before the signal
+void co_pay(bool early) {
+    uint64_t f = co.owed.load(std::memory_order_acquire);
+    if (!f) return;
+    if (completed() < f) {
+        const int64_t at = gf_now();
+        for (int tries = 0; tries < 10 && !wait(f, 1000000000ull); tries++) {}
+        co.pay_waits++, co.pay_ns += gf_now() - at;
+    }
+    uint64_t was = co.paid.load(std::memory_order_relaxed);
+    while (was < f && completed() >= f && !co.paid.compare_exchange_weak(was, f, std::memory_order_release)) {}
+    if (co.owed.compare_exchange_strong(f, 0, std::memory_order_acq_rel)) co.pays++, co.pay_early += early;
+}
+/// The wait at a frame's end: 1 f is done, 2 the game may go on all the same (recorded, and owed), 0 the plain wait
+int co_frame_wait(uint64_t f) {
+    if (co.owed.load(std::memory_order_acquire)) {   // (its last signal never came: a load, or an event nothing signals. The frame in between ran further
+        // ahead of the GPU than on the console: after three such with a signal made, the rest is paid at the first one from then on)
+        if (co.met.load(std::memory_order_relaxed) && ++co.unpaid == 3 && !co.at_first.exchange(true))
+            logf("vk: the console's order: some event the frames wait for is not signalled: the rest of a frame's wait comes after its first signal now");
+        co_pay(true);
+    }
+    co.asked.store(f, std::memory_order_release);
+    if (completed() >= f) {
+        co.done++;
+        return 1;
+    }
+    static const bool ab = host->ab_value != nullptr;
+    if (ab && !host->ab_value("RX_VK_CONSOLE_ORDER", 1)) return 0;
+    {
+        std::lock_guard lk(co_fence_mu);
+        if (!co_fences.ends_frame(f)) return 0;
+    }
+    const int64_t t0 = gf_now();
+    if (co_recorded.load(std::memory_order_acquire) < f) {
+        FpsWait fw(fps_stats::kWaitRender);   // (the FPS counter's Breakdown: the renderer, not the GPU)
+        gate_need_value(f);
+        std::unique_lock lk(co_rec_mu);
+        // (recorded within 250 ms or the plain wait: a load, a pipeline being made)
+        if (!co_rec_cv.wait_for(lk, std::chrono::milliseconds(250), [f] { return co_recorded.load(std::memory_order_acquire) >= f; })) {
+            co.unrecorded++;
+            return 0;
+        }
+    }
+    co.rec_ns += gf_now() - t0;
+    queue_flush_for(FR_WAIT, 0);   // (what is recorded is on its way to the GPU: nothing of f is held back in a batch)
+    if (completed() >= f) {
+        co.done++;
+        return 1;
+    }
+    if (!co_signal_due()) {
+        co.full++;
+        return 0;
+    }
+    co.owner.store(co_self(), std::memory_order_relaxed);
+    co.met.store(false, std::memory_order_relaxed);
+    co.let_on_at.store(gf_now(), std::memory_order_relaxed);
+    co.owed.store(f, std::memory_order_release);
+    co.early++;
+    return 2;
+}
+/// (vk_api.h MKWVK_CO_*, host/nvn_native.c: the game's main thread)
+bool co_reset_put(uint64_t guest, uint64_t from);   // (below)
+int64_t co_hook(int what, uint64_t a, uint64_t b) {
+    if (!co_on()) return 0;
+    switch (what) {
+    case MKWVK_CO_FRAME_WAIT: return co_frame_wait(a);
+    case MKWVK_CO_OWED:
+        if (co_signal_open() && !(co.at_first.load(std::memory_order_relaxed) && co.met.load(std::memory_order_relaxed))) return 0;
+        return co.owed.load(std::memory_order_acquire) && co.owner.load(std::memory_order_relaxed) == co_self() ? 1 : 2;
+    case MKWVK_CO_PAY: {
+        const int64_t open = gf_now() - co.let_on_at.load(std::memory_order_relaxed);
+        co.window_ns += open;
+        if (open > co.window_max.load(std::memory_order_relaxed)) co.window_max.store(open, std::memory_order_relaxed);
+        co.unpaid = 0;   // (in a row: co_frame_wait)
+        co_pay(false);
+        return 1;
+    }
+    case MKWVK_CO_PENDING: {
+        bool ever = false;
+        const uint64_t v = memory_writeback_value(a, b, &ever);
+        return ever && v > completed();
+    }
+    case MKWVK_CO_ON: return 1;
+    case MKWVK_CO_RESET: return co_reset_put(a, b);
+    case MKWVK_CO_SUMS: {
+        // (of a frame the game's main thread has waited for: the one it waits for now, when the GPU is done with it)
+        const uint64_t asked = co.asked.load(std::memory_order_acquire), paid = co.paid.load(std::memory_order_acquire);
+        return memory_sums_take(a, asked && completed() >= asked ? std::max(asked, paid) : paid, (uint32_t*)(uintptr_t)b);
+    }
+    }
+    return 0;
+}
+// ---- a block the game fills anew for the GPU at each frame's end ----
+// The sky's light is summed there by a program of the frame, and nothing on the CPU reads it: the game only fills it again (0x90 bytes) while the
+// GPU is idle. With the frame before still drawn then, that would wait for its last reader. The bytes come here instead and are written by the GPU at
+// the start of the work the game's signal lets go: after the frame before's, as on the console
+struct CoReset {
+    uint64_t guest = 0;
+    uint8_t bytes[MKWVK_CO_RESET_BYTES];
+};
+std::mutex co_reset_mu;
+std::vector<CoReset> co_reset_in, co_reset_now;   // (handed over by the game, co_reset_mu; to be recorded, the render thread's)
+std::atomic<int64_t> co_resets{0};
+bool co_reset_put(uint64_t guest, uint64_t from) {
+    CoReset r;
+    r.guest = guest;
+    if (!guest || (guest & 3) || !host->gpu_read(from, r.bytes, sizeof r.bytes)) return false;
+    std::lock_guard lk(co_reset_mu);
+    for (CoReset& o : co_reset_in)
+        if (o.guest == guest) {
+            o = r;
+            return true;
+        }
+    if (co_reset_in.size() >= 8) return false;
+    co_reset_in.push_back(r);
+    return true;
+}
+void co_reset_take() {   // (a CPU signal's job)
+    std::lock_guard lk(co_reset_mu);
+    for (const CoReset& r : co_reset_in) {
+        const auto it = std::find_if(co_reset_now.begin(), co_reset_now.end(), [&](const CoReset& o) { return o.guest == r.guest; });
+        if (it != co_reset_now.end()) *it = r;
+        else co_reset_now.push_back(r);
+    }
+    co_reset_in.clear();
+    co_reset_due = !co_reset_now.empty();
+}
+void co_reset_record(VkCommandBuffer cmd) {
+    for (const CoReset& r : co_reset_now) gpu_write(cmd, r.guest, r.bytes, sizeof r.bytes), co_resets++;
+    full_barrier(cmd, "barrier (a block filled anew for the GPU)");
+    co_reset_now.clear();
+    co_reset_due = false;
+}
+/// A read of GPU results (invalidate): in the console's order it waits for nothing newer than what the game has waited for
+void co_read(uint64_t gpu, uint64_t size) {
+    const uint64_t guest = host->gpu_guest(gpu);
+    if (size <= 0x1080 && memory_sums_apart(guest)) return;   // (the exposure's sums: read from their copies, co_hook)
+    bool ever = false;
+    uint64_t part = 0, whole = 0;
+    const uint64_t v = memory_writeback_value(guest, size, &ever, &part, &whole);
+    if (!ever) return;
+    co.rd++;
+    switch (console_order::read_rule(v, completed(), co.owed.load(std::memory_order_acquire))) {
+    case console_order::Read::Nothing: return;
+    case console_order::Read::Newer: co.rd_newer++; return;
+    case console_order::Read::Writer: {
+        // (between the let-on and the signal: the game's own reads of that frame. Its writer's part, as RX_VK_READBACK_EARLY has it: that
+        // frame is recorded whole, so its writers are all noted; the whole of it where that is not known. And up to the last part that reads
+        // the range: the game writes it next, a sum back to zero, a block filled anew, and on the console the GPU is done with it by then)
+        const int64_t t0 = gf_now();
+        memory_rb_waited(guest, size);
+        const uint64_t writer = memory_in_place_writer_part(guest, size, whole);
+        const uint64_t target = std::max({writer, part, memory_co_reader_part(guest, size, v)});
+        int ok = 0;
+        if (!((writer || !whole) && target && wait_recorded_part(target, UINT64_MAX, &ok) && ok)) {
+            co_pay(true);
+            co.rd_owed++, co.rd_owed_ns += gf_now() - t0;
+            return;
+        }
+        co.rd_writer++, co.rd_writer_ns += gf_now() - t0;
+        return;
+    }
+    case console_order::Read::Owed: {
+        const int64_t t0 = gf_now();
+        co_pay(true);
+        co.rd_owed++, co.rd_owed_ns += gf_now() - t0;
+        return;
+    }
+    }
+}
+/// (render thread, every 600 presents)
+void co_log(double frames) {
+    if (!co_on() || frames <= 0) return;
+    const int64_t early = co.early.exchange(0), done = co.done.exchange(0), full = co.full.exchange(0), pays = co.pays.exchange(0),
+                  wn = co.rd_writer.exchange(0), on = co.rd_owed.exchange(0), waits = co.pay_waits.exchange(0);
+    logf("vk: the console's order (%.0f presents): the game let on once its frame was recorded %lld times (after %.2f ms a frame), the GPU done "
+         "by then %lld, waited for in full %lld, not recorded in time %lld; %.2f ms from there to its signal (%.2f at most), then %.2f ms a frame for "
+         "the GPU (%lld of %lld waited, %lld of them before the signal); reads of GPU results: %lld, %lld of them of the frame in flight, read as "
+         "they were, %lld waited for their writer (%.2f ms each), %lld for the whole frame (%.2f ms each)", frames, (long long)early,
+         co.rec_ns.exchange(0) / 1e6 / frames, (long long)done, (long long)full, (long long)co.unrecorded.exchange(0),
+         co.window_ns.exchange(0) / 1e6 / (double)std::max<int64_t>(1, early), co.window_max.exchange(0) / 1e6, co.pay_ns.exchange(0) / 1e6 / frames,
+         (long long)waits, (long long)pays, (long long)co.pay_early.exchange(0), (long long)co.rd.exchange(0), (long long)co.rd_newer.exchange(0),
+         (long long)wn, wn ? co.rd_writer_ns.exchange(0) / 1e6 / (double)wn : 0.0, (long long)on, on ? co.rd_owed_ns.exchange(0) / 1e6 / (double)on : 0.0);
+    if (const int64_t n = co_resets.exchange(0)) logf("vk: the console's order: %.2f blocks a frame filled anew on the GPU", (double)n / frames);
+    memory_co_log(frames);
+}
 /// (host: the CPU is about to read [gpu, gpu + size), nvnMemoryPoolInvalidateMappedRange / nvnBufferInvalidateMappedRange)
 /// RX_VK_LOG_INVALIDATE=1: the ranges, 400 lines, and the textures the GPU wrote there (their texels are not in memory)
 // ---- live textures' storage, by 4 KB page (as the host made and finalized them, ahead of the replay) ----
@@ -4711,7 +4959,9 @@ void invalidate(uint64_t gpu, uint64_t size) {
     // may not have recorded or the GPU not finished yet. OoT reads its exposure meter (a sum the GPU adds to each frame and
     // the CPU reads and sets to 0) this way: it read 0 one frame, then the old sum came back over the CPU's 0 and the next
     // frame added to it (2x): the exposure stepped 0.2 EV up and down several times a second (the white flashes).
-    if (size) {
+    if (size && co_on()) {   // (console_order.h: nothing newer than what the game has waited for)
+        co_read(gpu, size);
+    } else if (size) {
         bool ever = false;
         if ((memory_writeback_value(host->gpu_guest(gpu), size, &ever), ever)) {
             memory_note_readback(host->gpu_guest(gpu), size);   // (the CPU may write it back: memory_rb_refresh)
@@ -6415,6 +6665,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                         headless_fx ? nullptr : crop, value);   // the bridge captures the same CRT output, without Longshot overlays
         memory_end_submission(r.cmd, r.part);
         full_barrier(r.cmd);
+        memory_co_frame_end();   // (console_order.h)
         submit_recording(r);   // (nothing is stopped at a present: drain)
         if (pushed.load() < value) pushed = value;
         done_max = std::max(done_max, value), signaled = std::max(signaled, value);
@@ -8525,8 +8776,32 @@ void vmap_changing(uint64_t gpu, uint64_t size) {
     const int n = texture_flush_to_guest(gpu, size);
     if (log_calls && logged < 300) logf("vk: vmap changing %#llx: %d written back", (unsigned long long)gpu, n);
 }
+void texels_written_job(const nvn_tex* t);   // (below enqueue)
 void write_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, const uint8_t* src,
                   uint64_t row, uint64_t img) {
+    // (longshot) With the render thread, the texels go into the game's memory at once, as the console's CPU write does:
+    // no wait for the GPU work submitted before it, which uses the texture's image, or a copy made when it was recorded (a
+    // texture is loaded again only at a later use that finds its pages stamped). The bookkeeping (the write-back diff's
+    // shadows, the page stamp, the textures' flags) is the render thread's, a job in order with the submits. A submit handed
+    // over before the write and not replayed yet may load the new texels, as the console's GPU, running behind the CPU,
+    // reads them: a game that needs the old ones waits for a fence first. RX_VK_TEXELS_NO_WAIT=0, or without the render
+    // thread: all GPU work first, under replay_mu, as before.
+    // A texture any of whose pages was ever written back from a mirror (memory_writeback_ever, as a CPU read's invalidate asks)
+    // waits as before: a submit made before the write, not written back yet, has those pages in its mirror as its capture
+    // took them, and its write-back would put that older copy over the new texels (tests/writeback/stale_shadow.cpp).
+    // So does one over a page of a texture the GPU ever drew, whose image is copied back into that memory, also after it left
+    // the list of those (texture_flush_to_guest), and any in a virtual pool, whose pages may lie apart
+    // (texture_gpu_written_ever). A page's first write-back is not known here before it is recorded: it can meet the write
+    // as it can any other CPU write of the game's
+    static const bool no_wait = env_on_or("RX_VK_TEXELS_NO_WAIT", 1) && async_on();
+    const bool gpu_wrote = no_wait && t && t->gpu && (memory_writeback_ever(host->gpu_guest(t->gpu), t->L.size) ||
+                                                      texture_gpu_written_ever(t->gpu, t->L.size));
+    if (no_wait && !gpu_wrote) {
+        // (a write that copied nothing, as without the switch: no bookkeeping, which would let a texture the GPU drew at that
+        // address be loaded again from guest memory)
+        if (texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true, false)) texels_written_job(t);
+        return;
+    }
     finish();   // (after the submits before it read the texture)
     std::lock_guard lk(replay_mu);
     texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true);
@@ -8553,7 +8828,7 @@ void do_program_released(const nvn_prog* p) {
 // waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized textures and programs
 // are queued too, in order with the work that may still use them.
 enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEASED, JOB_REGISTER_TEXTURE, JOB_REGISTER_SAMPLER,
-               JOB_EVENT_SIGNAL };
+               JOB_EVENT_SIGNAL, JOB_TEXELS_WRITTEN };
 /// (longshot, RX_VK_TEX_MOVES) Job::moves: a sampler's job that is one of the moves' instead (sampler_job). Not kinds of their own:
 /// the shape of replay_thread_main is the play profile's (v0.8.77)
 enum MoveKind { NO_MOVE, JOB_MOVES_LINE, JOB_TEXTURE_MOVED };
@@ -8680,6 +8955,7 @@ void bh_log() {
          bh_st.lag_max.exchange(0) / 1e6);
     bh_st.held = 0;
     fo_log(frames);
+    co_log(frames);   // (the frame loop in the console's order)
 }
 int presents_ahead() {   // (RX_VK_PRESENTS_AHEAD=<n>: how many presents the game may hand over ahead of the replay; 1)
     static const int n = std::clamp(getenv("RX_VK_PRESENTS_AHEAD") ? atoi(getenv("RX_VK_PRESENTS_AHEAD")) : 1, 1, 8);
@@ -9132,11 +9408,25 @@ void replay_thread_main() {
             break;
         case JOB_REGISTER_TEXTURE: register_texture_copy(j.id, j.tex, j.has_view ? &j.view : nullptr); break;
         case JOB_REGISTER_SAMPLER: sampler_job(j); break;
+        case JOB_TEXELS_WRITTEN: {   // (write_texels: a WriteTexels' bookkeeping, in order with the submits)
+            // (it did not wait, so no page of it was written back from a mirror before: one that is by now had its first
+            // write-back recorded in between, which may put older bytes over the texels. By page, so a neighbour's counts too. Without mirrors the marks are
+            // the GPU's writes in place, which put no older copy over anything: nothing said)
+            static int logged;
+            const uint64_t guest = j.tex.gpu ? host->gpu_guest(j.tex.gpu) : 0;
+            if (logged < 20 && pools_mirrored() && memory_writeback_ever(guest, j.tex.L.size))
+                logged++, logf("vk: a WriteTexels at %#llx +%#llx met the first write-back of a page of it: its texels may be older ones",
+                               (unsigned long long)guest, (unsigned long long)j.tex.L.size);
+            std::lock_guard lk(replay_mu);
+            texture_texels_written(&j.tex);
+            break;
+        }
         case JOB_EVENT_SIGNAL:   // (the CPU set an event: the stopped ones may go on)
             {
                 std::lock_guard ek(ev_cpu_mu);
                 cpu_events.insert(j.ev_gpu);
             }
+            co_reset_take();
             if (j.id) fa_signal_begin();   // (frame ahead's counters: what this capture brings, before it is taken)
             else fa_window.signals++;
             if (j.id) {   // (its capture: what the game wrote up to the signal, for the work that waited for it)
@@ -9145,6 +9435,7 @@ void replay_thread_main() {
 #endif
                 std::lock_guard lk(replay_mu);
                 memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK)
+                memory_co_window();   // (console_order.h: which of what it brings the frame before had bound)
                 memory_take_capture(j.queue, completed());
                 st_resume_captures++;
             }
@@ -9227,7 +9518,8 @@ void enqueue(Job&& j) {
         if (j.game_at) j.game_wait = bh_now() - j.game_at;
     }
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
-    if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
+    if (j.kind == JOB_SUBMIT) gf_note_value(j.value), co_fence_submit(j.value);
+    if (j.kind == JOB_PRESENT) co_fence_present(j.value);
     q_handed++;
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
@@ -9235,6 +9527,12 @@ void enqueue(Job&& j) {
     }
     q_jobs.push_back(std::move(j));
     q_cv.notify_one();
+}
+
+void texels_written_job(const nvn_tex* t) {   // (write_texels' bookkeeping, to the render thread)
+    Job j{JOB_TEXELS_WRITTEN};
+    j.tex = *t, j.has_tex = true;
+    enqueue(std::move(j));
 }
 
 void wait_queue_empty() {
@@ -9285,6 +9583,7 @@ struct BhWait {
 BhWait bh_waits[256];
 size_t bh_waits_n = 0;
 std::unordered_map<uint64_t, uint32_t> bh_cpu_value;   // (the events the CPU has signalled, and their last value)
+std::condition_variable bh_waits_cv;   // (a submission's waits are noted: co_signal_due)
 void bh_note_waits(const uint64_t* handles, int n) {
     const int64_t t0 = bh_now();
     for (int cb = 0; cb < n; cb++) {
@@ -9301,6 +9600,7 @@ void bh_note_waits(const uint64_t* handles, int n) {
         }
     }
     bh_st.walk_ns += bh_now() - t0;
+    bh_waits_cv.notify_all();
 }
 bool bh_signal_meets(uint64_t gpu, uint32_t value) {
     bh_cpu_value[gpu] = value;
@@ -9319,6 +9619,16 @@ bool bh_cpu_wait_open() {
         if (it != bh_cpu_value.end() && !event_wait_met(it->second, w.mode, w.value)) return true;
     }
     return false;
+}
+/// (console_order.h) Whether a submission handed over waits for a CPU signal still to come. The presenting thread hands the frame's work
+/// over beside the main thread, which may be here first by a little: it is given 2 ms
+bool co_signal_due() {
+    std::unique_lock lk(submit_order_mu);
+    return bh_cpu_wait_open() || bh_waits_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return bh_cpu_wait_open(); });
+}
+bool co_signal_open() {
+    std::lock_guard lk(submit_order_mu);
+    return bh_cpu_wait_open();
 }
 void submit_q(const uint64_t* handles, int n, uint64_t queue) {
 #ifdef TRACY_ENABLE
@@ -9550,6 +9860,7 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
     j.ev_gpu = gpu, j.ev_value = value;
     std::lock_guard lk(submit_order_mu);
     if (bh_signal_meets(gpu, value)) {
+        if (co.owner.load(std::memory_order_relaxed) == co_self()) co.met.store(true, std::memory_order_relaxed);   // (console_order.h)
         memory_capture_submit();
         j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK)
         j.id = 1, j.queue = q_values.load();   // (its capture, and the newest value handed out: the take's)
@@ -9796,6 +10107,11 @@ bool replay_start() {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if (vkCreateFence(dev.device, &fi, nullptr, &acquire_fence) != VK_SUCCESS) return false;
     }
+    if (co_on()) {
+        memory_co_start();
+        logf("vk: the frame loop in the console's order: the game goes on once its frame is recorded and waits for the GPU after its signal "
+             "(RX_VK_CONSOLE_ORDER=0: before it)");
+    }
     logf("vk: replay ready (%s; push descriptors %s (%u), extended dynamic state 3 %s, custom border colours %s)",
          dev.offscreen ? "offscreen" : "window", dev.push_descriptor ? "yes" : "no", dev.max_push_descriptors,
          dev.eds3_blend ? "yes" : "no", dev.custom_border_color ? "yes" : "no");
@@ -9831,6 +10147,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_present_trial = present_tagged;
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
+    t.co_hook = co_hook;
     t.option = [](int id) -> int {   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
         // (the game's rows, game/menu/: Field of view, Text speed and size, Skip title screen, Skip opening, Discord status,
         // Ultrawide menus, by their option ids; a Toggle's 0 or 1)

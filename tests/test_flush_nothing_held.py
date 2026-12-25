@@ -55,7 +55,7 @@ def main():
     if not lock < push < raised < mapped:
         raise SystemExit("a held submit must be in the list, and said to be, under dev.present_mu, before its recording "
                          "can be found and waited for")
-    handed = submit.index("return post_part_submit(")
+    handed = submit.index("post_part_submit({&r, signal.value")
     if ("if (!batch_on()) map_recording();" not in submit[:lock] or submit.count("map_recording();") != 3 or
             "if (seq && batch_on()) map_recording();" not in submit[:handed]):
         raise SystemExit("a recording is put in value_rec / part_rec at another place: a held one before it is in the list?")

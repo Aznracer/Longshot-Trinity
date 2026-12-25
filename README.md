@@ -87,6 +87,7 @@ Frame rates are from a PS5 Pro: the game's own frames, without the ones frame ge
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v0.8.93 | not measured yet | not measured yet | |
 | v0.8.92 | not measured yet | not measured yet | |
 | v0.8.91 | 47 to 59 fps, 53 on average | 47 to 60 fps, 55 on average, in Lake Hylia, the Sacred Grove and the Graveyard | Remote Play: 1440p output, 1080p display |
 | v0.8.90 | 43 to 60 fps, 50 on average: 47 standing still, 54 riding | | Remote Play: 1440p output, 1080p display |
@@ -97,6 +98,8 @@ Frame rates are from a PS5 Pro: the game's own frames, without the ones frame ge
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v0.8.93:** the graphics chip starts on the next frame while the game finishes the one before, as on the Switch 2 (from Longshot
+  Oberon); the game no longer waits for it when it writes a texture (from PC Longshot)
 - **v0.8.92:** the short black flickers on far rocks when Epona dashes in Hyrule Field
 - **v0.8.91:** memory that sat unused inside the game's heap goes back to the console, about 530 MB
 - **v0.8.90:** fewer short black flickers on far rocks: a depth picture the game reads is kept up to date again; a little less
@@ -135,7 +138,8 @@ Trinity is built on other people's work:
 - **[mihawk-99](https://github.com/mihawk-99/PS5_Vulkan):** PS5_Vulkan, PS5_Hookshot and MihawkGen
 - **KrisEnigma:** HDR10 output on the PS5
 - Eden, Mesa (RADV) and the other projects in [`third_party`](third_party), under their own licenses
-- **[Grapnel Shot Next](https://github.com/hypnotiqphil/PS5_GrapnelShotNext)** by hypnotiqphil (GPL-3.0): the packed shader code's own memory, room made before an image, the faster thread lookups, and klog and the shader cache no longer holding the game (v0.8.85), the GPU's submissions made by one thread (v0.8.86), and a remembered memory pool that answers only for its own addresses (v0.8.90). The packed shader code itself is **[Longshot Oberon](https://github.com/rimidalv333/longshot-oberon)**'s, by rimidalv333.
+- **[Grapnel Shot Next](https://github.com/hypnotiqphil/PS5_GrapnelShotNext)** by hypnotiqphil (GPL-3.0): the packed shader code's own memory, room made before an image, the faster thread lookups, and klog and the shader cache no longer holding the game (v0.8.85), the GPU's submissions made by one thread (v0.8.86), and a remembered memory pool that answers only for its own addresses (v0.8.90).
+- **[Longshot Oberon](https://github.com/rimidalv333/longshot-oberon)** by rimidalv333 (GPL-3.0): the packed shader code itself, and the frame loop in the console's order, with the game's results of the graphics chip read a frame older (4.5.0; v0.8.93).
 
 ## License
 
