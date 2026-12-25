@@ -105,6 +105,20 @@ What each version brought ([all releases](https://github.com/Aznracer/Longshot-T
   longer hold the game up
 - **v0.8.84:** infinite rupees fixed; the builder can prepare the shaders on a PC or Mac. The first release
 
+### Next to the Switch 2 and the other PS5 ports
+
+The game's own frames, without the ones frame generation adds:
+
+| | Runs on | Frame rate | Game resolution | Frame generation |
+| --- | --- | --- | --- | --- |
+| The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | |
+| **Longshot Trinity** v0.8.90 | PS5 Pro | 50 fps on average in Hyrule Field, 43 to 60; 55 on average over 14 places (v0.8.88) | 1440p | Up to 120 |
+| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 120 |
+| [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | 2x to 4x |
+
+This is a guide, not a race: each figure is from its own place, settings and console, and nobody has run them side by side. Trinity
+draws 1.8 times the pixels of 1080p, and about twice Oberon's 3D picture. For 60 frames a second on a base PS5, look at Oberon.
+
 ## Credits
 
 Trinity is built on other people's work:
