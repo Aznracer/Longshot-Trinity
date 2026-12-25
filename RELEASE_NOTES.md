@@ -1,7 +1,7 @@
 # v0.8.90
 **New since v0.8.89**
-- Aimed at the short black flickers on far rocks in Hyrule Field: the game reads a small depth picture there, and Trinity left old data in its place (`RX_VK_DEPTH_TWIN=0` in `longshot_env.txt` goes back to that)
-- Less memory held by render targets: small ones no longer keep large blocks from going back to the console. The blocks were about half empty before (`RX_VK_TARGET_SPLIT_MB=0` for the old way)
+- Fewer short black flickers on far rocks in Hyrule Field: the game reads a small depth picture, and Trinity left old data in its place. One was still seen in a 7 minute test (`RX_VK_DEPTH_TWIN=0` in `longshot_env.txt` goes back to the old way)
+- A little less memory held by render targets, about 50 MB in the test: small ones no longer keep large blocks from going back to the console (`RX_VK_TARGET_SPLIT_MB=0` for the old way)
 - A remembered memory lookup could answer for the block next to it (from Grapnel Shot Next, by hypnotiqphil)
 
 **Upgrading from v0.8.84 or later**
