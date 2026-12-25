@@ -6,7 +6,7 @@ tested with on a PS5 Pro and a 120 Hz 4K TV: 4K output, textures up to 4096, and
 
 1. Back up the title folder's own `longshot_env.txt` (in `/data/homebrew/PPSA99198`).
 2. Copy both files there, `longshot_env.txt` in place of the one there.
-3. For HDR, turn it on in the game's menu.
+3. For HDR, turn it on in the game's menu, or take the `#` off the three HDR lines in the file.
 
 `longshot_env_remote.txt` goes over the other while Remote Play is connected: 1080p output from a 1440p picture.
 

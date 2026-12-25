@@ -8,6 +8,12 @@ HOS_DYNRES=0
 RX_VK_UPSCALE=3
 RX_VK_SHARPNESS=70
 
+# HDR on an HDR TV, as Trinity is played: take the # off all three (1: expanded; white and peak in nits). They go over the menu's
+# HDR rows, so leave them out to set HDR there instead
+# RX_VK_HDR=1
+# RX_VK_HDR_WHITE=200
+# RX_VK_HDR_PEAK=1000
+
 # Frame rate: at most 60, frame generation (1: Auto) fills to the TV's rate
 HOS_FPS_MAX=60
 RX_VK_FRAMEGEN_MULT=1
