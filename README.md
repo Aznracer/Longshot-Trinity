@@ -1,3 +1,5 @@
+<p align="center"><img src="ps5/sce_sys/icon0.png" width="220" alt="Longshot Trinity: a red three-cornered knot"></p>
+
 # Longshot Trinity
 
 A native PlayStation 5 build of [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot), the static recompilation of
@@ -76,6 +78,29 @@ Without the file, MihawkGen makes the frames.
 
 More: [the PS5 port](docs/PS5.md), [the port's working notes](ps5/README.md), and
 [Longshot Plus's own page](docs/plus/README.md) ([Español](docs/plus/README_ES.md)).
+
+## Versions and performance
+
+Frame rates are from a PS5 Pro: the game's own frames, without the ones frame generation adds. The cap was 60, with a 1440p game
+picture shown at 4K on the TV or 1080p over Remote Play, textures up to 4096 and HDR on.
+
+| Version | Hyrule Field | Elsewhere | Played on |
+| --- | --- | --- | --- |
+| v0.8.89 | not measured yet | not measured yet | |
+| v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV, 4K |
+| v0.8.87 | 44 to 48 fps | | Remote Play, 1080p |
+| v0.8.86 | 46 to 49 fps | | TV, 4K |
+
+What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
+
+- **v0.8.89:** grass, foliage and the game's visibility checks no longer make the graphics chip finish everything else first; a
+  wait after compute work alone is shorter
+- **v0.8.88:** saves imported from a folder or the builder, and backed up by it; two fixes from PC Longshot
+- **v0.8.87:** a frame's wait for the graphics chip ends sooner
+- **v0.8.86:** game memory no longer in use is given back sooner; the graphics driver's work handed over by one thread
+- **v0.8.85:** shader code packed into less memory; no closing over one image that did not fit; the log and the shader cache no
+  longer hold the game up
+- **v0.8.84:** infinite rupees fixed; the builder can prepare the shaders on a PC or Mac. The first release
 
 ## Credits
 

@@ -1,0 +1,34 @@
+#version 460
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Aznracer (Longshot Trinity)
+// The start of a mesh draw on the compute fallback (vk_draw.cpp fallback_light_begin): the records' header as emit_spirv.h
+// MESH_FALLBACK_HEADER_WORDS lays it out, and an indirect draw's count as Vulkan's {count, 1, 1}. One dispatch where the
+// fills and the copy were, so that what waits for it is a compute step alone.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+layout(local_size_x = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Header { uint word[8]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Groups { uint x, y, z; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Count { uint n; };
+layout(push_constant) uniform Push {
+    uvec2 header;
+    uvec2 count;    // (0: a direct draw)
+    uvec2 groups;
+} p;
+void main() {
+    Header h = Header(p.header);
+    h.word[0] = 0;   // vertexCount
+    h.word[1] = 1;   // instanceCount
+    h.word[2] = 0;   // firstVertex
+    h.word[3] = 0;   // firstInstance
+    h.word[4] = 0;   // the records taken
+    h.word[5] = 0;   // the mesh dispatch: its x, which the task counts up
+    h.word[6] = 1;
+    h.word[7] = 1;
+    if ((p.count.x | p.count.y) != 0) {
+        Groups g = Groups(p.groups);
+        g.x = Count(p.count).n;
+        g.y = 1;
+        g.z = 1;
+    }
+}

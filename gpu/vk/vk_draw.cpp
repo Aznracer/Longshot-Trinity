@@ -101,6 +101,7 @@
 #include "shaders/taau_upscale_comp_spv.h"
 #include "shaders/taau_upscale_rgba_comp_spv.h"
 #include "shaders/shadow_stab_comp_spv.h"
+#include "shaders/mesh_begin_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 namespace Shader::Optimization {   // (collect_shader_info_pass.cpp: RX_VK_GP_TABLE=2's programs left unchecked)
@@ -7276,6 +7277,62 @@ VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, boo
     return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 }
 
+/// (Longshot Trinity, fallback_light_begin) The pass a mesh draw's compute steps came in the middle of: begun again on the same
+/// targets right after them, it waits for nothing. Its draws before them go on, in the order of the draws as within one pass,
+/// and the steps have a barrier of their own
+struct PassResume {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    uint64_t epoch = 0;   // (vk_work.h: nothing recorded since)
+    VkImageView color[8]{}, depth = VK_NULL_HANDLE;
+    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    int n = 0;
+    uint32_t width = 0, height = 0;
+    // (what Pass has of its draws: they are the begun-again pass's too, for what must wait for them within it: draw_hazards and
+    // clear_after_draws)
+    uint16_t sampled_targets = 0, sampled_alone = 0, written = 0;
+    int draws = 0;
+};
+thread_local PassResume pass_resume;
+bool pass_resume_live(VkCommandBuffer cmd) { return cmd && pass_resume.cmd == cmd && pass_resume.epoch == work_epoch; }
+void pass_resume_drop() { pass_resume.cmd = VK_NULL_HANDLE; }   // (the next pass waits for the draws before it)
+bool pass_resumes(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect) {
+    const PassResume& r = pass_resume;
+    return pass_resume_live(cmd) && !depth_clear_aspect && !at.has_block_images &&
+           draw_overhead_lean::pass_targets_eq(r.color, r.n, r.depth, r.width, r.height, at.color_view, at.n, at.depth_view, at.width, at.height) &&
+           (!at.depth || r.depth_layout == at.depth_layout);
+}
+/// The open pass written down before it ends for some steps, its depth's layout with it (end_pass forgets it). With none open and
+/// nothing recorded since the last steps, theirs stands. False: neither
+bool pass_resume_note(VkCommandBuffer cmd) {
+    const Pass& ps = pass();
+    PassResume& r = pass_resume;
+    if (!ps.open) return pass_resume_live(cmd);
+    if (ps.has_block_images) return false;
+    std::copy(std::begin(ps.color), std::end(ps.color), r.color);
+    r.depth = ps.depth, r.depth_layout = ps.depth_layout, r.n = ps.n, r.width = ps.width, r.height = ps.height;
+    r.sampled_targets = ps.sampled_targets, r.sampled_alone = ps.sampled_alone, r.written = ps.written, r.draws = ps.draws;
+    r.cmd = cmd, r.epoch = work_epoch;
+    return true;
+}
+/// A wait between a light mesh draw's steps: src's shaders alone, never the pixels of the passes before
+void mesh_step_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src, VkAccessFlags2 written, VkPipelineStageFlags2 dst, VkAccessFlags2 read) {
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask = src, b.srcAccessMask = written, b.dstStageMask = dst, b.dstAccessMask = read;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1, d.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+}
+constexpr VkPipelineStageFlags2 kMeshSteps = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+constexpr VkAccessFlags2 kMeshStepReads = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+/// The last of some steps: what they wrote, for whatever comes. more: accesses past the shaders', the arguments' and the copies'
+void light_steps_end(VkCommandBuffer cmd, bool clean, VkAccessFlags2 more = 0) {
+    mesh_step_barrier(cmd, kMeshSteps, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                      kMeshStepReads | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
+                          VK_ACCESS_2_TRANSFER_WRITE_BIT | more);
+    barrier_chain_done(cmd, clean);
+    pass_resume.cmd = clean ? VK_NULL_HANDLE : cmd, pass_resume.epoch = work_epoch;
+}
+
 void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth_clear_aspect = 0,
                 VkClearDepthStencilValue depth_clear_val = VkClearDepthStencilValue()) {
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
@@ -7289,13 +7346,14 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     }
     if (same) return;
     end_pass(cmd);
+    const bool resumes = pass_resumes(cmd, at, depth_clear_aspect);
     if (at.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice loads)");
         for (int i = 0; i < at.n; i++)
             if (at.block_image[i])
                 copy_block_attachment(cmd, *at.color[i], at.block_image[i], at.color_level[i], at.color_layer[i], true);
         full_barrier(cmd, "barrier (after BC slice loads)");
-    } else {
+    } else if (!resumes) {
         pass_start_barrier(cmd);   // (what the pass before wrote, and the transfers before it: vk_texture.cpp)
     }
     if (at.depth) {
@@ -7350,6 +7408,10 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     ps.wm_or = 0, ps.wm_n = 0;
     ps.clears = 0, ps.first_prog = 0;
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0, ps.sampled_alone = 0;
+    if (resumes) {
+        const PassResume& r = pass_resume;
+        ps.sampled_targets = r.sampled_targets, ps.sampled_alone = r.sampled_alone, ps.written = r.written, ps.draws = r.draws;
+    }
     vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
     st_passes++;
@@ -8002,6 +8064,7 @@ int64_t st_clears, st_masked_clears;
 /// before it still sampled them: a band of the picture, below or above a line that moved, for a frame (the fog's flat
 /// colour over a Grand Prix intro, the shadows' dark band in its race).
 void clear_after_draws(VkCommandBuffer cmd) {
+    if (!pass().open) pass_resume_drop();   // (its draws came before some steps: the clear waits for them all the same)
     if (!pass().open || pass().draws == 0) return;
     static int logged;
     if (logged++ < 6)
@@ -8082,7 +8145,11 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
             logf("vk: a draw (program %016llx) samples targets it writes (mask %#x, %ux%u)",
                  (unsigned long long)p.key, (unsigned)feedback, at.width, at.height);
     }
-    if (!ps.open) return writes;
+    if (!ps.open) {   // (between some steps and the pass they came in the middle of: a hazard with its draws, and it is not gone on with)
+        const PassResume& r = pass_resume;
+        if (pass_resume_live(cmd) && ((samples & r.written & ~writes) || (writes & r.sampled_targets))) pass_resume_drop();
+        return writes;
+    }
     if (cmd_fast_on() && !samples && !ps.sampled_targets) return writes;
     bool same = false;
     if (cmd_fast_on() && ps.rt_serial != ~0ull && ps.rt_serial == at.rt_serial) {
@@ -8329,6 +8396,8 @@ bool cond_differs(uint64_t addr) {
     cond_pins_load();
     return cond_gpu.differs.count(addr >> cond_pin_shift()) != 0;
 }
+thread_local bool cond_light = false;   // (this recording's RX_VK_COND_LIGHT)
+std::atomic<int64_t> st_cond_light[3];   // (conditions on the GPU: within a pass and no drain, after one barrier, the old way)
 bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode, bool cpu_reading, uint64_t present) {
     if (!cond_gpu_on() || !cond_gpu_ready()) return false;
     {   // (v36) a slot 256 evaluations back, whose GPU work is done (4 presents on): its result against the CPU's reading then
@@ -8362,13 +8431,20 @@ bool cond_gpu_eval(VkCommandBuffer cmd, NvnState& s, uint64_t gpu_addr, int mode
     const uint32_t slot = cond_gpu.next++ % kCondSlots;
     cond_gpu.meta[slot] = {gpu_addr, present, cpu_reading};
     const uint64_t dst = cond_gpu.addr + (uint64_t)slot * 4;
+    // (Longshot Trinity v0.8.89, RX_VK_COND_LIGHT) As a mesh draw's steps: the two values have the game's own barrier after the work
+    // that writes them, so where only draws came since the last full barrier the comparison waits for none of them, and the draws
+    // wait for the comparison alone. ~50 conditions a frame in Hyrule Field, three drains each before
+    const bool within = cond_light && pass_resume_note(cmd);
     end_pass(cmd);
-    full_barrier(cmd, "barrier (render condition, before)");
+    bool clean = barrier_clean(cmd);
+    if (!cond_light || (!clean && (!within || barrier_other_work(cmd)))) full_barrier(cmd, "barrier (render condition, before)"), clean = true;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cond_gpu.pipe);
     const uint32_t pc[5] = {(uint32_t)src, (uint32_t)(src >> 32), (uint32_t)dst, (uint32_t)(dst >> 32), (uint32_t)mode};
     vkCmdPushConstants(cmd, cond_gpu.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     vkCmdDispatch(cmd, 1, 1, 1);
-    full_barrier(cmd, "barrier (render condition, after)");
+    if (cond_light) light_steps_end(cmd, clean, VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT);
+    else full_barrier(cmd, "barrier (render condition, after)");
+    st_cond_light[!cond_light ? 2 : clean ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
     push_constants_disturbed();
     CondSt& c = cond_state(s);
     if (!c.gpu) cond_gpu_live++;
@@ -9763,7 +9839,15 @@ std::atomic<bool> mesh_ring_filled{false};
 thread_local VkBuffer mesh_conv_buf = VK_NULL_HANDLE;   // (the converted records for the draw in progress)
 thread_local uint64_t mesh_conv_off = 0;
 thread_local int mesh_mode = 0;   // (this recording's RX_VK_MESH_CONV: mesh_conv_begin_recording)
+thread_local int mesh_light = 0;   // (this recording's RX_VK_MESH_LIGHT: fallback_light_begin)
+std::atomic<int64_t> st_mesh_light[3];   // (mesh draws on the compute fallback: light within an open pass, light after a barrier, the old way)
+VkPipeline mesh_begin_pipeline(VkPipelineLayout* layout);
 thread_local mesh_conv::Batch mesh_batch;   // (RX_VK_MESH_CONV=2: the draws converted at the last barrier of the game's)
+#ifdef __PROSPERO__
+constexpr int kMeshLightDefault = 1;
+#else
+constexpr int kMeshLightDefault = 0;
+#endif
 // (the counts behind the log's "indirect mesh draws' arguments" line: mesh_conv_stats)
 enum { kMcOne, kMcBatched, kMcBatches, kMcBatchItems, kMcDropped, kMcStale, kMcFallback, kMcCount };
 std::atomic<int64_t> st_mc[kMcCount];
@@ -9782,8 +9866,9 @@ bool mesh_args_rewrite() {
 /// 1 and 2 convert as 0 does, with a fill each draw
 bool mesh_ring_make() {
     void* unused = nullptr;
-    if (!create_buffer(kMeshRing, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false, mesh_ring, mesh_ring_mem,
-                       &unused))
+    if (!create_buffer(kMeshRing, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                      (dev.mesh_shader ? 0 : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT),
+                       false, mesh_ring, mesh_ring_mem, &unused))
         return false;
     VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpci.queueFamilyIndex = dev.queue_family;
@@ -9835,9 +9920,10 @@ bool mesh_ring_slot(uint32_t n, uint64_t* off, uint64_t* start) {
     mesh_ring_pos.store(mesh_ring_at, std::memory_order_relaxed);
     return true;
 }
-bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
+bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d, bool now = false) {
     mesh_conv_buf = VK_NULL_HANDLE;
     if (mesh_args_rewrite() || !d.mesh || !d.indirect) return false;
+    if (mesh_light && !dev.mesh_shader && !now) return false;   // (fallback_record does it, with the pass still open until then)
     const int mode = mesh_mode;
     // (longshot) Converted without mesh shaders too: the compute fallback dispatches the draw's workgroups from these records
     // (fallback_record: vkCmdDispatchIndirect from mesh_conv_buf), and leaves out an indirect mesh draw that has none. #1846
@@ -9907,6 +9993,12 @@ void mesh_conv_begin_recording() {
     // (HOS_AB=RX_VK_MESH_CONV=<v>: each recording converts one way whole)
     const int v = host && host->ab_value ? host->ab_value("RX_VK_MESH_CONV", env) : env;
     mesh_mode = std::clamp(v, 0, 2);
+    // (HOS_AB=RX_VK_MESH_LIGHT=0: each recording one way whole)
+    static const int light = env_int("RX_VK_MESH_LIGHT", kMeshLightDefault);
+    static const bool conditions = env_int("RX_VK_COND_LIGHT", kMeshLightDefault) != 0;
+    cond_light = host && host->ab_value ? host->ab_value("RX_VK_COND_LIGHT", conditions) != 0 : conditions;
+    barrier_begin_recording();
+    mesh_light = dev.mesh_shader ? 0 : std::clamp(host && host->ab_value ? host->ab_value("RX_VK_MESH_LIGHT", light) : light, 0, 2);
     mesh_batch.clear();
 }
 } // namespace
@@ -9966,6 +10058,9 @@ void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n
 /// (vk_replay.cpp's log) out[7]: draws converted one by one, from a batch, batches, draws in them, batch draws converted again
 /// after a write (dropped), after the ring came round (stale), draws converted for the compute fallback (a GPU without mesh
 /// shaders in use: of the ones one by one); since the last call
+void mesh_light_stats(int64_t out[6]) {
+    for (int i = 0; i < 3; i++) out[i] = st_mesh_light[i].exchange(0, std::memory_order_relaxed), out[3 + i] = st_cond_light[i].exchange(0, std::memory_order_relaxed);
+}
 void mesh_conv_stats(int64_t out[7]) {
     for (int i = 0; i < kMcCount; i++) out[i] = st_mc[i].exchange(0, std::memory_order_relaxed);
 }
@@ -10346,7 +10441,90 @@ void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
 }
 
 /// The dispatches of a mesh draw, outside any render pass, and the vertex count its graphics draw then covers.
-bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
+/// (Longshot Trinity) The dispatch a light mesh draw starts with (shaders/mesh_begin.comp), made at its first use. Null: not made
+VkPipeline mesh_begin_pipeline(VkPipelineLayout* out) {
+    static VkPipelineLayout layout = VK_NULL_HANDLE;
+    static const VkPipeline pipe = [] {
+        VkPipeline made = VK_NULL_HANDLE;
+        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};
+        VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+        if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout) != VK_SUCCESS) return made;
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        const auto spv = BUILTIN_SPV(MESH_BEGIN_COMP_SPV);
+        mi.codeSize = spv.size, mi.pCode = spv.code;
+        VkShaderModule m = VK_NULL_HANDLE;
+        {
+            IntelDriverGate gate;
+            if (guarded_shader_module(&mi, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
+        }
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+        ci.layout = layout;
+        if (!m || texture_compute_pipeline(ci, made) != VK_SUCCESS) made = VK_NULL_HANDLE;
+        if (m) vkDestroyShaderModule(dev.device, m, nullptr);
+        logf("vk: mesh draws' light steps (RX_VK_MESH_LIGHT) %s", made ? "ready" : "not made: as before");
+        return made;
+    }();
+    *out = layout;
+    return pipe;
+}
+/// One step before the next: compute, and its indirect arguments. RX_VK_MESH_LIGHT=2 names no writes: RADV throws the whole L2 cache
+/// away for them, which these buffers' writers and readers (shaders and, since GFX9, the command processor) all go through; the
+/// readers' own caches are emptied either way
+void mesh_step_done(VkCommandBuffer cmd) {
+    mesh_step_barrier(cmd, kMeshSteps, mesh_light >= 2 ? VK_ACCESS_2_NONE : VK_ACCESS_2_SHADER_WRITE_BIT,
+                      kMeshSteps | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, kMeshStepReads);
+}
+/// (Longshot Trinity v0.8.89, RX_VK_MESH_LIGHT=0: off) A mesh draw's start on the compute fallback without a drain of the GPU.
+/// Before: the pass ended, a full barrier, the arguments' copy, a full barrier, the header's fills, a full barrier, the task, a full
+/// barrier, the mesh, a full barrier, and the pass again. RADV takes a barrier from every stage as a wait for every pixel under
+/// way and a flush of the targets' caches, whatever waits for it: five a draw, 41 such draws a frame in Hyrule Field on a PS5 Pro.
+/// The steps need each other and nothing of the pixels, so each waits for the compute step before it (and the first for the
+/// vertices of the draw before, which read the same records), and the pass goes on where it was.
+/// Only where nothing but draw passes was recorded since the last full barrier: what a dispatch or a copy wrote, and pixels the
+/// steps could read, have the game's own barrier between, on pass_start_barrier's rule. Otherwise a full barrier first, once.
+/// This asks what the draw needs, with the pass still open, and records nothing. False: the old way
+struct LightSteps {
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    struct { uint64_t header, count, groups; } push{};
+    bool within = false;   // (the pass before the steps is the draw's own)
+    bool clean = false;    // (nothing was recorded since a full barrier when the steps began)
+};
+bool fallback_light_ready(VkCommandBuffer cmd, const FallbackBuffers& f, const DrawArgs& d, const Targets& at, LightSteps& l) {
+    if (!mesh_light || Shader::Backend::SPIRV::MeshFallbackCounters() || Shader::Backend::SPIRV::mesh_fallback_global_attributes) return false;
+    l.pipe = mesh_begin_pipeline(&l.layout);
+    if (!l.pipe) return false;
+    l.push = {f.records_address, 0, 0};
+    if (d.indirect) {
+        const uint32_t word = mesh_count_word();
+        const BufferRef args = gpu_buffer_bind(d.indirect, 4 * (word + 1), false);
+        const uint64_t base = args ? fallback_buffer_address(args.buffer) : 0;
+        uint64_t off = 0, start = 0;
+        if (!base || !mesh_ring_slot(1, &off, &start)) return false;
+        static const uint64_t ring = fallback_buffer_address(mesh_ring);
+        if (!ring) return false;
+        l.push.count = base + args.offset + 4 * word, l.push.groups = ring + off;
+        mesh_conv_buf = mesh_ring, mesh_conv_off = off;
+    }
+    l.within = pass_resume_note(cmd) && pass_resumes(cmd, at, 0);   // (now: with the pass open, or right after a condition's step)
+    return true;
+}
+/// The first step, the pass ended: the header and an indirect draw's count (shaders/mesh_begin.comp)
+void fallback_light_begin(VkCommandBuffer cmd, LightSteps& l) {
+    l.clean = barrier_clean(cmd);
+    if (!l.clean && (!l.within || barrier_other_work(cmd))) full_barrier(cmd, "barrier (before a mesh draw's steps)"), l.clean = true;
+    st_mesh_light[l.clean ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+    // (the records: the draw before has read them)
+    mesh_step_barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, 0, kMeshSteps, kMeshStepReads);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, l.pipe);
+    vkCmdPushConstants(cmd, l.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof l.push, &l.push);
+    bound().push_valid = false;   // (the program's own constants are pushed again)
+    vkCmdDispatch(cmd, 1, 1, 1);
+    mesh_step_done(cmd);
+}
+bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d, const Targets& at) {
     if (d.count_addr) {   // (more than one draw in the records: each its own dispatch, not one)
         static std::atomic<int> told{0};
         if (told++ < 2) logf("vk: fallback: a mesh draw with a count buffer is left out (issue 640)");
@@ -10365,40 +10543,50 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     fallback_payload_address = f->payload_address;
     fallback_records_address = f->records_address;
     const uint32_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+    LightSteps steps;
+    const bool light = fallback_light_ready(cmd, *f, d, at, steps);
+    if (!light) {
+        st_mesh_light[2].fetch_add(1, std::memory_order_relaxed);
+        if (d.indirect && mesh_light) mesh_indirect_convert(cmd, d, true);   // (put off at the draw's start)
+    }
     end_pass(cmd);
     // (RX_VK_PASS_TIMING: the fills, barriers and dispatches below as one span of their own, "fallback prog <key>", not glue
     // between the spans; its barriers are in it, not among the "barrier" spans. After end_pass, which closes the pass's span)
     char label[32] = "";
     if (gprof_on()) snprintf(label, sizeof label, "fallback prog %016llx", (unsigned long long)p.key);
     GprofSpan span(cmd, label);
-    // (the shared pair: the last fallback draw on it, of any program of this thread, has read it before it is reset)
-    full_barrier(cmd);
     const uint32_t groups{(uint32_t)std::clamp(d.groups[0], 0, (int)capacity)};
-    // (the records' header: the draw's command with no vertices and one instance, the allocator at 0, and the mesh dispatch
-    // with no workgroups, its y and z 1. The records past it need nothing: the draw reaches only those taken this time; nor
-    // the payload buffer: the mesh dispatch reads only the map entries and payloads its task wrote. Fills that do not overlap:
-    // two over the same bytes have no order between them without a barrier)
-    static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 8);
-    vkCmdFillBuffer(cmd, f->records, 0, 4, 0);    // (vertexCount)
-    vkCmdFillBuffer(cmd, f->records, 4, 4, 1);    // (instanceCount)
-    vkCmdFillBuffer(cmd, f->records, 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)
-    vkCmdFillBuffer(cmd, f->records, 24, 8, 1);   // (the dispatch's y and z)
-    // (the attribute regions' pool, mma_layout.h mesh_fallback_global_attributes: its ticket counter at 0 and every slot free for
-    // the first generation. The draw before handed every slot back, but a wait that gave up may not have: each draw starts clean.
-    // Here, between the barrier after the draw before and the one before this draw's stages: after the stages, with no barrier
-    // between, the clear could land while the mesh stage still takes and hands back slots)
-    if (f->records_bytes >= Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET + Shader::Backend::SPIRV::MESH_FALLBACK_POOL_BYTES)
-        vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET,
-                        Shader::Backend::SPIRV::MESH_FALLBACK_POOL_HEADER_BYTES, 0);
-    // (the shared warp's and the pool's counters past the records, emit_spirv.h WARP_COUNTER_*: at zero once, when the buffer
-    // is first used; from then on they only grow)
-    if (Shader::Backend::SPIRV::MeshFallbackCounters() && !f->warp_counters_cleared &&
-        f->records_bytes >= Shader::Backend::SPIRV::MeshFallbackRecordsBytes() + Shader::Backend::SPIRV::WARP_COUNTER_BYTES) {
-        vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MeshFallbackRecordsBytes(), Shader::Backend::SPIRV::WARP_COUNTER_BYTES, 0);
-        f->warp_counters_cleared = true;
-    }
     fallback_draw_records = f->records;
-    full_barrier(cmd);
+    if (light) {
+        fallback_light_begin(cmd, steps);
+    } else {
+        // (the shared pair: the last fallback draw on it, of any program of this thread, has read it before it is reset)
+        full_barrier(cmd);
+        // (the records' header: the draw's command with no vertices and one instance, the allocator at 0, and the mesh dispatch
+        // with no workgroups, its y and z 1. The records past it need nothing: the draw reaches only those taken this time; nor
+        // the payload buffer: the mesh dispatch reads only the map entries and payloads its task wrote. Fills that do not overlap:
+        // two over the same bytes have no order between them without a barrier)
+        static_assert(Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD == 5 && Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS == 8);
+        vkCmdFillBuffer(cmd, f->records, 0, 4, 0);    // (vertexCount)
+        vkCmdFillBuffer(cmd, f->records, 4, 4, 1);    // (instanceCount)
+        vkCmdFillBuffer(cmd, f->records, 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)
+        vkCmdFillBuffer(cmd, f->records, 24, 8, 1);   // (the dispatch's y and z)
+        // (the attribute regions' pool, mma_layout.h mesh_fallback_global_attributes: its ticket counter at 0 and every slot free for
+        // the first generation. The draw before handed every slot back, but a wait that gave up may not have: each draw starts clean.
+        // Here, between the barrier after the draw before and the one before this draw's stages: after the stages, with no barrier
+        // between, the clear could land while the mesh stage still takes and hands back slots)
+        if (f->records_bytes >= Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET + Shader::Backend::SPIRV::MESH_FALLBACK_POOL_BYTES)
+            vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET,
+                            Shader::Backend::SPIRV::MESH_FALLBACK_POOL_HEADER_BYTES, 0);
+        // (the shared warp's and the pool's counters past the records, emit_spirv.h WARP_COUNTER_*: at zero once, when the buffer
+        // is first used; from then on they only grow)
+        if (Shader::Backend::SPIRV::MeshFallbackCounters() && !f->warp_counters_cleared &&
+            f->records_bytes >= Shader::Backend::SPIRV::MeshFallbackRecordsBytes() + Shader::Backend::SPIRV::WARP_COUNTER_BYTES) {
+            vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MeshFallbackRecordsBytes(), Shader::Backend::SPIRV::WARP_COUNTER_BYTES, 0);
+            f->warp_counters_cleared = true;
+        }
+        full_barrier(cmd);
+    }
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
     push_constants(cmd, p, nullptr, d.first_task);
     size_t stages[2] = {p.stages.size(), p.stages.size()};
@@ -10433,12 +10621,15 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     };
     if (p.fallback_task) {
         if (!send(stages[0], false)) return false;
-        full_barrier(cmd);
+        if (light) mesh_step_done(cmd);
+        else full_barrier(cmd);
         if (!send(stages[1], true)) return false;
     } else {
         if (!send(stages[0], true)) return false;
     }
-    full_barrier(cmd);   // (the records and the draw's command, which the draw reads as indirect arguments)
+    // (the records and the draw's command, which the draw reads as indirect arguments)
+    if (light) light_steps_end(cmd, steps.clean);
+    else full_barrier(cmd);
     fallback_warp_counters(cmd, *f);
     return true;
 }
@@ -11442,8 +11633,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     bool depth_fb = false;
     if (at.depth) {
-        const bool open_ro = ps.open && ps.depth == at.depth_view &&
-                             ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        const bool open_ro = (ps.open && ps.depth == at.depth_view &&
+                              ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) ||
+                             (!ps.open && pass_resume_live(cmd) && pass_resume.depth == at.depth_view &&
+                              pass_resume.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         at.depth_layout = depth_attachment_layout((samples & (1u << 8)) != 0, (writes & (1u << 8)) != 0, open_ro);
         depth_fb = at.depth_layout == VK_IMAGE_LAYOUT_GENERAL;
         if (depth_fb) {
@@ -11527,7 +11720,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (mesh_batch.live() && writes_memory(p)) mesh_batch_drop();
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
     if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
-    if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {
+    if (p.fallback && d.mesh && !fallback_record(cmd, p, d, at)) {
         if (fallback_role == FallbackRole::Colour && p.compute_state.load(std::memory_order_acquire) == 1)
             fallback_list_hold(d.indirect, true);
         SKIP_HERE();

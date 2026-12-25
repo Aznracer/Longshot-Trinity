@@ -43,7 +43,7 @@ def opened_between(body, name, span, first, what):
 def main():
     draw = DRAW.read_text(encoding="utf-8")
 
-    record = block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {")
+    record = block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d, const Targets& at) {")
     if '"fallback prog %016llx"' not in record:
         raise SystemExit("fallback_record: its span is not labelled \"fallback prog <key>\" (kind \"fallback\")")
     opened_between(record, "fallback_record", FALLBACK_SPAN, "full_barrier(cmd);", "its fills, barriers and dispatches")
@@ -53,7 +53,7 @@ def main():
     if "begin_pass(" in record:
         raise SystemExit("fallback_record begins a pass inside its span: the pass would go untimed")
 
-    convert = block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {")
+    convert = block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d, bool now = false) {")
     opened_between(convert, "mesh_indirect_convert", 'GprofSpan gp(cmd, "meshconv ', "vkCmdPipelineBarrier2(",
                    "its copies and barriers")
     if "begin_pass(" in convert:

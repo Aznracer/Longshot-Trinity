@@ -137,16 +137,18 @@ def check_sources():
         bad.append("vk_work.h's vkCmd* macros changed: only there %s, only here %s (say here which count each new one is)"
                    % (unsorted, sorted((DRAW_PASS | OTHER_WORK) - set(macros))))
     for f, body in macros.items():
-        count = "note_work" if f in DRAW_PASS else "note_other_work" if f in OTHER_WORK else None
+        count = "note_work" if f in DRAW_PASS else "note_dispatch" if f in ("vkCmdDispatch", "vkCmdDispatchIndirect") else \
+            "note_other_work" if f in OTHER_WORK else None
         # (the count, then the diagnostics' call count and GPU profile glue span, which record nothing, then the recorder's
         # packer, vk_recorder.h rx_*: the driver's call, now or deferred in order)
-        shape = re.fullmatch(r"\((?:::mkwvk::(note_work|note_other_work)\(\), )?(?:::mkwvk::call_count\(::mkwvk::CK_\w+\), )?"
+        shape = re.fullmatch(r"\((?:::mkwvk::(note_work|note_other_work|note_dispatch)\(\), )?(?:::mkwvk::call_count\(::mkwvk::CK_\w+\), )?"
                              r"(?:MKWVK_GLUE\(\"%s\", __VA_ARGS__\), )?::mkwvk::rec::rx_%s\(__VA_ARGS__\)\)" % (f, f), body.strip())
         if not shape or shape.group(1) != count:
             bad.append("vk_work.h: %s is not counted as %s, then the driver's call: %s" % (f, count or "nothing", body))
     for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
-                 "inline void note_work() { work_epoch++; }",
-                 "inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }"):
+                 "inline void note_work() { work_epoch++, beside_dispatch_since_barrier = true; }",
+                 "inline void note_dispatch() { work_epoch++, other_work_since_barrier = true; }",
+                 "inline void note_other_work() { work_epoch++, other_work_since_barrier = beside_dispatch_since_barrier = true; }"):
         if want not in work:
             bad.append("vk_work.h: not found: " + want)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
@@ -411,7 +413,7 @@ BROKEN = [
      "if (always_full || cmd != last_barrier_cmd ||"),
     ("another command buffer trusted", "other_work_since_barrier || cmd != last_barrier_cmd || work_epoch",
      "other_work_since_barrier || work_epoch"),
-    ("a dispatch counted as a draw pass's work", "#define vkCmdDispatch(...) (::mkwvk::note_other_work(),",
+    ("a dispatch counted as a draw pass's work", "#define vkCmdDispatch(...) (::mkwvk::note_dispatch(),",
      "#define vkCmdDispatch(...) (::mkwvk::note_work(),"),
     ("the full barrier not clearing the other work", "    other_work_since_barrier = false;\n", "\n"),
     ("the counts shared between threads", "thread_local bool other_work_since_barrier", "bool other_work_since_barrier"),

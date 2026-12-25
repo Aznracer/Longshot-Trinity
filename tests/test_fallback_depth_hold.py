@@ -71,7 +71,7 @@ int main() {
 
 STEPS = [  # draw(): hold depth, then hold colour only for a failed record whose compute build is still running
     "if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();",
-    "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {",
+    "if (p.fallback && d.mesh && !fallback_record(cmd, p, d, at)) {",
     "if (fallback_role == FallbackRole::Colour && p.compute_state.load(std::memory_order_acquire) == 1)",
     "fallback_list_hold(d.indirect, true);",
     "if (fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);",

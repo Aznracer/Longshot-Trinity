@@ -36,6 +36,7 @@ static Sentinel g_sentinel __attribute__((init_priority(101)));
 namespace mkwvk {
 thread_local uint64_t work_epoch = 0;   // (vk_work.h's counts, as vk_texture.cpp defines them)
 thread_local bool other_work_since_barrier = true;
+thread_local bool beside_dispatch_since_barrier = true;
 bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
 GprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}
 GprofGlue::~GprofGlue() {}

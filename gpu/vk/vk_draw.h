@@ -104,6 +104,9 @@ bool mesh_conv_batching();
 int mesh_conv_mode();
 void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n);
 void mesh_conv_stats(int64_t out[7]);
+/// (Longshot Trinity, RX_VK_MESH_LIGHT) mesh draws on the compute fallback since the last call: in the middle of a pass with no
+/// drain, after one barrier, and the old way; and the same of the render conditions on the GPU (RX_VK_COND_LIGHT)
+void mesh_light_stats(int64_t out[6]);
 /// indirect: the workgroup counts' GPU address (x, y, z unused)
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect);
 void draw_stats(int64_t* draws, int64_t* skipped, int64_t* dispatches, int64_t* pipelines);

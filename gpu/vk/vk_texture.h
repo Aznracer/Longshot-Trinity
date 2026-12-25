@@ -284,6 +284,16 @@ inline bool is_depth_texture(const Texture* t) {
 void texture_transition_layout(VkCommandBuffer cmd, Texture* tex, VkImageLayout target, bool discard = false);
 /// Full barriers recorded and left out (RX_VK_BARRIER_DEDUPE_OFF=1: none), since the start
 void barrier_stats(int64_t* made, int64_t* left_out);
+/// (Longshot Trinity) This thread's barriers at a recording's start (RX_VK_COMPUTE_BARRIER), and the log line of what they were for
+void barrier_begin_recording();
+void barrier_reasons_log(double frames);
+/// (Longshot Trinity, vk_draw.cpp fallback_light_begin) What a chain of compute steps with its own barriers needs of
+/// full_barrier's state. Clean: nothing recorded on cmd since the last full barrier. Other work: something but draw passes
+/// was, or the last full barrier was on another command buffer. Done: the chain's writes are visible to all that comes after
+/// it, so it counts as no work: clean stays clean, and the next draw pass has only the passes before the chain to wait for
+bool barrier_clean(VkCommandBuffer cmd);
+bool barrier_other_work(VkCommandBuffer cmd);
+void barrier_chain_done(VkCommandBuffer cmd, bool was_clean);
 /// (longshot) Set around a draw's sampled-texture lookups (vk_draw.cpp): a new ASTC texture there may wait for a later frame
 /// once this frame's uploads passed their budget (texture_touch). Never for compute: a dispatch may bake what it reads once
 extern thread_local bool upload_defer_ok;

@@ -5549,6 +5549,16 @@ void log_frame_stats() {
                  mesh_conv_mode(), mc[0] / 120.0, mc[1] / 120.0, mc[2] / 120.0, mc[3] / 120.0, mc[4] / 120.0, mc[5] / 120.0,
                  mc[6] / 120.0, stops[mesh_conv::kStopBarrier] / 120.0, stops[mesh_conv::kStopOp] / 120.0,
                  stops[mesh_conv::kStopEnd] / 120.0, stops[mesh_conv::kStopFull] / 120.0, cut.empty() ? " none" : cut.c_str());
+            static int reasons;
+            if (++reasons % 5 == 0) barrier_reasons_log(600.0);
+            int64_t light[6];
+            mesh_light_stats(light);
+            if (light[3] + light[4] + light[5])
+                logf("vk: a frame: render conditions on the GPU (RX_VK_COND_LIGHT): %.1f within their pass and no drain, %.1f after one "
+                     "barrier, %.1f with two drains", light[3] / 120.0, light[4] / 120.0, light[5] / 120.0);
+            if (light[0] + light[1] + light[2])
+                logf("vk: a frame: mesh draws by compute (RX_VK_MESH_LIGHT): %.1f within their pass and no drain, %.1f after one barrier, "
+                     "%.1f with a drain at each step", light[0] / 120.0, light[1] / 120.0, light[2] / 120.0);
             if (st_mc_frames[0] + st_mc_frames[1] + st_mc_frames[2]) {
                 char b[3][64];
                 for (int m = 0; m < 3; m++)

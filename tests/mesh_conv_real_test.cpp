@@ -84,6 +84,22 @@ template<class... T> void logf(const char*, T...) {}
 enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };   // (vk_internal.h's)
 template<class... T> void logf_at(int, const char*, T...) {}
 
+// (RX_VK_MESH_LIGHT, tests/test_mesh_light.py: its own steps are run there. Here it is off, and then on with the steps refused: the
+// draw's conversion, put off, must still be made)
+struct Targets {};
+struct LightSteps { bool clean = false; };
+int mesh_light = 0;
+std::atomic<int64_t> st_mesh_light[3];
+bool light_ready = false;
+int light_begun = 0, light_ended = 0;
+bool fallback_light_ready(VkCommandBuffer, const FallbackBuffers&, const DrawArgs&, const Targets&, LightSteps&) {
+    if (mesh_light && light_ready) mesh_conv_buf = mesh_ring, mesh_conv_off = 96;
+    return mesh_light && light_ready;
+}
+void fallback_light_begin(VkCommandBuffer, LightSteps&) { light_begun++; }
+void light_steps_end(VkCommandBuffer, bool) { light_ended++; }
+void mesh_step_done(VkCommandBuffer) {}
+
 #include "mesh_conv_real.inc"
 
 int main() {
@@ -96,6 +112,13 @@ int main() {
     assert(copies[0].srcOffset == 16 && copies[0].dstOffset == 48 && copies[0].size == 4);
     assert(copies[1].srcOffset == 24 && copies[1].dstOffset == 60 && copies[1].size == 4);
     assert(mesh_conv_buf == mesh_ring && mesh_conv_off == 48);
-    assert(fallback_record(cmd, p, d));
+    assert(fallback_record(cmd, p, d, {}));
     assert(dispatch_buf == mesh_ring && dispatch_off == 48);
+    mesh_light = 1, dispatch_buf = dispatch_off = 0, copies.clear();
+    assert(!mesh_indirect_convert(cmd, d) && copies.empty() && !mesh_conv_buf);   // (at the draw's start: put off)
+    assert(fallback_record(cmd, p, d, {}));
+    assert(copies.size() == 2 && dispatch_buf == mesh_ring && dispatch_off == 48 && !light_begun && !light_ended);
+    light_ready = true, copies.clear();
+    assert(!mesh_indirect_convert(cmd, d) && fallback_record(cmd, p, d, {}));
+    assert(copies.empty() && dispatch_buf == mesh_ring && dispatch_off == 96 && light_begun == 1 && light_ended == 1);
 }

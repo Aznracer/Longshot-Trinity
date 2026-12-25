@@ -104,7 +104,7 @@ def source_checks(src):
     make = block(draw, "bool mesh_ring_make() {")
     if "vkCmdFillBuffer(c, mesh_ring, 0, VK_WHOLE_SIZE, 1u);" not in make or "vkWaitForFences" not in make:
         fail("vk_draw.cpp mesh_ring_make: the ring is not filled with 1s and waited for")
-    conv = block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {")
+    conv = block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d, bool now = false) {")
     if "mesh_batch.take(cmd, d.op)" not in conv or "mesh_conv::still_holds(" not in conv or \
             "mesh_conv::take(" not in block(draw, "bool mesh_ring_slot("):
         fail("vk_draw.cpp: a draw's slot is not taken from the batch with its checks, or not from mesh_conv::take")
@@ -156,8 +156,8 @@ def main():
         tmp = Path(folder)
         draw = (src / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
         (tmp / "mesh_conv_real.inc").write_text(
-            block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {") + "\n" +
-            block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {") + "\n",
+            block(draw, "bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d, bool now = false) {") + "\n" +
+            block(draw, "bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d, const Targets& at) {") + "\n",
             encoding="utf-8")
         real_exe = tmp / ("mesh_conv_real.exe" if os.name == "nt" else "mesh_conv_real")
         real_cmd = [cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",

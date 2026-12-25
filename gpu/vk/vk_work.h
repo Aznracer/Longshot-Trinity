@@ -19,8 +19,12 @@ extern thread_local uint64_t work_epoch;   // (vk_texture.cpp)
 /// copy, a fill or update, a blit or resolve, a clear of a whole image, a query pool's results copied. Draws, the passes'
 /// begins and ends, their attachments' clears and queries are the draw passes' own
 extern thread_local bool other_work_since_barrier;
-inline void note_work() { work_epoch++; }
-inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }
+/// (Longshot Trinity, vk_texture.cpp full_barrier) anything but dispatches recorded since then: a draw, a pass's begin or end, a copy,
+/// a barrier made by hand
+extern thread_local bool beside_dispatch_since_barrier;
+inline void note_work() { work_epoch++, beside_dispatch_since_barrier = true; }
+inline void note_other_work() { work_epoch++, other_work_since_barrier = beside_dispatch_since_barrier = true; }
+inline void note_dispatch() { work_epoch++, other_work_since_barrier = true; }
 /// (vk_gprof.cpp, RX_VK_PASS_TIMING=3: diag) A command recorded outside every named span of the GPU profile is timed as a
 /// span of its own, "glue: <command>", from its recording to the end of the statement: what the profile's spans leave out
 /// (the time between them) by what was recorded there. Nothing when the level is lower: one load of a static
@@ -51,8 +55,8 @@ struct GprofGlue {
 #define vkCmdDrawMeshTasksEXT(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksEXT(__VA_ARGS__))
 #define vkCmdDrawMeshTasksIndirectEXT(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksIndirectEXT(__VA_ARGS__))
 #define vkCmdDrawMeshTasksIndirectCountEXT(...) (::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdDrawMeshTasksIndirectCountEXT(__VA_ARGS__))
-#define vkCmdDispatch(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdDispatch", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatch(__VA_ARGS__))
-#define vkCmdDispatchIndirect(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdDispatchIndirect", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatchIndirect(__VA_ARGS__))
+#define vkCmdDispatch(...) (::mkwvk::note_dispatch(), MKWVK_GLUE("vkCmdDispatch", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatch(__VA_ARGS__))
+#define vkCmdDispatchIndirect(...) (::mkwvk::note_dispatch(), MKWVK_GLUE("vkCmdDispatchIndirect", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdDispatchIndirect(__VA_ARGS__))
 #define vkCmdCopyBuffer(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyBuffer(__VA_ARGS__))
 #define vkCmdCopyBufferToImage(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyBufferToImage", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyBufferToImage(__VA_ARGS__))
 #define vkCmdCopyImageToBuffer(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyImageToBuffer", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdCopyImageToBuffer(__VA_ARGS__))

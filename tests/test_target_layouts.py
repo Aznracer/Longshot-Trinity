@@ -475,6 +475,8 @@ static void vkCmdClearAttachments(VkCommandBuffer, uint32_t n, const VkClearAtta
         clear_atts.push_back({a[i].aspectMask, a[i].clearValue.depthStencil, cr->rect});
 }
 
+static bool pass_resumes(VkCommandBuffer, const Targets&, VkImageAspectFlags) { return false; }   // (tests/test_mesh_light.py)
+struct PassResume { uint16_t sampled_targets = 0, sampled_alone = 0, written = 0; int draws = 0; } pass_resume;
 ''' + helper_src + "\n" + begin_src + "\n" + clear_src + r'''
 
 static void reset_log() {
@@ -840,7 +842,7 @@ def check_auxiliary_depth_sites() -> list[str]:
     if "cb.desc.valid = false;" not in draw_fn:
         bad.append("vk_draw.cpp draw() does not invalidate cb.desc before SKIP_HERE() when !same_desc")
     fb_dist = draw_fn.find("if (depth_fb || prev_depth_fb) descriptors_disturbed();")
-    fb_rec = draw_fn.find("fallback_record(cmd, p, d)")
+    fb_rec = draw_fn.find("fallback_record(cmd, p, d, at)")
     if fb_dist < 0 or fb_rec < 0 or fb_dist > fb_rec:
         bad.append("vk_draw.cpp draw() must call descriptors_disturbed() on depth_fb toggle before fallback_record()")
 

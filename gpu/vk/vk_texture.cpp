@@ -4719,7 +4719,31 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 
 thread_local uint64_t work_epoch = 0;   // (vk_work.h: the recording thread's own)
 thread_local bool other_work_since_barrier = true;   // (vk_work.h; true at the start: nothing known)
+thread_local bool beside_dispatch_since_barrier = true;
 namespace {
+#ifdef __PROSPERO__
+constexpr int kComputeBarrierDefault = 1;
+#else
+constexpr int kComputeBarrierDefault = 0;
+#endif
+thread_local bool compute_barriers = false;   // (this recording's RX_VK_COMPUTE_BARRIER)
+/// (Longshot Trinity) The full barriers by what they were for (full_barrier's why, by the literal's address), and by what they had
+/// to wait for: dispatches alone, draw passes alone, or both or copies. GPU time on a PS5 Pro went with their number (R2 0.90 over 34
+/// minutes, 0.014 ms each, ~930 a frame in the slow places), so the log says whose they are
+struct BarrierReason {
+    std::atomic<const char*> why{nullptr};
+    std::atomic<int64_t> n[3]{};
+};
+BarrierReason barrier_reasons[48];
+void barrier_reason_note(const char* why, int waits) {
+    for (BarrierReason& r : barrier_reasons) {
+        const char* have = r.why.load(std::memory_order_relaxed);
+        if (!have && r.why.compare_exchange_strong(have, why, std::memory_order_relaxed)) have = why;
+        if (have != why) continue;
+        r.n[waits].fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+}
 thread_local uint64_t last_barrier_epoch = 0;
 std::atomic<int64_t> st_barriers_made{0}, st_barriers_left_out{0};
 } // namespace
@@ -4739,16 +4763,62 @@ void full_barrier(VkCommandBuffer cmd, const char* why) {
     }
     st_barriers_made.fetch_add(1, std::memory_order_relaxed);
     GprofSpan gp(cmd, why);   // (RX_VK_PASS_TIMING: what a barrier costs the GPU that has nothing left to wait for)
+    const bool known = cmd == last_barrier_cmd, dispatches = known && !beside_dispatch_since_barrier;
+    barrier_reason_note(why, dispatches ? 0 : known && !other_work_since_barrier ? 1 : 2);
     VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    // (Longshot Trinity, RX_VK_COMPUTE_BARRIER) Only dispatches since the last full barrier: only they are waited for, and the
+    // targets' caches, which that barrier emptied and no pass has filled since, are not flushed and waited for again. RADV does both
+    // whenever a barrier's stages name everything, or its accesses the attachments
+    if (compute_barriers && dispatches) {
+        b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_UNIFORM_READ_BIT |
+                          VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+                          VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        if (dev.conditional_rendering) b.dstAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
     VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     d.memoryBarrierCount = 1;
     d.pMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &d);
     last_barrier_cmd = cmd, last_barrier_epoch = work_epoch;
+    other_work_since_barrier = beside_dispatch_since_barrier = false;
+}
+void barrier_begin_recording() {
+    static const bool on = env_int("RX_VK_COMPUTE_BARRIER", kComputeBarrierDefault) != 0;
+    compute_barriers = host && host->ab_value ? host->ab_value("RX_VK_COMPUTE_BARRIER", on) != 0 : on;
+}
+void barrier_reasons_log(double frames) {
+    static int64_t last[std::size(barrier_reasons)][3];
+    struct Row { const char* why; double n[3], all; };
+    std::vector<Row> rows;
+    for (size_t i = 0; i < std::size(barrier_reasons); i++) {
+        Row r{barrier_reasons[i].why.load(std::memory_order_relaxed), {}, 0};
+        if (!r.why) break;
+        for (int k = 0; k < 3; k++) {
+            const int64_t n = barrier_reasons[i].n[k].load(std::memory_order_relaxed);
+            r.n[k] = (n - last[i][k]) / frames, r.all += r.n[k], last[i][k] = n;
+        }
+        if (r.all >= 0.5) rows.push_back(r);
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.all > b.all; });
+    std::string s;
+    for (const Row& r : rows) {
+        char b[160];
+        snprintf(b, sizeof b, " %s %.0f (%.0f/%.0f/%.0f);", r.why, r.all, r.n[0], r.n[1], r.n[2]);
+        s += b;
+    }
+    logf("vk: a frame: full barriers by reason (after dispatches alone/draws alone/both or copies):%s", s.c_str());
+}
+bool barrier_clean(VkCommandBuffer cmd) { return cmd == last_barrier_cmd && work_epoch == last_barrier_epoch; }
+bool barrier_other_work(VkCommandBuffer cmd) { return cmd != last_barrier_cmd || other_work_since_barrier; }
+void barrier_chain_done(VkCommandBuffer cmd, bool was_clean) {
+    if (cmd != last_barrier_cmd) return;   // (the chain began with a full barrier on cmd, or cmd's last one: never here)
     other_work_since_barrier = false;
+    if (was_clean) last_barrier_epoch = work_epoch, beside_dispatch_since_barrier = false;
 }
 // (Longshot Trinity) A depth target's twin: a colour texture of 4 bytes a texel at the same storage, the same size, one level
 // and layer, which the game samples to read the depth as numbers (Hyrule Field's sky: a 640 x 360 D32F target drawn, its memory

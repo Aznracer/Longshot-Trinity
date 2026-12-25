@@ -1,11 +1,10 @@
-# v0.8.88
-**New since v0.8.87**
-- Bringing your save is easier: press **Import a save** in the builder (it finds emulator saves on your computer, or takes a folder or a .zip), or copy the save into `/data/longshottrinity/import-save` on the PS5. The game takes it in at its next start and keeps your old save
-- **Back up my saves** in the builder copies the saves from the PS5 to your computer
-- Fixed: **Send to PS5** in the builder stopped at the first file in a folder. Now it sends the whole title folder
-- Fixed: the game could close after the Trial of the Hero of Time with a very full pouch, before the win was saved (from PC Longshot)
-- Fixed: preparing shaders on a slow computer or disk could be stopped as if the graphics driver were stuck (from PC Longshot)
-- For Lossless Scaling frame generation, put your own `Lossless.dll` in `/data/longshottrinity/lossless/`, then choose it under **Frame generation by** in the menu. It isn't included
+# v0.8.89
+**New since v0.8.88**
+- Less waiting on the graphics chip, most of all in Hyrule Field. In the slow places it was made to stop and finish everything about 930 times a frame. Three causes of that are gone or lighter:
+  - each patch of grass or leaves, up to five times each (`RX_VK_MESH_LIGHT=0` in `longshot_env.txt` goes back to the old way)
+  - each check of whether something should be drawn, three times each (`RX_VK_COND_LIGHT=0`)
+  - waits where only compute work came before (`RX_VK_COMPUTE_BARRIER=0`)
+- The README has the Trinity picture, and what each version brought with its frame rates
 
 **Upgrading from v0.8.84 or later**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
