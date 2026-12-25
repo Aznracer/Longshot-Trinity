@@ -41,6 +41,7 @@ static bool create_device_buffer(uint64_t, int, VkBuffer& b, VmaAllocation&) { b
 static void logf(const char*, ...) {}
 static void texture_transition_layout(VkCommandBuffer, Texture*, VkImageLayout) {}
 static std::string rec;
+static uint64_t frame_no = 5;
 static void full_barrier(VkCommandBuffer, const char*) { rec += 'b'; }
 static uint32_t from_w, to_w;
 static void vkCmdCopyImageToBuffer(VkCommandBuffer, VkImage, VkImageLayout, VkBuffer, uint32_t, const VkBufferImageCopy* c) { rec += 'r', from_w = c->imageExtent.width; }
@@ -78,6 +79,21 @@ int main() {
     CHECK(!again.copies);
     depth_twin_read(c, 0x1000);
     CHECK(again.copies == 1 && !depth_twin_pending(&again));
+    // (v0.8.92) the lights' shadow maps drawn between the barrier and that read do not push it out, nor cost a copy or a lookup
+    Texture lights[20];
+    drop(&again), depth_twin_note(&depth, 0, 0), depth_twin_flush(c);
+    for (int i = 0; i < 20; i++)
+        lights[i] = Texture{100u + i, 0x10000u + 0x100u * i, 384, 384, 1, 1, 1, VK_FORMAT_D32_SFLOAT}, add(&lights[i]),
+        depth_twin_note(&lights[i], 0, 0), depth_twin_flush(c);
+    Texture third{7, 0x1000, 640, 360, 1, 1, 1, VK_FORMAT_R16G16_UINT, 0x14};
+    add(&third);
+    depth_twin_flush(c);
+    CHECK(!third.copies && depth_twin_pending(&third));   // (looked for once, at its own barrier: the read sees to it)
+    depth_twin_read(c, 0x1000);
+    CHECK(third.copies == 1 && !depth_twin_pending(&third));
+    depth_twin_note(&depth, 0, 0), depth_twin_flush(c);
+    CHECK(third.copies == 2);   // (drawn anew: at the barrier again)
+    drop(&third), add(&again);
     // the depth target gone before its copy, a big one, another level: nothing
     depth_twin_note(&depth, 0, 0), drop(&depth), depth_twin_flush(c);
     CHECK(again.copies == 1 && !depth_twin_pending(&again));
@@ -108,6 +124,13 @@ def main():
         raise SystemExit("FAIL: end_pass does not note the depth it drew")
     if draw.count("depth_twin_read(cmd, twin_to_read), twin_to_read = 0;") != 2:
         raise SystemExit("FAIL: a draw or a dispatch does not have the depth copied before it reads it")
+    # (v0.8.92: every way a descriptor's texture is found asks, the memo's hits and misses too; v0.8.90 asked in the last alone)
+    build = block(draw, "void build_descriptors(const NvnState& s, const Program& p) {")
+    if build.count("twin_to_read = ") != 4 or build.count("depth_twin_pending(") != 4:
+        raise SystemExit("FAIL: a texture bound without a look at its depth still to be copied")
+    memo = between(build, "if (tm_mode == 1 && !is_table) {", "uint32_t prev_handle = 0;")
+    if not 0 < memo.find("depth_twin_pending(hr.sampled_tex)") < memo.find("texture_view_of(handle, vt, ViewUse::Sample") < memo.find("depth_twin_pending(tex)"):
+        raise SystemExit("FAIL: the descriptors' memo binds a depth's twin as it is")
     barrier = between(replay, "        case NOP_BARRIER: {", "        // ---- work ----")
     if not 0 <= barrier.find("end_pass(cmd);") < barrier.find("depth_twin_flush(cmd);") < barrier.find("game_fragment_barrier(cmd, bits)"):
         raise SystemExit("FAIL: the game's barrier does not copy the depths drawn before it")

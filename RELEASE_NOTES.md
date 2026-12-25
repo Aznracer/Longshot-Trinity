@@ -1,6 +1,7 @@
-# v0.8.91
+# v0.8.92
 **New since v0.8.90**
-- Memory that sat unused inside the game's heap goes back to the console: more room before the game has to close itself, above all around warps (`HOS_PS5_HEAP_GIVE=0` in `longshot_env.txt` for the old way)
+- The short black flickers on far rocks in Hyrule Field, mostly when Epona dashes: the first frame after the game moves its picture buffers read a small depth picture before anything was in it
+- About 530 MB that sat unused inside the game's heap goes back to the console: more room before the game has to close itself, above all around warps (`HOS_PS5_HEAP_GIVE=0` in `longshot_env.txt` for the old way)
 - For testing: `RX_VK_FLICKER_LOG=1` finds a part of the picture that goes black for one frame, tells the log what that frame did, and saves pictures of it in `flicker/`
 
 **Upgrading from v0.8.84 or later**

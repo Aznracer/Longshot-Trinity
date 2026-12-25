@@ -4861,12 +4861,14 @@ bool twin_depth(const Texture* d) {
            (uint64_t)d->width * d->height * 4 <= kTwinBytes;
 }
 // (the depth targets drawn since their twin's last copy: by storage and id, a texture may go before its copy. The last few: a frame
-// has one or two of this size)
+// has one or two with a twin, and the lights' shadow maps, which have none. v0.8.92: 32, not 4, so that a few of those do not push
+// out the one that is still to be read)
 struct TwinNote {
     uint64_t gpu = 0;
     uint32_t id = 0;
+    bool alone = false;   // (no twin at the barrier after it: one made since is seen to at its read)
 };
-thread_local TwinNote twin_notes[4];
+thread_local TwinNote twin_notes[32];
 thread_local uint32_t twin_next = 0;
 bool depth_twin_copy(VkCommandBuffer cmd, Texture* d) {
     Texture* t = nullptr;
@@ -4909,19 +4911,20 @@ bool depth_twin_copy(VkCommandBuffer cmd, Texture* d) {
 /// The noted depth targets at a storage (0: all of them) copied, where they have a twin; the others stay noted
 void twin_copy_noted(VkCommandBuffer cmd, uint64_t gpu) {
     for (TwinNote& n : twin_notes) {
-        if (!n.id || (gpu && n.gpu != gpu)) continue;
+        if (!n.id || (gpu ? n.gpu != gpu : n.alone)) continue;
         Texture* d = nullptr;
         auto [a, b] = by_gpu.equal_range(n.gpu);
         for (auto it = a; it != b && !d; ++it)
             if (it->second->id == n.id) d = it->second;
         if (!twin_depth(d) || depth_twin_copy(cmd, d)) n = {};   // (gone, or copied)
+        else n.alone = true;
     }
 }
 }  // namespace
 void depth_twin_note(const Texture* d, uint32_t level, uint32_t layer) {
     if (!depth_twin_on() || level || layer || !twin_depth(d)) return;
     for (TwinNote& n : twin_notes)
-        if (n.gpu == d->gpu) return void(n.id = d->id);
+        if (n.gpu == d->gpu) return void(n = {d->gpu, d->id});
     twin_notes[twin_next++ % std::size(twin_notes)] = {d->gpu, d->id};
 }
 void depth_twin_flush(VkCommandBuffer cmd) { twin_copy_noted(cmd, 0); }
@@ -4931,7 +4934,13 @@ bool depth_twin_pending(const Texture* t) {
         if (n.id && n.gpu == t->gpu) return true;
     return false;
 }
-void depth_twin_read(VkCommandBuffer cmd, uint64_t gpu) { twin_copy_noted(cmd, gpu); }
+void depth_twin_read(VkCommandBuffer cmd, uint64_t gpu) {
+    twin_copy_noted(cmd, gpu);
+    static uint64_t n;
+    if (++n <= 40 || n % 100 == 0)
+        logf("vk: depth twin: the one at %#llx made for a read at frame %llu, its depth copied first (%llu times so far)",
+             (unsigned long long)gpu, (unsigned long long)frame_no, (unsigned long long)n);
+}
 
 namespace {
 std::atomic<int64_t> st_pass_relaxed{0};

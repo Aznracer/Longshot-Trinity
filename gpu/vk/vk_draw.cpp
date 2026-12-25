@@ -6107,7 +6107,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
                             tm_fp->push_back(hr.fp_word);
                             if (hr.fp_dummy) desc_fp_dummy = true;
                         }
-                        if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
+                        if (hr.sampled_tex) {
+                            tm_sampled->push_back(hr.sampled_tex);
+                            if (hr.sampled_tex->nvn_format == NVN_FORMAT_RG16UI && depth_twin_pending(hr.sampled_tex)) [[unlikely]]
+                                twin_to_read = hr.sampled_tex->gpu;   // (as below)
+                        }
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
                         if (hr.nonzero_dummy) st_dummy_textures++;
                         if (draw_overhead_lean::image_unbindable(hr.img, dev.null_descriptor)) out.unbindable_image = true;
@@ -6124,6 +6128,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     upload_defer_ok = false;
                     const bool depth_img = raw_view && is_depth_texture(tex);
                     if (raw_view && tex && tex->gpu_written) tm_sampled->push_back(tex);
+                    // (Longshot Trinity v0.8.92: its depth's texels first, as in the path without the memo, which alone asked. A twin made
+                    // for this very read, its last one let go while the game's targets lay elsewhere, was read empty: Epona's dash in
+                    // Hyrule Field moves them, and the far rocks went black for its first frame)
+                    if (raw_view && depth_twin_pending(tex)) [[unlikely]] twin_to_read = tex->gpu;
                     if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
                     const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummies.view[(int)vt]);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
@@ -6319,6 +6327,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
                 if (view && tex) draw_sampled().push_back(tex);
+                if (view && !d.is_written && depth_twin_pending(tex)) [[unlikely]] twin_to_read = tex->gpu;   // (as a sampled one)
                 if (log_img_wanted(p.key)) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
