@@ -62,6 +62,7 @@ jobs:
           fi
           [[ $(head -1 RELEASE_NOTES.md) == "# $tag" ]] || { echo "::error::RELEASE_NOTES.md is not $tag's (its first line)"; exit 1; }
           grep -qF "| $tag |" README.md && grep -qF -- "- **$tag:**" README.md || { echo "::error::README.md's Versions and performance does not have $tag"; exit 1; }
+          grep -qF "| **Longshot Trinity** $tag |" README.md || { echo "::error::README.md's table next to the Switch 2 and the other ports is not at $tag"; exit 1; }
           grep -q '^\*\*Upgrading' RELEASE_NOTES.md || { echo "::error::RELEASE_NOTES.md does not say how to upgrade (ps5/tools/upgrade_note.py)"; exit 1; }
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "::error::$tag is released already: nothing is changed (Finish a release attaches its builders)"; exit 1
