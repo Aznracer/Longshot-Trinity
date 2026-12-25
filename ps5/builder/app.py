@@ -287,7 +287,7 @@ class Window(QWidget):
         grid.setColumnStretch(1, 2)
         grid.setColumnStretch(3, 2)
 
-        self.prepare = QCheckBox("Prepare shaders on this computer (experimental, PS5 Pro)")
+        self.prepare = QCheckBox("Prepare shaders on this computer (PS5 Pro only)")
         self.prepare.setChecked(self.settings.value("prepare", "0") == "1")
         self.prepare.setToolTip("Does here what the console does at its first start, about an hour there. It takes this computer a while "
                                 "too, and a few GB of disk. The builder sets up what it needs by itself, before the build starts: nothing on "

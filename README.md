@@ -39,7 +39,8 @@ It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trin
 4. Put your `.nup` at `/data/longshottrinity/oot.nup`.
 
 The console prepares the game's shaders at the first start, about an hour. The builder can do it on your computer instead
-(**Prepare shaders on this computer**: experimental, PS5 Pro; [what each system needs](ps5/prep/README.md)).
+(**Prepare shaders on this computer**, PS5 Pro only; [what each system needs](ps5/prep/README.md)). Shaders made on a Mac with Apple
+Silicon are confirmed: the PS5 Pro goes straight into the game. Windows and Linux are not confirmed yet.
 
 Settings are lines in `longshot_env.txt` in the title folder. The builder writes a careful set (1080p, textures up to 1024); the
 4K, 120 Hz setup Trinity is played with is in [`ps5/settings`](ps5/settings/README.md).

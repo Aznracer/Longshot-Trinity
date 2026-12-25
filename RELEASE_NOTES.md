@@ -11,7 +11,7 @@
 
 **First time, or from Longshot Plus**
 - Back up `user/` and `longshot_env.txt` from `/data/homebrew/PPSA99198/`, then copy the whole folder the builder made there
-- Shaders: tick **Prepare shaders on this computer** before you build (experimental, PS5 Pro) and copy `cache/` and `radv-shader-cache/` with the rest. Or leave it, and the PS5 makes them at its first start, about an hour
+- Shaders: tick **Prepare shaders on this computer** before you build (PS5 Pro only; confirmed on a Mac with Apple Silicon, not yet on Windows or Linux) and copy `cache/` and `radv-shader-cache/` with the rest. Or leave it, and the PS5 makes them at its first start, about an hour
 
 **Builders** (you need your own copy of the game)
 - Windows: the windows-x64 zip

@@ -628,7 +628,7 @@ def main():
     ap.add_argument("--model", choices=sorted(MODELS),
                     help="the console the folder is for: base (PS5 and PS5 Slim) or pro (PS5 Pro)")
     ap.add_argument("--prepare-shaders", action="store_true",
-                    help="(experimental, PS5 Pro) prepare the game's shaders here instead of at the console's first start: Linux as "
+                    help="(PS5 Pro only) prepare the game's shaders here instead of at the console's first start: Linux as "
                     "it is, Windows with WSL2, a Mac with Lima")
     ap.add_argument("--kit")
     ap.add_argument("--tools")
