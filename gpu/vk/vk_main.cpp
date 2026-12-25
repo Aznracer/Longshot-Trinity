@@ -59,6 +59,7 @@
 #endif
 #include "wb_cpu_words_fast.h"
 #include "longshot_no_gpu.h"   // (why Vulkan listed no GPU, where the PC says: pick_device)
+#include "vk_flicker.h"
 #include "switches.h"   // (the switches' table: what the run has set, said at the start)
 #ifndef _WIN32
 extern char** environ;
@@ -2243,6 +2244,7 @@ int start(void* hwnd) {
 #endif
         switches::report(env, [](const char* line) { logf("%s", line); });
     }
+    flicker_init();   // (RX_VK_FLICKER_LOG, before the first frame)
     auto_profile();   // (the Quality preset Auto (this PC): before the game first asks its mode, which reads the options)
     if (!hwnd) {   // (HOS_HEADLESS: no window; the frames are rendered all the same, RX_VK_SHOTS writes them out)
         dev.offscreen = true;

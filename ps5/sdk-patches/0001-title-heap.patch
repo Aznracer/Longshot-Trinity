@@ -4,12 +4,35 @@ Four arenas instead of eight (0.75 GiB of a title's 2.4 GiB mapped held nothing)
 direct memory when no single run is long enough: 246 MiB free in 542 pieces refused a 5 MiB segment and ended the title.
 
 v0.8.90: ps5_heap_holes, what of the free space lies in blocks of 64 KiB and up, for the log.
+
+v0.8.91: ps5_heap_give, whole units inside blocks that stay free given back while small blocks keep their segment, taken
+again when the block is handed out (dlmalloc changed for it, where it says so); ps5_heap_piece hands the runs out first.
 ---
+diff --git a/platform/Makefile b/platform/Makefile
+index fe5bc36..97732a8 100644
+--- a/platform/Makefile
++++ b/platform/Makefile
+@@ -102,8 +102,14 @@ build/host/test_elevation: src/elevation.c tests/test_elevation.c $(HEADERS)
+ 	@mkdir -p build/host
+ 	$(HOST_CC) $(HOST_CFLAGS) src/elevation.c tests/test_elevation.c -o $@
+ 
+-test: build/host/test_platform build/host/test_directory_records build/host/test_memory build/host/test_fdv build/host/test_elevation
++build/host/test_heap_give: src/heap.c src/placement.c src/dlmalloc/mspace.c src/dlmalloc/malloc.c tests/host_kernel.c tests/test_heap_give.c $(HEADERS)
++	@mkdir -p build/host
++	$(HOST_CC) $(HOST_CFLAGS) -Wno-error -DDEBUG=1 -w -Itests src/heap.c src/placement.c src/dlmalloc/mspace.c tests/host_kernel.c \
++		tests/test_heap_give.c -o $@
++
++test: build/host/test_platform build/host/test_heap_give build/host/test_directory_records build/host/test_memory build/host/test_fdv build/host/test_elevation
+ 	build/host/test_platform
++	build/host/test_heap_give
+ 	build/host/test_directory_records
+ 	build/host/test_memory
+ 	build/host/test_fdv
 diff --git a/platform/include/ps5platform/heap.h b/platform/include/ps5platform/heap.h
-index b309058..ee95d61 100644
+index b309058..9c0ee50 100644
 --- a/platform/include/ps5platform/heap.h
 +++ b/platform/include/ps5platform/heap.h
-@@ -78,6 +78,14 @@ void ps5_heap_trim(void);
+@@ -78,6 +78,35 @@ void ps5_heap_trim(void);
  
  void ps5_heap_stats(struct ps5_heap_stats *stats);
  
@@ -21,14 +44,262 @@ index b309058..ee95d61 100644
 +};
 +void ps5_heap_holes(struct ps5_heap_holes *holes);
 +
++/* (Longshot Trinity) Whole units inside blocks that stay free, given back to the title's pool while the rest of their segments
++ * stays: a segment goes back only when nothing is left in it, and a title's held 0.6 GiB of free space so. A block takes its
++ * units back when it is handed out again. ps5_heap_give looks at every free block of 192 KiB and up once, and gives back the
++ * units of those free at the last `idle` looks too, in at most `runs` runs of units; it says whether more were left for the
++ * next call (which looks with idle < 0: at the same blocks, none a look older). Off until it is first called. */
++#define PS5_HEAP_GIVE 1
++bool ps5_heap_give(int idle, unsigned runs);
++struct ps5_heap_given {
++   /* Out of the heap now, in how many runs; all that was ever given and taken back; the runs' memory nobody took since, as far as
++    * this side knows (ps5_heap_piece), and blocks lost for want of memory at a merge. */
++   size_t out_bytes;
++   unsigned out_runs;
++   unsigned long long given_bytes, taken_bytes;
++   size_t piece_bytes;
++   unsigned pieces, lost;
++};
++void ps5_heap_given(struct ps5_heap_given *given);
++/* Direct memory of at most `want` bytes from the runs the heap gave back, of the memory type asked for: they are shorter than the
++ * pieces a GPU driver takes, so whoever can use them takes them before a whole one. Its physical start, *got bytes long; -1: none. */
++int64_t ps5_heap_piece(size_t want, int memory_type, size_t *got);
++
  /* The heap itself, for a title with an allocator of its own: NULL when direct
   * memory refuses, with no fallback. realloc, free and usable_size take the
   * heap's blocks only (ps5_heap_owns). */
+diff --git a/platform/src/dlmalloc/SOURCE b/platform/src/dlmalloc/SOURCE
+index 6e5defc..efbd09b 100644
+--- a/platform/src/dlmalloc/SOURCE
++++ b/platform/src/dlmalloc/SOURCE
+@@ -1,4 +1,5 @@
+ dlmalloc 2.8.6 (Doug Lea, 2023 MIT-licensed release), from https://gee.cs.oswego.edu/pub/misc/malloc.c
+ sha256 be7be56b40b4b31417e74e77687f9b96127ea6cae534cf236aee40a4c739508d
+-Unmodified. src/dlmalloc/mspace.c configures it as one locked mspace whose
++(Longshot Trinity) Changed where it says so: units inside free chunks may be
++given back (holes_in, holes_fill). Otherwise unmodified. src/dlmalloc/mspace.c configures it as one locked mspace whose
+ segments src/heap.c maps from direct memory.
+diff --git a/platform/src/dlmalloc/malloc.c b/platform/src/dlmalloc/malloc.c
+index 35003d1..662b501 100644
+--- a/platform/src/dlmalloc/malloc.c
++++ b/platform/src/dlmalloc/malloc.c
+@@ -2409,6 +2409,7 @@ struct malloc_tree_chunk {
+   struct malloc_tree_chunk* child[2];
+   struct malloc_tree_chunk* parent;
+   bindex_t                  index;
++  unsigned int              seen;   /* (Longshot Trinity) ps5p_mspace_give's looks since it was binned; in the padding */
+ };
+ 
+ typedef struct malloc_tree_chunk  tchunk;
+@@ -3650,6 +3651,23 @@ static void internal_malloc_stats(mstate m) {
+ 
+ /* ------------------------- Operations on trees ------------------------- */
+ 
++/*
++  (Longshot Trinity) Whole units inside a binned chunk may be out: given
++  back to the console, nothing behind them (src/heap.c, ps5p_mspace_give).
++  Only a chunk in a treebin has any: its header stays, and so does the
++  next chunk's, which holds its foot. So units come back before a chunk's
++  memory is handed out (holes_fill), and a chunk with holes never becomes
++  top or dv, which are split without a look. extension: m->exts says
++  that this arena ever gave any back.
++*/
++#define HOLES_UNIT ((size_t)0x10000)
++#define holes_in(M, P, S)\
++  ((M)->exts != 0 && (S) >= HOLES_UNIT && ps5p_heap_out((P), (S)))
++#define holes_fill(M, P, S)\
++  ((M)->exts == 0 || ps5p_heap_take((P), (S)))
++/* What a split writes past the part it hands out: the rest's header */
++#define HOLES_HEADER (sizeof(struct malloc_tree_chunk))
++
+ /* Insert chunk into tree */
+ #define insert_large_chunk(M, X, S) {\
+   tbinptr* H;\
+@@ -3657,6 +3675,7 @@ static void internal_malloc_stats(mstate m) {
+   compute_tree_index(S, I);\
+   H = treebin_at(M, I);\
+   X->index = I;\
++  X->seen = 0;\
+   X->child[0] = X->child[1] = 0;\
+   if (!treemap_is_marked(M, I)) {\
+     mark_treemap(M, I);\
+@@ -4398,7 +4417,13 @@ static void dispose_chunk(mstate m, mchunkptr p, size_t psize) {
+   if (RTCHECK(ok_address(m, next))) {
+     if (!cinuse(next)) {  /* consolidate forward */
+       if (next == m->top) {
+-        size_t tsize = m->topsize += psize;
++        size_t tsize;
++        if (holes_in(m, p, psize) && !holes_fill(m, p, psize)) {
++          set_inuse(m, p, psize); /* (no memory for them: kept as if in use) */
++          ps5p_heap_count_lost();
++          return;
++        }
++        tsize = m->topsize += psize;
+         m->top = p;
+         p->head = tsize | PINUSE_BIT;
+         if (p == m->dv) {
+@@ -4407,7 +4432,7 @@ static void dispose_chunk(mstate m, mchunkptr p, size_t psize) {
+         }
+         return;
+       }
+-      else if (next == m->dv) {
++      else if (next == m->dv && !holes_in(m, p, psize)) {
+         size_t dsize = m->dvsize += psize;
+         m->dv = p;
+         set_size_and_pinuse_of_free_chunk(p, dsize);
+@@ -4416,11 +4441,21 @@ static void dispose_chunk(mstate m, mchunkptr p, size_t psize) {
+       else {
+         size_t nsize = chunksize(next);
+         psize += nsize;
+-        unlink_chunk(m, next, nsize);
++        if (next == m->dv) { /* (p has holes: both to a treebin) */
++          m->dv = 0;
++          m->dvsize = 0;
++        }
++        else {
++          unlink_chunk(m, next, nsize);
++        }
+         set_size_and_pinuse_of_free_chunk(p, psize);
+         if (p == m->dv) {
+-          m->dvsize = psize;
+-          return;
++          if (!holes_in(m, p, psize)) {
++            m->dvsize = psize;
++            return;
++          }
++          m->dv = 0;
++          m->dvsize = 0;
+         }
+       }
+     }
+@@ -4491,6 +4526,10 @@ static void* tmalloc_large(mstate m, size_t nb) {
+       mchunkptr r = chunk_plus_offset(v, nb);
+       assert(chunksize(v) == rsize + nb);
+       if (RTCHECK(ok_next(v, r))) {
++        if (holes_in(m, v, rsize + nb) &&
++            !holes_fill(m, v, rsize < HOLES_HEADER ? rsize + nb :
++                        nb + HOLES_HEADER))
++          return 0; /* (no memory for them: dv, top or the system next) */
+         unlink_large_chunk(m, v);
+         if (rsize < MIN_CHUNK_SIZE)
+           set_inuse_and_pinuse(m, v, (rsize + nb));
+@@ -4529,13 +4568,27 @@ static void* tmalloc_small(mstate m, size_t nb) {
+     mchunkptr r = chunk_plus_offset(v, nb);
+     assert(chunksize(v) == rsize + nb);
+     if (RTCHECK(ok_next(v, r))) {
++      int holes = holes_in(m, v, rsize + nb);
++      if (holes) { /* (a few units at once: more small ones follow) */
++        size_t some = rsize + nb < 4 * HOLES_UNIT ? rsize + nb :
++                      4 * HOLES_UNIT;
++        if (!holes_fill(m, v, some) && ps5p_heap_out(v, nb + HOLES_HEADER))
++          return 0;
++        holes = holes_in(m, v, rsize + nb);
++      }
+       unlink_large_chunk(m, v);
+       if (rsize < MIN_CHUNK_SIZE)
+         set_inuse_and_pinuse(m, v, (rsize + nb));
+       else {
+         set_size_and_pinuse_of_inuse_chunk(m, v, nb);
+         set_size_and_pinuse_of_free_chunk(r, rsize);
+-        replace_dv(m, r, rsize);
++        if (holes) {
++          tchunkptr tr = (tchunkptr)r;
++          insert_large_chunk(m, tr, rsize);
++        }
++        else {
++          replace_dv(m, r, rsize);
++        }
+       }
+       return chunk2mem(v);
+     }
+@@ -4872,6 +4925,10 @@ static mchunkptr try_realloc_chunk(mstate m, mchunkptr p, size_t nb,
+       size_t nextsize = chunksize(next);
+       if (oldsize + nextsize >= nb) {
+         size_t rsize = oldsize + nextsize - nb;
++        if (holes_in(m, next, nextsize) &&
++            !holes_fill(m, next, rsize < HOLES_HEADER ? nextsize :
++                        nb - oldsize + HOLES_HEADER))
++          return 0; /* (no memory for them: moved, or refused) */
+         unlink_chunk(m, next, nextsize);
+         if (rsize < MIN_CHUNK_SIZE) {
+           size_t newsize = oldsize + nextsize;
+@@ -5665,7 +5722,13 @@ void mspace_free(mspace msp, void* mem) {
+         if (RTCHECK(ok_next(p, next) && ok_pinuse(next))) {
+           if (!cinuse(next)) {  /* consolidate forward */
+             if (next == fm->top) {
+-              size_t tsize = fm->topsize += psize;
++              size_t tsize;
++              if (holes_in(fm, p, psize) && !holes_fill(fm, p, psize)) {
++                set_inuse(fm, p, psize); /* (no memory for them: kept as if in use) */
++                ps5p_heap_count_lost();
++                goto postaction;
++              }
++              tsize = fm->topsize += psize;
+               fm->top = p;
+               p->head = tsize | PINUSE_BIT;
+               if (p == fm->dv) {
+@@ -5676,7 +5739,7 @@ void mspace_free(mspace msp, void* mem) {
+                 sys_trim(fm, 0);
+               goto postaction;
+             }
+-            else if (next == fm->dv) {
++            else if (next == fm->dv && !holes_in(fm, p, psize)) {
+               size_t dsize = fm->dvsize += psize;
+               fm->dv = p;
+               set_size_and_pinuse_of_free_chunk(p, dsize);
+@@ -5685,11 +5748,21 @@ void mspace_free(mspace msp, void* mem) {
+             else {
+               size_t nsize = chunksize(next);
+               psize += nsize;
+-              unlink_chunk(fm, next, nsize);
++              if (next == fm->dv) { /* (p has holes: both to a treebin) */
++                fm->dv = 0;
++                fm->dvsize = 0;
++              }
++              else {
++                unlink_chunk(fm, next, nsize);
++              }
+               set_size_and_pinuse_of_free_chunk(p, psize);
+               if (p == fm->dv) {
+-                fm->dvsize = psize;
+-                goto postaction;
++                if (!holes_in(fm, p, psize)) {
++                  fm->dvsize = psize;
++                  goto postaction;
++                }
++                fm->dv = 0;
++                fm->dvsize = 0;
+               }
+             }
+           }
 diff --git a/platform/src/dlmalloc/mspace.c b/platform/src/dlmalloc/mspace.c
-index 4452fe1..d3390d0 100644
+index 4452fe1..d583c10 100644
 --- a/platform/src/dlmalloc/mspace.c
 +++ b/platform/src/dlmalloc/mspace.c
-@@ -40,6 +40,11 @@ int ps5p_heap_unmap(void *address, size_t bytes);
+@@ -3,8 +3,8 @@
+  * Copyright (C) 2026 Mihawk
+  * SPDX-License-Identifier: GPL-3.0-or-later
+  *
+- * Built as imported, like src/regex/: malloc.c is Doug Lea's file unchanged
+- * (SOURCE), configured here as mspaces only, with no sbrk, and with every
++ * Built as imported, like src/regex/: malloc.c is Doug Lea's file, unchanged but
++ * for the units given back (SOURCE), configured here as mspaces only, with no sbrk, and with every
+  * segment it maps coming from src/heap.c.
+  */
+ #include <errno.h>
+@@ -12,6 +12,11 @@
+ 
+ void *ps5p_heap_map(size_t bytes);
+ int ps5p_heap_unmap(void *address, size_t bytes);
++/* (Longshot Trinity) units inside a free chunk given back and taken again */
++int ps5p_heap_out(const void *address, size_t bytes);
++int ps5p_heap_take(void *address, size_t bytes);
++int ps5p_heap_give(void *address, size_t bytes, unsigned *runs);
++void ps5p_heap_count_lost(void);
+ 
+ #define ONLY_MSPACES 1
+ #define USE_LOCKS 1
+@@ -40,6 +45,11 @@ int ps5p_heap_unmap(void *address, size_t bytes);
   * a tenth of it. 2 MiB keeps an idle arena's share small; src/heap.c's segment
   * table is sized for the larger count of segments this makes. */
  #define DEFAULT_GRANULARITY ((size_t)2 << 20)
@@ -40,73 +311,126 @@ index 4452fe1..d3390d0 100644
  #define DEFAULT_MMAP_THRESHOLD ((size_t)32 << 20)
  /* An arena keeps this much free at its top before a free gives any back. At
   * dlmalloc's 2 MiB a title that frees and allocates in bursts (a game area
-@@ -68,3 +73,57 @@ ps5p_mspace_trim(mspace space)
+@@ -68,3 +78,109 @@ ps5p_mspace_trim(mspace space)
  {
     return mspace_trim(space, 0);
  }
 +
-+/* (Longshot Trinity) An arena's free blocks of a direct memory unit and up, for a report of what could go back to the console
-+ * without their segments being empty: their bytes, and of those the whole units (64 KiB) and the whole 2 MiB inside them, past
-+ * the header each keeps; and the free end of the newest segment. Only the bins of such blocks are walked, a few thousand
-+ * blocks at most, under the arena's lock */
-+void
-+ps5p_mspace_holes(mspace space, size_t *bytes, size_t *units, size_t *large, size_t *top)
++/* (Longshot Trinity) Every chunk in a treebin of unit-sized chunks and up, in order without a stack: down to the left first, and
++ * up by the parents; a bin's root has none in the tree. `each` may change what is inside a chunk past its header, not the tree. The
++ * caller holds the arena's lock */
++static void
++each_large_chunk(mstate m, void (*each)(tchunkptr, void *), void *context)
 +{
-+   mstate m = (mstate)space;
-+   if (!ok_magic(m) || PREACTION(m))
-+      return;
-+   *top += m->topsize;
 +   bindex_t first;
 +   compute_tree_index(malloc_getpagesize, first);
 +   for (bindex_t i = first; i < NTREEBINS; ++i) {
 +      tchunkptr node = *treebin_at(m, i);
-+      if (!node)
-+         continue;
-+      /* In order without a stack: down to the left first, and up by the parents. A bin's root has none in the tree */
 +      tchunkptr const root = node;
 +      tchunkptr from = NULL;
-+      for (;;) {
++      while (node) {
 +         tchunkptr next;
 +         if (from == NULL || from == node->parent) {
 +            tchunkptr same = node;
 +            do {
-+               const size_t size = chunksize(same);
-+               if (size >= malloc_getpagesize) {
-+                  const size_t start = (size_t)same + sizeof(struct malloc_tree_chunk), end = (size_t)same + size;
-+                  const size_t unit = malloc_getpagesize, two = (size_t)2 << 20;
-+                  const size_t u0 = (start + unit - 1) & ~(unit - 1), u1 = end & ~(unit - 1);
-+                  const size_t l0 = (start + two - 1) & ~(two - 1), l1 = end & ~(two - 1);
-+                  *bytes += size;
-+                  *units += u1 > u0 ? u1 - u0 : 0;
-+                  *large += l1 > l0 ? l1 - l0 : 0;
-+               }
++               if (chunksize(same) >= malloc_getpagesize)
++                  each(same, context);
 +               same = same->fd;
 +            } while (same != node);
 +            next = node->child[0] ? node->child[0] : node->child[1];
 +         } else {
 +            next = from == node->child[0] ? node->child[1] : NULL;
 +         }
-+         if (next) {
-+            from = node, node = next;
-+            /* (a child is entered from its parent) */
-+            continue;
-+         }
-+         if (node == root)
++         if (!next && node == root)
 +            break;
-+         from = node, node = node->parent;
++         from = node;
++         node = next ? next : node->parent;
 +      }
 +   }
++}
++
++/* (Longshot Trinity) An arena's free blocks of a direct memory unit and up, for a report of what could go back to the console
++ * without their segments being empty: their bytes, and of those the whole units (64 KiB) and the whole 2 MiB inside them, past
++ * the header each keeps; and the free end of the newest segment. Only the bins of such blocks are walked, a few thousand
++ * blocks at most, under the arena's lock */
++struct holes_sum {
++   size_t *bytes, *units, *large;
++};
++static void
++holes_count(tchunkptr chunk, void *context)
++{
++   struct holes_sum *const sum = context;
++   const size_t size = chunksize(chunk), start = (size_t)chunk + sizeof(struct malloc_tree_chunk), end = (size_t)chunk + size;
++   const size_t unit = malloc_getpagesize, two = (size_t)2 << 20;
++   const size_t u0 = (start + unit - 1) & ~(unit - 1), u1 = end & ~(unit - 1);
++   const size_t l0 = (start + two - 1) & ~(two - 1), l1 = end & ~(two - 1);
++   *sum->bytes += size;
++   *sum->units += u1 > u0 ? u1 - u0 : 0;
++   *sum->large += l1 > l0 ? l1 - l0 : 0;
++}
++
++void
++ps5p_mspace_holes(mspace space, size_t *bytes, size_t *units, size_t *large, size_t *top)
++{
++   mstate m = (mstate)space;
++   if (!ok_magic(m) || PREACTION(m))
++      return;
++   struct holes_sum sum = {bytes, units, large};
++   *top += m->topsize;
++   each_large_chunk(m, holes_count, &sum);
 +   POSTACTION(m);
 +}
++
++/* (Longshot Trinity) The whole units inside the arena's free chunks of 192 KiB and up given back (heap.h, ps5_heap_give): of those
++ * binned before the last `idle` looks. A chunk that changes is binned again, its count from zero: what a burst keeps splitting and
++ * joining stays. 0: runs ran out first */
++#define GIVE_LEAST ((size_t)192 << 10)
++struct give_pass {
++   int idle;
++   unsigned *runs;
++   int all;
++};
++#define GIVE_SEEN 0xffffu
++static void
++give_inside(tchunkptr chunk, void *context)
++{
++   struct give_pass *const pass = context;
++   const size_t size = chunksize(chunk);
++   if (size < GIVE_LEAST)
++      return;
++   /* (the look's own idle is kept in the chunk's upper half, for the calls that go on with it) */
++   if (pass->idle >= 0) {
++      const unsigned looks = (chunk->seen & GIVE_SEEN) < GIVE_SEEN ? (chunk->seen & GIVE_SEEN) + 1 : GIVE_SEEN;
++      chunk->seen = looks | (looks > (unsigned)pass->idle ? GIVE_SEEN + 1 : 0);
++   }
++   if (!(chunk->seen & (GIVE_SEEN + 1)))
++      return;
++   if (!ps5p_heap_give((char *)chunk + sizeof(struct malloc_tree_chunk), size - sizeof(struct malloc_tree_chunk), pass->runs))
++      pass->all = 0;
++}
++
++int
++ps5p_mspace_give(mspace space, int idle, unsigned *runs)
++{
++   mstate m = (mstate)space;
++   if (!ok_magic(m) || PREACTION(m))
++      return 1;
++   struct give_pass pass = {idle, runs, 1};
++   m->exts = 1;
++   each_large_chunk(m, give_inside, &pass);
++   POSTACTION(m);
++   return pass.all;
++}
 diff --git a/platform/src/heap.c b/platform/src/heap.c
-index c534a21..ef2a5d3 100644
+index c534a21..c68fb81 100644
 --- a/platform/src/heap.c
 +++ b/platform/src/heap.c
-@@ -44,11 +44,13 @@ size_t mspace_usable_size(const void *pointer);
+@@ -44,11 +44,14 @@ size_t mspace_usable_size(const void *pointer);
  void mspace_free(mspace space, void *pointer);
  size_t ps5p_mspace_in_use(mspace space);
  int ps5p_mspace_trim(mspace space);
 +void ps5p_mspace_holes(mspace space, size_t *bytes, size_t *units, size_t *large, size_t *top);
++int ps5p_mspace_give(mspace space, int idle, unsigned *runs);
  
  
  /* Enough segments of the arenas' 2 MiB granularity (src/dlmalloc/mspace.c) to
@@ -117,18 +441,48 @@ index c534a21..ef2a5d3 100644
  /* Left unmapped between two mappings, so that dlmalloc never joins them into
   * one segment. It gives a segment back only whole, and one that grew by
   * joining is held by any block left anywhere in it: after a title had compiled
-@@ -74,7 +76,9 @@ static unsigned long long libc_fallbacks;
+@@ -62,8 +65,10 @@ int ps5p_mspace_trim(mspace space);
+ struct heap_segment {
+    size_t offset;
+    size_t bytes;
++   /* (Longshot Trinity) HEAP_OUT: units given back from the middle of a segment (ps5p_heap_give), reserved, with nothing behind them */
+    int64_t direct_start;
+ };
++#define HEAP_OUT ((int64_t)-1)
+ 
+ /* Sorted by offset. */
+ static struct heap_segment segments[HEAP_MAX_SEGMENTS];
+@@ -74,7 +79,28 @@ static unsigned long long libc_fallbacks;
  static uintptr_t range_base;
  static size_t range_bytes;
  
 -#define HEAP_ARENAS 8
++/* (Longshot Trinity) Whether each unit of the range is given back (HEAP_OUT in the table), for a look without the table's lock: only
++ * the arena that holds a block asks about its units or changes them, under its own lock. */
++static uint8_t unit_out[PS5_HEAP_RANGE / PS5P_DIRECT_UNIT];
++static size_t out_bytes;
++static unsigned out_runs, lost_blocks;
++static unsigned long long given_bytes, taken_bytes;
++/* The runs' memory, newest last: where each lay, free unless someone took it since, which the kernel says when it is asked for that
++ * very place. A title has several hundred. */
++#define HEAP_PIECES 4096
++#define HEAP_PIECES_PLENTY ((size_t)32 << 20)
++#define HEAP_FROM_PIECES ((size_t)8 << 20)
++static struct heap_piece {
++   int64_t start;
++   size_t bytes;
++} pieces[HEAP_PIECES];
++static unsigned piece_count;
++static size_t piece_bytes;
++static pthread_mutex_t piece_lock = PTHREAD_MUTEX_INITIALIZER;
++
 +/* (Longshot Trinity) four: eight held a half-empty segment each wherever their threads' small blocks outlived the rest
 + * (0.75 GiB of a title's 2.4 GiB mapped held nothing). Four still keep a title's pipeline compiles off one lock */
 +#define HEAP_ARENAS 4
  
  /* 0 none, 1 in progress, 2 ready, 3 refused. */
  static int range_state;
-@@ -100,6 +104,62 @@ reserve_range(void)
+@@ -100,6 +126,66 @@ reserve_range(void)
     return false;
  }
  
@@ -144,11 +498,15 @@ index c534a21..ef2a5d3 100644
 +   size_t done = 0;
 +   unsigned n = 0;
 +   while (done < bytes) {
-+      size_t piece = HEAP_UNIT;
-+      while (piece * 2 <= bytes - done)
-+         piece *= 2;
-+      int64_t start = -1;
-+      for (;;) {
++      /* (what this heap gave back first: runs too short for the GPU driver, ps5_heap_piece) */
++      size_t piece = 0;
++      int64_t start = ps5_heap_piece(bytes - done, PS5_KERNEL_DIRECT_TYPE_CPU, &piece);
++      if (start < 0) {
++         piece = HEAP_UNIT;
++         while (piece * 2 <= bytes - done)
++            piece *= 2;
++      }
++      while (start < 0) {
 +         if (ps5p_allocate_direct(piece, &start) == 0)
 +            break;
 +         start = -1;
@@ -191,7 +549,7 @@ index c534a21..ef2a5d3 100644
  static void *
  heap_map_locked(size_t bytes)
  {
-@@ -110,7 +170,9 @@ heap_map_locked(size_t bytes)
+@@ -110,16 +196,25 @@ heap_map_locked(size_t bytes)
     unsigned slot = 0;
     size_t offset = 0;
     for (; slot < segment_count; slot++) {
@@ -202,8 +560,16 @@ index c534a21..ef2a5d3 100644
           break;
        offset = segments[slot].offset + segments[slot].bytes + HEAP_GAP;
     }
-@@ -119,7 +181,7 @@ heap_map_locked(size_t bytes)
+    if (offset > range_bytes || range_bytes - offset < bytes)
+       return (void *)-1;
  
++   /* (Longshot Trinity: an arena's next segment, 2 MiB or a little more, of the runs given back while there are plenty) */
++   if (bytes <= HEAP_FROM_PIECES && __atomic_load_n(&piece_bytes, __ATOMIC_RELAXED) >= HEAP_PIECES_PLENTY &&
++       segment_count + bytes / HEAP_UNIT < HEAP_MAX_SEGMENTS) {
++      void *const pieced = heap_map_pieces(slot, offset, bytes);
++      if (pieced != (void *)-1)
++         return pieced;
++   }
     int64_t start = -1;
     if (ps5p_allocate_direct(bytes, &start) != 0)
 -      return (void *)-1;
@@ -211,7 +577,255 @@ index c534a21..ef2a5d3 100644
     void *const at = (void *)(range_base + offset);
     void *mapped = at;
     if (sceKernelMapDirectMemory(&mapped, bytes, HEAP_PROTECTION, PS5_KERNEL_MAP_FIXED, start,
-@@ -289,6 +351,15 @@ ps5_heap_stats(struct ps5_heap_stats *stats)
+@@ -173,6 +268,12 @@ heap_unmap_locked(void *address, size_t bytes)
+ 
+    for (unsigned i = first; i < last; i++) {
+       void *at = (void *)(range_base + segments[i].offset);
++      if (segments[i].direct_start == HEAP_OUT) {
++         memset(&unit_out[segments[i].offset / HEAP_UNIT], 0, segments[i].bytes / HEAP_UNIT);
++         __atomic_fetch_sub(&out_bytes, segments[i].bytes, __ATOMIC_RELAXED);
++         out_runs--;
++         continue;
++      }
+       sceKernelMunmap(at, segments[i].bytes);
+       sceKernelReserveVirtualRange(&at, segments[i].bytes, PS5_KERNEL_MAP_FIXED, PS5P_PAGE);
+       sceKernelReleaseDirectMemory(segments[i].direct_start, segments[i].bytes);
+@@ -192,6 +293,234 @@ ps5p_heap_unmap(void *address, size_t bytes)
+    return result;
+ }
+ 
++/* ------------------------------------------------ units given back (Longshot Trinity) */
++
++static void
++piece_add(int64_t start, size_t bytes)
++{
++   pthread_mutex_lock(&piece_lock);
++   if (piece_count && pieces[piece_count - 1].start + (int64_t)pieces[piece_count - 1].bytes == start) {
++      pieces[piece_count - 1].bytes += bytes;
++      piece_bytes += bytes;
++   } else if (piece_count < HEAP_PIECES) {
++      pieces[piece_count++] = (struct heap_piece){start, bytes};
++      piece_bytes += bytes;
++   }
++   pthread_mutex_unlock(&piece_lock);
++}
++
++int64_t
++ps5_heap_piece(size_t want, int memory_type, size_t *got)
++{
++   want = want / HEAP_UNIT * HEAP_UNIT;
++   int64_t start = -1;
++   pthread_mutex_lock(&piece_lock);
++   while (want && piece_count) {
++      /* Of the newest few the shortest that holds it all, or else the longest */
++      unsigned best = piece_count - 1;
++      for (unsigned i = piece_count, seen = 0; i-- > 0 && seen < 64; seen++) {
++         const size_t n = pieces[i].bytes, b = pieces[best].bytes;
++         if (n >= want ? b < want || n < b : b < want && n > b)
++            best = i;
++      }
++      const struct heap_piece piece = pieces[best];
++      const size_t take = piece.bytes < want ? piece.bytes : want;
++      const bool ok = sceKernelAllocateDirectMemory(piece.start, piece.start + (int64_t)piece.bytes, take, HEAP_UNIT, memory_type,
++                                                    &start) == 0;
++      piece_bytes -= piece.bytes;
++      pieces[best] = pieces[--piece_count];
++      if (!ok) { /* someone's since */
++         start = -1;
++         continue;
++      }
++      /* (what is left of it: before and after, whichever end the kernel took) */
++      const int64_t end = piece.start + (int64_t)piece.bytes;
++      if (start > piece.start && piece_count < HEAP_PIECES) {
++         pieces[piece_count++] = (struct heap_piece){piece.start, (size_t)(start - piece.start)};
++         piece_bytes += (size_t)(start - piece.start);
++      }
++      if (start + (int64_t)take < end && piece_count < HEAP_PIECES) {
++         pieces[piece_count++] = (struct heap_piece){start + (int64_t)take, (size_t)(end - start) - take};
++         piece_bytes += (size_t)(end - start) - take;
++      }
++      *got = take;
++      break;
++   }
++   pthread_mutex_unlock(&piece_lock);
++   return start;
++}
++
++/* The table's entry that holds an offset of a segment */
++static unsigned
++segment_at(size_t offset)
++{
++   unsigned low = 0, high = segment_count;
++   while (low < high) {
++      const unsigned middle = (low + high) / 2;
++      if (segments[middle].offset + segments[middle].bytes <= offset)
++         low = middle + 1;
++      else
++         high = middle;
++   }
++   return low;
++}
++
++/* [offset, +bytes) of entry i becomes one of its own with this memory (HEAP_OUT: none), what is before and after it staying as it
++ * was; joined to a neighbour that has none either. Two free places in the table are the caller's to see to. */
++static void
++segment_split(unsigned i, size_t offset, size_t bytes, int64_t direct_start)
++{
++   const struct heap_segment whole = segments[i];
++   const size_t before = offset - whole.offset, after = whole.bytes - before - bytes;
++   struct heap_segment parts[3];
++   unsigned n = 0;
++   if (before)
++      parts[n++] = (struct heap_segment){whole.offset, before, whole.direct_start};
++   parts[n++] = (struct heap_segment){offset, bytes, direct_start};
++   if (after)
++      parts[n++] = (struct heap_segment){offset + bytes, after, whole.direct_start == HEAP_OUT ? HEAP_OUT
++                                                                    : whole.direct_start + (int64_t)(before + bytes)};
++   memmove(&segments[i + n], &segments[i + 1], (segment_count - i - 1) * sizeof(segments[0]));
++   memcpy(&segments[i], parts, n * sizeof(segments[0]));
++   segment_count += n - 1;
++   if (direct_start != HEAP_OUT) {
++      out_runs += n;
++      out_runs -= 2; /* (one run became none, one or two) */
++      return;
++   }
++   out_runs++;
++   unsigned at = i + (before != 0);
++   if (at + 1 < segment_count && segments[at + 1].direct_start == HEAP_OUT &&
++       segments[at + 1].offset == segments[at].offset + segments[at].bytes) {
++      segments[at].bytes += segments[at + 1].bytes;
++      memmove(&segments[at + 1], &segments[at + 2], (segment_count - at - 2) * sizeof(segments[0]));
++      segment_count--, out_runs--;
++   }
++   if (at > 0 && segments[at - 1].direct_start == HEAP_OUT &&
++       segments[at - 1].offset + segments[at - 1].bytes == segments[at].offset) {
++      segments[at - 1].bytes += segments[at].bytes;
++      memmove(&segments[at], &segments[at + 1], (segment_count - at - 1) * sizeof(segments[0]));
++      segment_count--, out_runs--;
++   }
++}
++
++/* Whether any whole or part unit of [address, +bytes) is out. The caller holds the block's arena */
++int
++ps5p_heap_out(const void *address, size_t bytes)
++{
++   const size_t offset = (uintptr_t)address - range_base;
++   return bytes && offset < range_bytes &&
++          memchr(&unit_out[offset / HEAP_UNIT], 1, (offset + bytes - 1) / HEAP_UNIT - offset / HEAP_UNIT + 1) != NULL;
++}
++
++/* The whole units of [address, +bytes), a free block's inside, given back, but those that are out already: in at most *runs runs of
++ * them, counted down. 1: all of them are out now. The caller holds the block's arena */
++int
++ps5p_heap_give(void *address, size_t bytes, unsigned *runs)
++{
++   const size_t offset = (uintptr_t)address - range_base;
++   size_t at = ps5p_round_up(offset, HEAP_UNIT);
++   const size_t end = (offset + bytes) / HEAP_UNIT * HEAP_UNIT;
++   while (at < end) {
++      if (unit_out[at / HEAP_UNIT]) {
++         at += HEAP_UNIT;
++         continue;
++      }
++      if (!*runs)
++         return 0;
++      --*runs;
++      pthread_mutex_lock(&segment_lock);
++      const unsigned i = segment_at(at);
++      if (i >= segment_count || segments[i].offset > at || segments[i].direct_start == HEAP_OUT ||
++          segment_count + 2 > HEAP_MAX_SEGMENTS) {
++         pthread_mutex_unlock(&segment_lock);
++         return 0;
++      }
++      size_t length = segments[i].offset + segments[i].bytes - at;
++      if (length > end - at)
++         length = end - at;
++      const int64_t direct = segments[i].direct_start + (int64_t)(at - segments[i].offset);
++      void *place = (void *)(range_base + at);
++      if (sceKernelMunmap(place, length) != 0) {
++         pthread_mutex_unlock(&segment_lock);
++         return 0;
++      }
++      sceKernelReserveVirtualRange(&place, length, PS5_KERNEL_MAP_FIXED, PS5P_PAGE);
++      sceKernelReleaseDirectMemory(direct, length);
++      segment_split(i, at, length, HEAP_OUT);
++      memset(&unit_out[at / HEAP_UNIT], 1, length / HEAP_UNIT);
++      mapped_bytes -= length;
++      __atomic_fetch_add(&out_bytes, length, __ATOMIC_RELAXED);
++      given_bytes += length;
++      pthread_mutex_unlock(&segment_lock);
++      piece_add(direct, length);
++      at += length;
++   }
++   return 1;
++}
++
++/* Direct memory behind every unit of [address, +bytes) that is out. 0: there was none for some of them (those that got some keep
++ * it). The caller holds the block's arena */
++int
++ps5p_heap_take(void *address, size_t bytes)
++{
++   if (!ps5p_heap_out(address, bytes))
++      return 1;
++   const size_t offset = (uintptr_t)address - range_base;
++   size_t at = offset / HEAP_UNIT * HEAP_UNIT;
++   const size_t end = ps5p_round_up(offset + bytes, HEAP_UNIT);
++   int ok = 1;
++   pthread_mutex_lock(&segment_lock);
++   while (at < end) {
++      if (!unit_out[at / HEAP_UNIT]) {
++         at += HEAP_UNIT;
++         continue;
++      }
++      const unsigned i = segment_at(at);
++      size_t length = segments[i].offset + segments[i].bytes - at, got = 0;
++      if (length > end - at)
++         length = end - at;
++      if (segment_count + 2 > HEAP_MAX_SEGMENTS) {
++         ok = 0;
++         break;
++      }
++      int64_t start = ps5_heap_piece(length, PS5_KERNEL_DIRECT_TYPE_CPU, &got);
++      if (start < 0)
++         for (got = length; ps5p_allocate_direct(got, &start) != 0; got = ps5p_round_up(got / 2, HEAP_UNIT)) {
++            start = -1;
++            if (got <= HEAP_UNIT)
++               break;
++         }
++      if (start < 0) {
++         ok = 0;
++         break;
++      }
++      void *const want = (void *)(range_base + at);
++      void *mapped = want;
++      if (sceKernelMapDirectMemory(&mapped, got, HEAP_PROTECTION, PS5_KERNEL_MAP_FIXED, start, HEAP_UNIT) != 0 || mapped != want) {
++         sceKernelReleaseDirectMemory(start, got);
++         ok = 0;
++         break;
++      }
++      segment_split(i, at, got, start);
++      memset(&unit_out[at / HEAP_UNIT], 0, got / HEAP_UNIT);
++      mapped_bytes += got;
++      if (mapped_bytes > peak_bytes)
++         peak_bytes = mapped_bytes;
++      __atomic_fetch_sub(&out_bytes, got, __ATOMIC_RELAXED);
++      taken_bytes += got;
++      at += got;
++   }
++   pthread_mutex_unlock(&segment_lock);
++   return ok;
++}
++
++void
++ps5p_heap_count_lost(void)
++{
++   __atomic_fetch_add(&lost_blocks, 1, __ATOMIC_RELAXED);
++}
++
+ /* Once, by whichever thread asks first; the others wait for it. */
+ static bool
+ once(int *state, bool (*make)(void *), void *context)
+@@ -289,6 +618,40 @@ ps5_heap_stats(struct ps5_heap_stats *stats)
           stats->in_use_bytes += ps5p_mspace_in_use(arenas[i]);
  }
  
@@ -224,14 +838,77 @@ index c534a21..ef2a5d3 100644
 +         ps5p_mspace_holes(arenas[i], &holes->bytes, &holes->unit_bytes, &holes->large_bytes, &holes->top_bytes);
 +}
 +
++bool
++ps5_heap_give(int idle, unsigned runs)
++{
++   bool more = false;
++   for (unsigned i = 0; i < HEAP_ARENAS; i++)
++      if (__atomic_load_n(&arena_states[i], __ATOMIC_ACQUIRE) == 2) {
++         unsigned left = runs;
++         more |= ps5p_mspace_give(arenas[i], idle, &left) == 0 && left == 0;
++      }
++   return more;
++}
++
++void
++ps5_heap_given(struct ps5_heap_given *given)
++{
++   /* Read without the locks: a report, not a decision. */
++   given->out_bytes = __atomic_load_n(&out_bytes, __ATOMIC_RELAXED);
++   given->out_runs = out_runs;
++   given->given_bytes = given_bytes;
++   given->taken_bytes = taken_bytes;
++   given->piece_bytes = piece_bytes;
++   given->pieces = piece_count;
++   given->lost = __atomic_load_n(&lost_blocks, __ATOMIC_RELAXED);
++}
++
  void
  ps5_heap_trim(void)
  {
 diff --git a/platform/tests/host_kernel.c b/platform/tests/host_kernel.c
-index 28f67af..4909d24 100644
+index 28f67af..1574d23 100644
 --- a/platform/tests/host_kernel.c
 +++ b/platform/tests/host_kernel.c
-@@ -139,6 +139,16 @@ allocate_direct(int64_t search_start, int64_t search_end, size_t length, size_t
+@@ -39,6 +39,8 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+ static int memory_fd = -1;
+ static unsigned char *used; /* one byte per unit */
+ static long long allocations;
++/* (Longshot Trinity) units released or mapped that were not allocated */
++static long long direct_errors;
+ static int fail_call = HOST_CALL_NONE;
+ static int fail_countdown;
+ 
+@@ -88,6 +90,28 @@ host_direct_allocations(void)
+    return count;
+ }
+ 
++long long
++host_direct_errors(void)
++{
++   pthread_mutex_lock(&lock);
++   const long long count = direct_errors;
++   pthread_mutex_unlock(&lock);
++   return count;
++}
++
++/* Units allocated now */
++long long
++host_direct_units(void)
++{
++   long long count = 0;
++   pthread_mutex_lock(&lock);
++   setup();
++   for (int64_t unit = 0; unit < UNITS; unit++)
++      count += used[unit];
++   pthread_mutex_unlock(&lock);
++   return count;
++}
++
+ int64_t
+ sceKernelGetDirectMemorySize(void)
+ {
+@@ -139,6 +163,16 @@ allocate_direct(int64_t search_start, int64_t search_end, size_t length, size_t
     return (int32_t)0x8002000c;
  }
  
@@ -248,7 +925,7 @@ index 28f67af..4909d24 100644
  /* A payload has no direct memory budget of its own: the plain call is refused. */
  int32_t
  sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t length,
-@@ -147,9 +157,12 @@ sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t l
+@@ -147,9 +181,12 @@ sceKernelAllocateDirectMemory(int64_t search_start, int64_t search_end, size_t l
     (void)memory_type;
     pthread_mutex_lock(&lock);
     const bool payload = payload_mode;
@@ -261,7 +938,7 @@ index 28f67af..4909d24 100644
     return allocate_direct(search_start, search_end, length, alignment, physical_start);
  }
  
-@@ -158,6 +171,11 @@ sceKernelAllocateDirectMemoryForApp(int64_t search_start, int64_t search_end, si
+@@ -158,6 +195,11 @@ sceKernelAllocateDirectMemoryForApp(int64_t search_start, int64_t search_end, si
                                      size_t alignment, int memory_type, int64_t *physical_start)
  {
     (void)memory_type;
@@ -273,8 +950,28 @@ index 28f67af..4909d24 100644
     return allocate_direct(search_start, search_end, length, alignment, physical_start);
  }
  
+@@ -166,6 +208,8 @@ sceKernelReleaseDirectMemory(int64_t start, size_t length)
+ {
+    pthread_mutex_lock(&lock);
+    setup();
++   for (size_t unit = 0; unit < length / (size_t)UNIT; unit++)
++      direct_errors += !used[start / UNIT + (int64_t)unit];
+    memset(used + start / UNIT, 0, length / (size_t)UNIT);
+    allocations--;
+    pthread_mutex_unlock(&lock);
+@@ -256,6 +300,10 @@ sceKernelMapDirectMemory(void **address, size_t length, int protection, int flag
+    if (protection & PS5_KERNEL_PROT_CPU_EXEC)
+       return REFUSED;
+    setup();
++   pthread_mutex_lock(&lock);
++   for (size_t unit = 0; unit < length / (size_t)UNIT; unit++)
++      direct_errors += !used[direct_start / UNIT + (int64_t)unit];
++   pthread_mutex_unlock(&lock);
+    void *const hint = *address ? *address : unhinted(length);
+    const int placement = (flags & PS5_KERNEL_MAP_FIXED) ? MAP_FIXED
+                          : *address                     ? 0
 diff --git a/platform/tests/host_kernel.h b/platform/tests/host_kernel.h
-index 4e0df83..aa00bf2 100644
+index 4e0df83..a75819a 100644
 --- a/platform/tests/host_kernel.h
 +++ b/platform/tests/host_kernel.h
 @@ -7,6 +7,7 @@
@@ -285,14 +982,334 @@ index 4e0df83..aa00bf2 100644
  
  enum {
     HOST_CALL_NONE,
-@@ -23,6 +24,7 @@ void host_fail(int call, int nth);
+@@ -23,6 +24,9 @@ void host_fail(int call, int nth);
  void host_payload_mode(bool on);
  /* Direct-memory allocations outstanding. */
  long long host_direct_allocations(void);
++long long host_direct_errors(void);
++long long host_direct_units(void);
 +void host_direct_longest_run(size_t bytes);
  /* What sceKernelDebugOutText has written, as one string. */
  void host_klog_text(char *out, unsigned long size);
  
+diff --git a/platform/tests/test_heap_give.c b/platform/tests/test_heap_give.c
+new file mode 100644
+index 0000000..109730a
+--- /dev/null
++++ b/platform/tests/test_heap_give.c
+@@ -0,0 +1,312 @@
++/*
++ * PS5 Platform - (Longshot Trinity) the title heap's units given back from the middle of its segments (heap.h, ps5_heap_give).
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * Every block carries a pattern of its own, looked at whenever it is resized or freed, while another thread gives units back as
++ * fast as it can; a unit given back too early is a fault, one shared by two blocks a wrong pattern. dlmalloc's own checks are on
++ * (DEBUG), and the fake kernel counts memory mapped or released that is not allocated.
++ */
++#define _GNU_SOURCE 1
++#include "host_kernel.h"
++#include "ps5platform/heap.h"
++#include "ps5platform/kernel.h"
++
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static unsigned checks, failures;
++#define CHECK(x) (checks++, (x) ? (void)0 : (void)(failures++, printf("%s:%d: %s\n", __FILE__, __LINE__, #x)))
++
++static uint32_t
++next_random(uint32_t *state)
++{
++   *state ^= *state << 13, *state ^= *state >> 17, *state ^= *state << 5;
++   return *state;
++}
++
++struct block {
++   unsigned char *at;
++   size_t bytes;
++   unsigned char mark;
++};
++static atomic_uint wrong, refused;
++
++static void
++fill(struct block *b)
++{
++   memset(b->at, b->mark, b->bytes);
++}
++static void
++look(const struct block *b, size_t bytes)
++{
++   if (bytes && (b->at[0] != b->mark || memcmp(b->at, b->at + 1, bytes - 1) != 0))
++      wrong++;
++}
++
++static size_t
++some_size(uint32_t *r)
++{
++   const uint32_t kind = next_random(r) % 100;
++   if (kind < 50)
++      return 1 + next_random(r) % 400;
++   if (kind < 75)
++      return 1 + next_random(r) % (16 << 10);
++   if (kind < 92)
++      return (32 << 10) + next_random(r) % (256 << 10);
++   if (kind < 99)
++      return (256 << 10) + next_random(r) % (2 << 20);
++   return (2 << 20) + next_random(r) % (6 << 20);
++}
++
++#define BLOCKS 700
++static atomic_bool stop;
++static unsigned rounds = 60000;
++static struct block shared[64]; /* freed by another thread than theirs */
++static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static void *
++work(void *seed)
++{
++   uint32_t r = (uint32_t)(uintptr_t)seed * 2654435761u | 1;
++   struct block *blocks = calloc(BLOCKS, sizeof *blocks);
++   for (unsigned round = 0; round < rounds; round++) {
++      struct block *b = &blocks[next_random(&r) % BLOCKS];
++      const uint32_t what = next_random(&r) % 100;
++      if (!b->at) {
++         b->bytes = some_size(&r);
++         b->mark = (unsigned char)next_random(&r);
++         if (what < 10) {
++            const size_t alignment = (size_t)32 << next_random(&r) % 12;
++            b->at = ps5_heap_memalign(alignment, b->bytes);
++            if ((uintptr_t)b->at % alignment)
++               wrong++;
++         } else if (what < 20) {
++            b->at = ps5_heap_calloc(1, b->bytes);
++            for (size_t i = 0; b->at && i < b->bytes; i++)
++               if (b->at[i]) {
++                  wrong++;
++                  break;
++               }
++         } else {
++            b->at = ps5_heap_malloc(b->bytes);
++         }
++         if (b->at)
++            fill(b);
++         else
++            refused++;
++      } else if (what < 25) {
++         look(b, b->bytes);
++         const size_t bytes = what < 12 ? b->bytes + 1 + next_random(&r) % (300 << 10) : some_size(&r);
++         unsigned char *at = ps5_heap_realloc(b->at, bytes);
++         if (at) {
++            b->at = at;
++            look(b, bytes < b->bytes ? bytes : b->bytes);
++            b->bytes = bytes;
++            fill(b);
++         } else {
++            refused++;
++         }
++      } else if (what < 40) {
++         pthread_mutex_lock(&shared_lock);
++         struct block *s = &shared[next_random(&r) % 64];
++         const struct block swap = *s;
++         *s = *b, *b = swap;
++         pthread_mutex_unlock(&shared_lock);
++      } else {
++         look(b, b->bytes);
++         ps5_heap_free(b->at);
++         b->at = NULL;
++      }
++   }
++   for (unsigned i = 0; i < BLOCKS; i++)
++      if (blocks[i].at) {
++         look(&blocks[i], blocks[i].bytes);
++         ps5_heap_free(blocks[i].at);
++      }
++   free(blocks);
++   return NULL;
++}
++
++static void *
++give(void *idle)
++{
++   while (!stop) {
++      bool more = ps5_heap_give((int)(uintptr_t)idle, 8);
++      while (more && !stop)
++         more = ps5_heap_give(-1, 8);
++      usleep(300);
++   }
++   return NULL;
++}
++
++/* A guest that takes what the heap gave back, and gives it back itself */
++static void *
++guest(void *unused)
++{
++   (void)unused;
++   uint32_t r = 77;
++   int64_t held[256];
++   size_t bytes[256] = {0};
++   while (!stop) {
++      const unsigned i = next_random(&r) % 256;
++      if (bytes[i]) {
++         sceKernelReleaseDirectMemory(held[i], bytes[i]);
++         bytes[i] = 0;
++      } else {
++         held[i] = ps5_heap_piece((size_t)(1 + next_random(&r) % 32) << 16, PS5_KERNEL_DIRECT_TYPE_CPU, &bytes[i]);
++         if (held[i] < 0)
++            bytes[i] = 0;
++      }
++      usleep(20);
++   }
++   for (unsigned i = 0; i < 256; i++)
++      if (bytes[i])
++         sceKernelReleaseDirectMemory(held[i], bytes[i]);
++   return NULL;
++}
++
++static void
++run(int idle, bool with_guest)
++{
++   pthread_t workers[6], giver, taker;
++   stop = false;
++   pthread_create(&giver, NULL, give, (void *)(uintptr_t)idle);
++   if (with_guest)
++      pthread_create(&taker, NULL, guest, NULL);
++   for (uintptr_t i = 0; i < 6; i++)
++      pthread_create(&workers[i], NULL, work, (void *)(i + 1 + (uintptr_t)idle * 10));
++   for (unsigned i = 0; i < 6; i++)
++      pthread_join(workers[i], NULL);
++   stop = true;
++   pthread_join(giver, NULL);
++   if (with_guest)
++      pthread_join(taker, NULL);
++   for (unsigned i = 0; i < 64; i++)
++      if (shared[i].at) {
++         look(&shared[i], shared[i].bytes);
++         ps5_heap_free(shared[i].at);
++         shared[i].at = NULL;
++      }
++}
++
++int
++main(int argc, char **argv)
++{
++   if (argc > 1)
++      rounds = (unsigned)atoi(argv[1]);
++   struct ps5_heap_given g;
++   struct ps5_heap_stats stats;
++
++   /* One free block between two that stay: its inside goes, the segment stays, and comes back for the next block */
++   char *first = ps5_heap_malloc(100 << 10), *rest = ps5_heap_malloc(1800 << 10), *middle = ps5_heap_malloc(20 << 20),
++        *last = ps5_heap_malloc(1000 << 10);
++   CHECK(last > middle && last < middle + (22 << 20)); /* (the same segment's end) */
++   memset(first, 1, 100 << 10), memset(middle, 2, 20 << 20), memset(last, 3, 1000 << 10), memset(rest, 7, 1800 << 10);
++   ps5_heap_free(middle);
++   const long long before = host_direct_units();
++   ps5_heap_stats(&stats);
++   const size_t mapped = stats.mapped_bytes;
++   CHECK(!ps5_heap_give(1, 100));
++   ps5_heap_given(&g);
++   CHECK(g.out_bytes == 0); /* seen once */
++   CHECK(!ps5_heap_give(1, 100));
++   ps5_heap_given(&g);
++   CHECK(g.out_bytes >= (19 << 20) && g.out_bytes <= (20 << 20) && g.out_runs == 1 && g.pieces == 1 && g.piece_bytes == g.out_bytes);
++   CHECK(before - host_direct_units() == (long long)(g.out_bytes >> 16));
++   ps5_heap_stats(&stats);
++   CHECK(stats.mapped_bytes == mapped - g.out_bytes);
++   CHECK(first[0] == 1 && first[(100 << 10) - 1] == 1 && last[0] == 3 && last[(1000 << 10) - 1] == 3 && rest[(1800 << 10) - 1] == 7);
++   const size_t out = g.out_bytes;
++   char *part = ps5_heap_malloc(3 << 20); /* the best fit: only its own units come back */
++   CHECK(part == middle);
++   memset(part, 4, 3 << 20);
++   ps5_heap_given(&g);
++   CHECK(out - g.out_bytes >= (3 << 20) && out - g.out_bytes <= (3 << 20) + (128 << 10));
++   part = ps5_heap_realloc(part, 6 << 20); /* grows in place into the rest */
++   CHECK(part == middle && part[(3 << 20) - 1] == 4);
++   memset(part, 5, 6 << 20);
++   ps5_heap_free(part);
++   size_t got = 0;
++   const int64_t piece = ps5_heap_piece(1 << 20, 12, &got);
++   CHECK(piece >= 0 && got == (1 << 20));
++   CHECK(sceKernelReleaseDirectMemory(piece, got) == 0);
++
++   /* No memory for a unit that is out: the block comes from elsewhere or not at all, and nothing is lost of it */
++   ps5_heap_give(0, 100);
++   host_fail(HOST_CALL_ALLOCATE, -1);
++   CHECK(ps5_heap_malloc(18 << 20) == NULL);
++   host_fail(HOST_CALL_NONE, 0);
++   char *whole = ps5_heap_malloc(18 << 20);
++   CHECK(whole == middle);
++   memset(whole, 6, 18 << 20);
++   ps5_heap_free(whole);
++
++   /* The same for small blocks, which split the smallest free block there is: up to the end of its first unit, then no memory */
++   ps5_heap_give(0, 100);
++   host_fail(HOST_CALL_ALLOCATE, -1);
++   char *small[4096];
++   unsigned made = 0;
++   while (made < 4096 && (small[made] = ps5_heap_malloc(200)))
++      memset(small[made++], 9, 200);
++   host_fail(HOST_CALL_NONE, 0);
++   for (unsigned i = 0; i < made; i++)
++      ps5_heap_free(small[i]);
++
++   /* The segment goes as a whole with units out of it: nothing is released twice */
++   ps5_heap_give(0, 100);
++   ps5_heap_free(first), ps5_heap_free(rest), ps5_heap_free(last);
++   ps5_heap_trim();
++   CHECK(host_direct_errors() == 0);
++
++   run(0, false);
++   CHECK(wrong == 0 && refused == 0 && host_direct_errors() == 0);
++   run(0, true);
++   CHECK(wrong == 0 && refused == 0 && host_direct_errors() == 0);
++   host_direct_longest_run(256 << 10); /* a console in pieces */
++   run(1, true);
++   CHECK(wrong == 0 && refused == 0 && host_direct_errors() == 0);
++   host_direct_longest_run(0);
++
++   /* Memory runs out now and then: refused at worst */
++   const pthread_t none = 0;
++   (void)none;
++   stop = false;
++   rounds /= 2;
++   pthread_t giver, workers[4];
++   pthread_create(&giver, NULL, give, (void *)0);
++   for (uintptr_t i = 0; i < 4; i++)
++      pthread_create(&workers[i], NULL, work, (void *)(i + 100));
++   for (unsigned i = 0; i < 300; i++) {
++      host_fail(HOST_CALL_ALLOCATE, i % 3 ? -1 : 5);
++      usleep(1000);
++      host_fail(HOST_CALL_NONE, 0);
++      usleep(1500);
++   }
++   for (unsigned i = 0; i < 4; i++)
++      pthread_join(workers[i], NULL);
++   stop = true;
++   pthread_join(giver, NULL);
++   for (unsigned i = 0; i < 64; i++)
++      if (shared[i].at)
++         look(&shared[i], shared[i].bytes), ps5_heap_free(shared[i].at), shared[i].at = NULL;
++   CHECK(wrong == 0 && host_direct_errors() == 0);
++   const unsigned refusals = refused;
++
++   ps5_heap_given(&g);
++   const unsigned lost = g.lost;
++   ps5_heap_trim();
++   while (ps5_heap_give(0, 1000)) {}
++   ps5_heap_stats(&stats);
++   ps5_heap_given(&g);
++   CHECK((long long)(stats.mapped_bytes >> 16) == host_direct_units()); /* the table is what the kernel has */
++   CHECK(lost > 0 || stats.mapped_bytes < (48 << 20)); /* (each arena keeps a free end) */
++   printf("heap give: %llu MiB given back and %llu MiB taken again in all; %u refusals while memory ran out, %u blocks lost then; at the end "
++          "%zu KiB mapped, %zu KiB out in %u runs\n", g.given_bytes >> 20, g.taken_bytes >> 20, refusals, lost, stats.mapped_bytes >> 10,
++          g.out_bytes >> 10, g.out_runs);
++   printf("heap give: %u of %u checks passed\n", checks - failures, checks);
++   return failures != 0;
++}
 diff --git a/platform/tests/test_platform.c b/platform/tests/test_platform.c
 index c8f459b..4f5d910 100644
 --- a/platform/tests/test_platform.c

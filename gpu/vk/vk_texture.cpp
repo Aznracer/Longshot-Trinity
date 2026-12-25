@@ -37,6 +37,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "vk_flicker.h"
 #include "vk_texture.h"
 #include "lazy_modules.h"
 #include "vk_new.h"
@@ -4667,6 +4668,9 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         const int k = depth ? 1 : (is_bc(x.format) || is_astc(x.format) || astc) ? 2 : (x.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ? 0 : 3;
         st_made_kind[k]++, st_made_kind_bytes[k] += x.bytes;
     }
+    if (flicker_on) [[unlikely]]
+        flicker_note("#%u %#llx %ux%ux%u x%u NVN %#x made%s", p->id, (unsigned long long)p->gpu, p->width, p->height, p->depth, p->layers,
+                     p->nvn_format, depth ? " (depth)" : as_target ? " (target)" : "");
     p->key_layout = key.layout, p->key_cls = key.cls;
     {   // (another image at this storage: what tells them apart; content one renders the other does not see)
         static int told;
@@ -5596,6 +5600,10 @@ void rewrites_frame() {   // (once a texture frame)
 
 #define gpu_owned_since gpu_owned_since_active
 Texture* texture_touch(Texture* tex, bool for_sampling) {
+    if (flicker_on && for_sampling && tex->gpu_written && tex->last_frame + 1 < frame_no && tex->last_written + 1 < frame_no) [[unlikely]]
+        flicker_note("#%u %#llx %ux%u x%u NVN %#x sampled after %llu frames, last drawn %llu frames ago", tex->id, (unsigned long long)tex->gpu,
+                     tex->width, tex->height, tex->layers, tex->nvn_format, (unsigned long long)(frame_no - tex->last_frame),
+                     (unsigned long long)(frame_no - tex->last_written));
     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
     tex->last_value = rec_value;
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
@@ -5603,6 +5611,9 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     trinity_trace::note(tex, 's');
     if (upload_defer(*tex)) {
         trinity_trace::note(tex, 'd');
+        if (flicker_on) [[unlikely]]
+            flicker_note("#%u %#llx %ux%u NVN %#x left for a later frame: sampled as the placeholder", tex->id, (unsigned long long)tex->gpu,
+                         tex->width, tex->height, tex->nvn_format);
         return nullptr;
     }
     // contents: from guest memory unless the GPU wrote the image (then it is the content, unless the texture was
@@ -5763,6 +5774,9 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         tex->uploaded = true;
         tex->upload_gen = gen;
         watch_tex(tex, "NOT uploaded (over storage the GPU rendered)");
+        if (flicker_on) [[unlikely]]
+            flicker_note("#%u %#llx %ux%u x%u NVN %#x sampled with nothing in it (storage the GPU rendered, not uploaded)", tex->id,
+                         (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format);
         if (remade_log_on()) {   // (made again after its eviction, and sampled empty)
             std::lock_guard lk(evicted_mu);
             auto r = remade.find(tex);
@@ -5827,6 +5841,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  tex->uploaded ? " again" : "");
         }
     }
+    if (flicker_on && (tex->gpu_written || gpu_dirty || !up_ok)) [[unlikely]]
+        flicker_note("#%u %#llx %ux%u x%u NVN %#x uploaded%s%s%s", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers,
+                     tex->nvn_format, tex->gpu_written ? " over what the GPU drew" : "", gpu_dirty ? ", a GPU buffer wrote it" : "",
+                     up_ok ? "" : ": FAILED");
     if (up_ok) {
         if (gpu_dirty) {
             tex->gpu_wrote_seen = gpu_dirty;
@@ -9170,6 +9188,9 @@ void texture_frame(uint64_t completed) {
         {   // (longshot) why it goes, and whether its texels go with it (evict_reason.h). The flush above can fail: then they did
             const bool lost = evict_reason::texels_lost(tex->gpu_written, e.overwritten, e.flush && flushed_ok.count(tex));
             tally.add(evict_reason::classify(e.shifted, e.overwritten), lost, tex->bytes, tex->released);
+            if (flicker_on) [[unlikely]]
+                flicker_note("#%u %#llx %ux%u x%u NVN %#x let go%s%s", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers,
+                             tex->nvn_format, e.shifted || e.overwritten ? ", drawn over" : "", lost ? ", what the GPU drew lost" : "");
             static int lost_logged;
             if (lost && lost_logged++ < 100)
                 // (always over the budget: a sweep lets only drawn-over textures go, and those lose nothing)

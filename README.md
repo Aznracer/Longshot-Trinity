@@ -86,6 +86,7 @@ Frame rates are from a PS5 Pro: the game's own frames, without the ones frame ge
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v0.8.91 | not measured yet | not measured yet | |
 | v0.8.90 | 43 to 60 fps, 50 on average: 47 standing still, 54 riding | | Remote Play: 1440p output, 1080p display |
 | v0.8.89 | 45 to 57 fps, 50 on average | | TV: 1440p output, 4K display |
 | v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV: 1440p output, 4K display |
@@ -94,6 +95,7 @@ Frame rates are from a PS5 Pro: the game's own frames, without the ones frame ge
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v0.8.91:** memory that sat unused inside the game's heap goes back to the console
 - **v0.8.90:** fewer short black flickers on far rocks: a depth picture the game reads is kept up to date again; a little less
   memory held by render targets; a memory lookup fix from Grapnel Shot Next
 - **v0.8.89:** grass, foliage and the game's visibility checks no longer make the graphics chip finish everything else first; a

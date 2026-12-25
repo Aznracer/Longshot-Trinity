@@ -119,6 +119,14 @@ static int reserve_window(void) {
    only where none is free at that size; smaller ones fill the gaps the driver cannot use. HOS_PS5_BLOCK_ALIGN=0: a unit's, as
    before */
 #define DRIVER_PIECE (2ULL << 20)
+#ifdef PS5_HEAP_GIVE
+/* (Longshot Trinity v0.8.91) HOS_PS5_HEAP_GIVE=0: the heap keeps the memory inside its free blocks, as before (asked anew each time:
+   the first asks come before longshot_env.txt is read) */
+static int heap_give_on(void) {
+    const char *e = getenv("HOS_PS5_HEAP_GIVE");
+    return !(e && e[0] == '0' && !e[1]);
+}
+#endif
 static int block_align_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -129,6 +137,18 @@ static int block_align_on(void) {
 }
 /* n bytes of direct memory, contiguous in the current block or a new one of at least BLOCK; -1 when there is none */
 static int64_t direct_take(uint64_t n, uint64_t *got) {
+#ifdef PS5_HEAP_GIVE
+    /* (Longshot Trinity v0.8.91: a few units, and the block used up: of the runs the heap gave back first (heap_trim_loop), which are
+       too short for the driver, before another whole block) */
+    if (block_next >= block_end && n <= DRIVER_PIECE) {
+        size_t run = 0;
+        const int64_t piece = ps5_heap_piece(n, DIRECT_TYPE, &run);
+        if (piece >= 0) {
+            *got = run;
+            return piece;
+        }
+    }
+#endif
     if (block_next >= block_end) {
         uint64_t size = n > BLOCK ? (n + BLOCK - 1) & ~(BLOCK - 1) : BLOCK;
         if (size > (1ULL << 30)) size = 1ULL << 30;   /* (a large commit takes 1 GiB blocks, one after another) */
@@ -250,6 +270,9 @@ static int commit_units_wait(uintptr_t lo, uintptr_t hi) {
         pthread_mutex_unlock(&window_lock);
 #ifdef PS5_HEAP_TRIM
         if (!tries) ps5_heap_trim();
+#endif
+#ifdef PS5_HEAP_GIVE
+        if (!tries && heap_give_on()) ps5_heap_give(0, 256);
 #endif
         sceKernelUsleep(20000);
         pthread_mutex_lock(&window_lock);
@@ -833,6 +856,18 @@ static void *heap_trim_loop(void *unused) {
     for (;;) {
         sceKernelUsleep(10000000);
         ps5_heap_trim();
+#ifdef PS5_HEAP_GIVE
+        /* (Longshot Trinity v0.8.91) and the whole units inside the blocks that stayed free since the look before: a title's heap held
+           570 MiB so all through a session, in segments that small blocks kept. A few runs at a time, the arenas' locks free between
+           them: the threads that allocate wait for a run's system calls at most */
+        if (heap_give_on()) {
+            bool more = ps5_heap_give(1, 4);
+            for (int i = 0; more && i < 1000; i++) {
+                sceKernelUsleep(2000);
+                more = ps5_heap_give(-1, 4);
+            }
+        }
+#endif
     }
     return NULL;
 }
@@ -1367,36 +1402,79 @@ void hos_srw_release(SRWLOCK *l) {
     else hos_srw_unlock_shared(l);
 }
 
-/* The title's free direct memory in all, whatever its pieces' sizes: every allocated range walked (~240 of them in play). */
+/* The title's free direct memory in all, whatever its pieces' sizes: every allocated range walked (~240 of them in play).
+   (Longshot Trinity v0.8.91: but the runs the heap gave back and nobody took yet, where they lie in no whole piece the driver could
+   take: the game's pages and the heap itself use them, a texture cannot, and the renderer plans its textures by this) */
 static uint64_t direct_room_now(uint64_t *pieces) {
     struct { int64_t start, end; int type; } q;
     int sceKernelDirectMemoryQuery(int64_t offset, int flags, void *info, size_t size);
     const int64_t total = (int64_t)sceKernelGetDirectMemorySize();
-    uint64_t held = 0, n = 0;
+    uint64_t held = 0, n = 0, small = 0;
     int64_t off = 0, last_end = 0;
+#define GAP_SMALL(a, b) do { \
+        const int64_t lo_ = ((a) + (int64_t)DRIVER_PIECE - 1) & ~(int64_t)(DRIVER_PIECE - 1), hi_ = (b) & ~(int64_t)(DRIVER_PIECE - 1); \
+        small += (uint64_t)((b) - (a) - (hi_ > lo_ ? hi_ - lo_ : 0)); \
+    } while (0)
     while (off < total && sceKernelDirectMemoryQuery(off, 1, &q, sizeof q) == 0 && q.end > q.start) {
-        if (q.start > last_end) n++;
+        if (q.start > last_end) {
+            n++;
+            GAP_SMALL(last_end, q.start);
+        }
         held += (uint64_t)(q.end - q.start), last_end = q.end, off = q.end;
     }
-    if (last_end < total) n++;
+    if (last_end < total) {
+        n++;
+        GAP_SMALL(last_end, total);
+    }
+#undef GAP_SMALL
     if (pieces) *pieces = n;
-    return (uint64_t)total - held;
+    uint64_t runs = 0;
+#ifdef PS5_HEAP_GIVE
+    struct ps5_heap_given given;
+    ps5_heap_given(&given);
+    runs = given.piece_bytes < small ? given.piece_bytes : small;
+#endif
+    (void)small;
+    return (uint64_t)total - held - runs;
 }
-/* The same for the renderer, which asks at every texture it makes (gpu/vk/vk_texture.cpp): counted at most every 50 ms. */
-uint64_t hos_ps5_direct_room(void) {
-    static int64_t at;
-    static uint64_t room;
+/* The same for the renderer, which asks at every texture it makes (gpu/vk/vk_texture.cpp): counted at most every 50 ms.
+   (Longshot Trinity v0.8.91: by a thread of its own while the renderer asks. The heap's runs given back made a count of ~240 ranges
+   one of ~900, on the thread that records the frame. One older than 250 ms is counted where it is asked for, as before) */
+static int64_t room_at, room_asked;
+static uint64_t room_seen;
+static int64_t room_clock(void) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    const int64_t was = __atomic_load_n(&at, __ATOMIC_RELAXED);
-    if (!was || now.QuadPart - was > 50000000LL) {
-        __atomic_store_n(&room, direct_room_now(NULL), __ATOMIC_RELAXED);
-        __atomic_store_n(&at, now.QuadPart, __ATOMIC_RELAXED);
+    return now.QuadPart;
+}
+static uint64_t room_count(void) {
+    const uint64_t room = direct_room_now(NULL);
+    __atomic_store_n(&room_seen, room, __ATOMIC_RELAXED);
+    __atomic_store_n(&room_at, room_clock(), __ATOMIC_RELAXED);
+    return room;
+}
+static void *room_count_loop(void *unused) {
+    (void)unused;
+    for (;;) {
+        sceKernelUsleep(50000);
+        if (room_clock() - __atomic_load_n(&room_asked, __ATOMIC_RELAXED) < 100000000LL) room_count();
     }
-    return __atomic_load_n(&room, __ATOMIC_RELAXED);
+    return NULL;
+}
+uint64_t hos_ps5_direct_room(void) {
+    static int started;
+    const int64_t now = room_clock();
+    __atomic_store_n(&room_asked, now, __ATOMIC_RELAXED);
+    if (!__atomic_exchange_n(&started, 1, __ATOMIC_RELAXED)) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, room_count_loop, NULL) == 0) pthread_detach(t);
+    }
+    const int64_t was = __atomic_load_n(&room_at, __ATOMIC_RELAXED);
+    if (!was || now - was > 250000000LL) return room_count();
+    return __atomic_load_n(&room_seen, __ATOMIC_RELAXED);
 }
 /* counted now: before an image that may bring the title near its floor (gpu/vk/room_ahead.h) */
-uint64_t hos_ps5_direct_room_fresh(void) { return direct_room_now(NULL); }
+uint64_t hos_ps5_direct_room_fresh(void) { return room_count(); }
 
 /* ---- (Longshot Oberon's KU1 and KEPT_PRESSURE, 2026-12-07) the decommitted units' memory, kept, given back under pressure ----
    hos_ps5_decommit and the reclaim keep each unit's direct memory in free_units for the game's next commits, and never gave any
@@ -1864,6 +1942,14 @@ static void *cpu_meter(void *unused) {
                     "%llu MiB at the arenas' ends (counted in %.2f ms)\n", (unsigned long long)(holes.bytes >> 20),
                     (unsigned long long)(holes.unit_bytes >> 20), (unsigned long long)(holes.large_bytes >> 20),
                     (unsigned long long)(holes.top_bytes >> 20), now_ms() - h0);
+#ifdef PS5_HEAP_GIVE
+            struct ps5_heap_given given;
+            ps5_heap_given(&given);
+            fprintf(stderr, "[ps5] heap give (HOS_PS5_HEAP_GIVE): %llu MiB of those units are the console's now, in %u runs (%llu MiB given back and "
+                    "%llu MiB taken again in all); %llu MiB of their memory not used by anyone yet, in %u pieces; %u blocks lost\n",
+                    (unsigned long long)(given.out_bytes >> 20), given.out_runs, given.given_bytes >> 20, given.taken_bytes >> 20,
+                    (unsigned long long)(given.piece_bytes >> 20), given.pieces, given.lost);
+#endif
         }
 #endif
         fprintf(stderr, "[ps5] cpu: %.0f%% of one core (user %.0f%%, system %.0f%%) over %.1f s; guest pages %llu MiB; heap %llu MiB "

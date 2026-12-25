@@ -1,9 +1,7 @@
-# v0.8.90
-**New since v0.8.89**
-- Fewer short black flickers on far rocks in Hyrule Field: the game reads a small depth picture, and Trinity left old data in its place. One was still seen in a 7 minute test (`RX_VK_DEPTH_TWIN=0` in `longshot_env.txt` goes back to the old way)
-- A little less memory held by render targets, about 50 MB in the test: small ones no longer keep large blocks from going back to the console (`RX_VK_TARGET_SPLIT_MB=0` for the old way)
-- Hyrule Field on a PS5 Pro over Remote Play (1440p output, 1080p display, 60 cap, not counting frame generation): 43 to 60 fps, 50 on average
-- A remembered memory lookup could answer for the block next to it (from Grapnel Shot Next, by hypnotiqphil)
+# v0.8.91
+**New since v0.8.90**
+- Memory that sat unused inside the game's heap goes back to the console: more room before the game has to close itself, above all around warps (`HOS_PS5_HEAP_GIVE=0` in `longshot_env.txt` for the old way)
+- For testing: `RX_VK_FLICKER_LOG=1` finds a part of the picture that goes black for one frame, tells the log what that frame did, and saves pictures of it in `flicker/`
 
 **Upgrading from v0.8.84 or later**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
