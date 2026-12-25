@@ -81,16 +81,16 @@ More: [the PS5 port](docs/PS5.md), [the port's working notes](ps5/README.md), an
 
 ## Versions and performance
 
-Frame rates are from a PS5 Pro: the game's own frames, without the ones frame generation adds. The cap was 60, with a 1440p game
-picture shown at 4K on the TV or 1080p over Remote Play, textures up to 4096 and HDR on.
+Frame rates are from a PS5 Pro: the game's own frames, without the ones frame generation adds. The cap was 60, with textures up to
+4096 and HDR on. The game's output is 1440p in both setups: on the TV it is shown on a 4K display, over Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v0.8.90 | 43 to 60 fps, 50 on average: 47 standing still, 54 riding | | Remote Play, 1080p |
-| v0.8.89 | 45 to 57 fps, 50 on average | | TV, 4K |
-| v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV, 4K |
-| v0.8.87 | 44 to 48 fps | | Remote Play, 1080p |
-| v0.8.86 | 46 to 49 fps | | TV, 4K |
+| v0.8.90 | 43 to 60 fps, 50 on average: 47 standing still, 54 riding | | Remote Play: 1440p output, 1080p display |
+| v0.8.89 | 45 to 57 fps, 50 on average | | TV: 1440p output, 4K display |
+| v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV: 1440p output, 4K display |
+| v0.8.87 | 44 to 48 fps | | Remote Play: 1440p output, 1080p display |
+| v0.8.86 | 46 to 49 fps | | TV: 1440p output, 4K display |
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 

@@ -2,6 +2,7 @@
 **New since v0.8.89**
 - Fewer short black flickers on far rocks in Hyrule Field: the game reads a small depth picture, and Trinity left old data in its place. One was still seen in a 7 minute test (`RX_VK_DEPTH_TWIN=0` in `longshot_env.txt` goes back to the old way)
 - A little less memory held by render targets, about 50 MB in the test: small ones no longer keep large blocks from going back to the console (`RX_VK_TARGET_SPLIT_MB=0` for the old way)
+- Hyrule Field on a PS5 Pro over Remote Play (1440p output, 1080p display, 60 cap, not counting frame generation): 43 to 60 fps, 50 on average
 - A remembered memory lookup could answer for the block next to it (from Grapnel Shot Next, by hypnotiqphil)
 
 **Upgrading from v0.8.84 or later**
