@@ -97,13 +97,13 @@ jobs:
         run: bash ps5/builder/build_kit.sh
       - name: The logs, when it failed
         if: failure()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: kit-logs
           path: work/build-kit
       - name: Pack the kit
         run: tar -C dist -cf kit.tar kit
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: kit
           path: kit.tar
@@ -131,7 +131,7 @@ jobs:
           mkdir empty && : > empty/longshot_shaders.bin
           sh prep/run.sh empty | tee started.txt && grep -q "@@done shaders" started.txt
       - run: tar -cf prep.tar prep
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: prep-x64
           path: prep.tar
@@ -158,7 +158,7 @@ jobs:
           mkdir empty && : > empty/longshot_shaders.bin
           sh prep/run.sh empty | tee started.txt && grep -q "@@done shaders" started.txt
       - run: tar -cf prep.tar prep
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: prep-arm64
           path: prep.tar
@@ -179,10 +179,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: true
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: kit
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: prep-x64
       - name: Unpack the kit and the shader preparation
@@ -191,7 +191,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ libxcb-cursor0 xz-utils
       - name: Build Linux x64 AppImage
         run: python3 -I ps5/builder/package.py --system linux-x64 --prep prep
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: builder-linux-x64
           path: |
@@ -219,10 +219,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: true
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: kit
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: prep-x64
       - name: Unpack the kit and the shader preparation
@@ -231,7 +231,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ xz-utils || sudo apt-get install -y --no-install-recommends g++ xz-utils
       - name: Build Windows x64 ZIP
         run: python3 -I ps5/builder/package.py --system windows-x64 --prep prep
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: builder-windows-x64
           path: |
@@ -259,10 +259,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: true
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: kit
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: prep-x64
       - name: Unpack the kit and the shader preparation
@@ -275,7 +275,7 @@ jobs:
           ditto -x -k dist/builder/*-macos-x64.zip /tmp/mac-x64
           /tmp/mac-x64/LongshotTrinityBuilder-Intel.app/Contents/MacOS/LongshotTrinityBuilder --cli --check
           QT_QPA_PLATFORM=offscreen /tmp/mac-x64/LongshotTrinityBuilder-Intel.app/Contents/Resources/python/bin/python3 -I -u /tmp/mac-x64/LongshotTrinityBuilder-Intel.app/Contents/Resources/app/app.py --self-test
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: builder-macos-x64
           path: |
@@ -304,12 +304,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: true
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: kit
       - name: Unpack the kit
         run: mkdir -p dist && tar -C dist -xf kit.tar && rm kit.tar
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: ${{ needs.prep-arm64.result == 'success' && 'prep-arm64' || 'prep-x64' }}
       - name: Unpack its shader preparation
@@ -328,7 +328,7 @@ jobs:
           for f in tools/bin/ps5-native-tool tools/bin/longshot-builder; do   # (made here: the others are signed downloads)
             codesign --verify -a arm64 "$f" || { echo "::error::$f has no signature: an Apple Silicon Mac would not start it"; exit 1; }
           done
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: builder-macos-arm64
           path: |
