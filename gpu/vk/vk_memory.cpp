@@ -183,6 +183,21 @@ uint64_t mem_rec_value = 0, mem_completed = 0;   // (the recording being made, a
 struct GuestPool {
     uint64_t lo = 0, hi = 0;   // (aligned outwards the same way, so an import covers what the lookup found)
     uint64_t glo = 0, ghi = 0;   // (the game's own pool, as it made it: game_pool_of)
+    /// The addresses round a that game_pool_of finds the same pool for as for a, which it found one for: [from, until). Its walk
+    /// starts at the last pool from a down and takes the first of the game's own that holds a: up to the next pool's start the
+    /// walk is the same, and of the pools it passed over, none may hold an address of these
+    static std::pair<uint64_t, uint64_t> found_for(const std::vector<GuestPool>& pools, uint64_t a) {
+        const auto next = std::upper_bound(pools.begin(), pools.end(), a, [](uint64_t v, const GuestPool& p) { return v < p.lo; });
+        const auto it = next - 1;
+        uint64_t from = it->lo, until = next == pools.end() ? UINT64_MAX : next->lo;
+        for (auto g = it; ; --g) {
+            if (a >= g->glo && a < g->ghi) return {std::max(from, g->glo), std::min(until, g->ghi)};
+            if (a < g->glo) until = std::min(until, g->glo);
+            else from = std::max(from, g->ghi);
+            if (g == pools.begin() || it - g >= 8) break;
+        }
+        return {from, std::min(until, it->hi)};   // (in the rounding only)
+    }
 };
 
 std::vector<GuestPool> guest_pools;   // by lo, from the host
@@ -5768,18 +5783,24 @@ static bool game_pool_of(uint64_t gpu, uint64_t& lo, uint64_t& hi) {   // (pools
 bool guest_span_covers(uint64_t gpu, uint64_t lo, uint64_t hi, uint64_t cached_gen, uint64_t gen) {
     return cached_gen == gen && lo < hi && gpu >= lo && gpu < hi;
 }
-struct GuestSpan { uint64_t lo = 1, hi = 0, gen = 0; };
+/// The pool last found [lo, hi), and the addresses it is the one for [from, until) (Grapnel Shot Next 81ca17eb, by hypnotiqphil:
+/// there a list of plants was bound for 4 or 8 KB of its 400, and a cut plant gave its rupee and stayed). Trinity's pools are the
+/// game's own spans and end where they end; what was left is an address in one's rounding, whose rounded span answered for the
+/// next pool's start, and a pool inside another
+struct GuestSpan { uint64_t lo = 1, hi = 0, gen = 0, from = 1, until = 0; };
 thread_local GuestSpan guest_span;
 bool guest_span_cached(uint64_t gpu, uint64_t* lo, uint64_t* hi) {
     if (gpu >= (1ull << 40)) return false;
     const uint64_t gen = guest_pools_gen.load(std::memory_order_relaxed);
-    if (!guest_span_covers(gpu, guest_span.lo, guest_span.hi, guest_span.gen, gen)) return false;
+    if (!guest_span_covers(gpu, guest_span.from, guest_span.until, guest_span.gen, gen)) return false;
     *lo = guest_span.lo;
     *hi = guest_span.hi;
     return true;
 }
-void guest_span_store(uint64_t lo, uint64_t hi) {   // (pools_mu held: the generation matches the table just read)
-    guest_span = {lo, hi, guest_pools_gen.load(std::memory_order_relaxed)};
+/// What game_pool_of found for gpu, kept (pools_mu held: the generation matches the table just read)
+void guest_span_store(uint64_t gpu, uint64_t lo, uint64_t hi) {
+    const auto [from, until] = GuestPool::found_for(guest_pools, gpu);
+    guest_span = {lo, hi, guest_pools_gen.load(std::memory_order_relaxed), from, until};
 }
 uint64_t gpu_pool_end(uint64_t gpu) {
     uint64_t lo, hi;
@@ -5788,7 +5809,7 @@ uint64_t gpu_pool_end(uint64_t gpu) {
     if (guest_span_cached(gpu, &lo, &hi)) return hi;
     std::lock_guard lk(pools_mu);
     if (game_pool_of(gpu, lo, hi)) {
-        guest_span_store(lo, hi);
+        guest_span_store(gpu, lo, hi);
         return hi;
     }
     const Pool* p = pool_of(gpu, 1);
@@ -5799,7 +5820,7 @@ uint64_t gpu_pool_start(uint64_t gpu) {   // (EvilOOT) where it begins
     if (guest_span_cached(gpu, &lo, &hi)) return lo;
     std::lock_guard lk(pools_mu);
     if (game_pool_of(gpu, lo, hi)) {
-        guest_span_store(lo, hi);
+        guest_span_store(gpu, lo, hi);
         return lo;
     }
     const Pool* p = pool_of(gpu, 1);
