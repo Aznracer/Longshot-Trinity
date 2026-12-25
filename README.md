@@ -86,7 +86,7 @@ picture shown at 4K on the TV or 1080p over Remote Play, textures up to 4096 and
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v0.8.89 | not measured yet | not measured yet | |
+| v0.8.89 | 45 to 57 fps, 50 on average | | TV, 4K |
 | v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV, 4K |
 | v0.8.87 | 44 to 48 fps | | Remote Play, 1080p |
 | v0.8.86 | 46 to 49 fps | | TV, 4K |

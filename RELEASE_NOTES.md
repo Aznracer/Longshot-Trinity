@@ -4,6 +4,8 @@
   - each patch of grass or leaves, up to five times each (`RX_VK_MESH_LIGHT=0` in `longshot_env.txt` goes back to the old way)
   - each check of whether something should be drawn, three times each (`RX_VK_COND_LIGHT=0`)
   - waits where only compute work came before (`RX_VK_COMPUTE_BARRIER=0`)
+- Measured standing still in Hyrule Field on a PS5 Pro, against each of them turned off: up to 1.3 ms less GPU time a frame, about 1 fps faster each. Over a whole ride it is about 1 fps in all: the graphics chip now waits for the processor more
+- Known: a few very short black flickers on the far rocks in Hyrule Field, there in earlier versions too
 - The README has the Trinity picture, and what each version brought with its frame rates
 
 **Upgrading from v0.8.84 or later**
