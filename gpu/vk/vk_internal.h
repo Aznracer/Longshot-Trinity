@@ -523,6 +523,15 @@ struct EarlyWholeReads {
     EarlyWholeReads();
     ~EarlyWholeReads();
 };
+/// A wait for the GPU, whatever for: counted where it is made before the signal (the log line of early starts)
+void memory_early_waited(int64_t ns);
+struct EarlyWaitClock {
+    const std::chrono::steady_clock::time_point from = g_early_on.load(std::memory_order_relaxed) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    ~EarlyWaitClock() {
+        if (from != std::chrono::steady_clock::time_point{})
+            memory_early_waited(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
+    }
+};
 struct EarlySettled {
     int64_t copies, copy_bytes, again, again_bytes, words, looked, changed, conditions, turned, writes, marks, left, waits, wait_ns;   // (waits: for the GPU all the same)
 };

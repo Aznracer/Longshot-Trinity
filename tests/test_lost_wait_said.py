@@ -76,6 +76,7 @@ static bool by_recording = true;
 // (vk_replay.cpp, RX_VK_RECORDER_PARTS: no recorder thread here, a recording's submit made before it can be waited for)
 [[maybe_unused]] static bool wait_seq_submitted(uint64_t, uint64_t&) { return true; }
 namespace rec { struct Settled { Settled() {} ~Settled() {} }; }
+struct EarlyWaitClock { EarlyWaitClock() {} ~EarlyWaitClock() {} };   // (early_start.h)
 static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok);
 namespace {
 /* PIECES */

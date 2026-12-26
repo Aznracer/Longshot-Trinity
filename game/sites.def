@@ -119,6 +119,7 @@ HOS_SITE_ENGINE(texture_compactCopyBack, "texture.compactCopyBack", hos_site_tex
 HOS_SITE_ENGINE(texture_compactPublish, "texture.compactPublish", hos_site_tex_compact_publish)
 HOS_SITE_ENGINE(texture_compactMove, "texture.compactMove", hos_site_tex_compact_move)
 HOS_SITE_ENGINE(texture_compactMade, "texture.compactMade", hos_site_tex_compact_made)
+HOS_SITE_ENGINE(texture_compactMark, "texture.compactMark", hos_site_tex_compact_mark)
 
 /* The physics solver's steps above 60 fps: game/oot_sites.c over game/oot_high_fps.c */
 HOS_SITE_ENGINE(physics_solverSteps, "physics.solverSteps", hos_site_solver_steps)
@@ -306,6 +307,7 @@ HOS_SITE_OUTCOME(movie_frameCount, "movie.frameCount")
 HOS_SITE_OUTCOME(render_sceneFormat, "render.sceneFormat")
 HOS_SITE_OUTCOME(horse_jumpStep, "horse.jumpStep")
 HOS_SITE_OUTCOME(texture_compactAsk, "texture.compactAsk")
+HOS_SITE_OUTCOME(texture_compactMark, "texture.compactMark")
 HOS_SITE_OUTCOME(sound_job, "sound.job")
 HOS_SITE_OUTCOME(frame_wholePickup, "frame.wholePickup")
 HOS_SITE_OUTCOME(frame_wholeWater, "frame.wholeWater")

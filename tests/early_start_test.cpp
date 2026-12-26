@@ -19,10 +19,13 @@ static void updates_over(const std::vector<Update>& ups, uint64_t at, uint8_t* d
             if (ups[i].at + b >= at && ups[i].at + b < at + n) dst[ups[i].at + b - at] = ups[i].v;
 }
 
+/// The pool a word points into: a fifth of all words point into one of four, as the words here are
+uint64_t pool_of(uint64_t v) { return v % 5 ? 0 : 1 + (v >> 8) % 4; }
+
 int main() {
     std::mt19937 rng(11);
     const auto R = [&](uint64_t n) { return (uint64_t)(rng() % n); };
-    int64_t all_changed = 0, all_again = 0, all_turned = 0, all_seen = 0, all_left = 0;
+    int64_t all_changed = 0, all_again = 0, all_turned = 0, all_seen = 0, all_left = 0, others = 0;
     Account a;
     for (int round = 0; round < 6000; round++) {
         std::vector<uint8_t> before(kBytes), after;
@@ -51,9 +54,9 @@ int main() {
         const int nops = 3 + (int)R(60);
         for (int i = 0; i < nops; i++) {
             Op o{};
-            o.kind = (int)R(6), o.v = (uint8_t)R(5);
+            o.kind = (int)R(7), o.v = (uint8_t)R(5);
             if (R(5) == 0) ups.push_back({R(kBytes - 40), 1 + R(40), (uint8_t)(200 + R(9))});
-            o.n = o.kind == 1 ? (R(4) ? 4 : 24) : o.kind == 2 ? 1 + R(20) : o.kind == 4 ? 24 : 16 + R(150);
+            o.n = o.kind == 1 ? (R(4) ? 4 : 24) : o.kind == 2 ? 1 + R(20) : o.kind == 4 ? 24 : o.kind == 6 ? 8 * (1 + R(8)) : 16 + R(150);
             o.at = R(kBytes - o.n);
             if (o.kind == 4 && R(2)) o.at &= ~7ull;
             o.lim = ups.size(), o.first = R(ups.size() + 1);
@@ -92,6 +95,9 @@ int main() {
                 a.see(o.at, made[i].data(), o.n);
                 if (left(o.at, o.n)) updates_over(ups, o.at, made[i].data(), o.n, 0, o.lim), a.word_left(o.at, made[i].data(), o.n, o.lim), lefts++;
                 else a.word(o.at, made[i].data(), o.n, 1);
+            } else if (o.kind == 6) {   // (a buffer searched for pointers: the updates are not asked)
+                made[i].assign(now.begin() + (int64_t)o.at, now.begin() + (int64_t)(o.at + o.n));
+                a.see(o.at, made[i].data(), o.n), a.pointers(o.at, made[i].data(), o.n, 1, left(o.at, o.n)), lefts += left(o.at, o.n);
             } else if (o.kind == 2) {
                 std::vector<uint8_t> b(o.n, o.v);
                 a.write(o.at, b.data(), o.n);
@@ -120,6 +126,7 @@ int main() {
             bool read(uint64_t at, uint8_t* dst, uint64_t n, bool) const { return std::memcpy(dst, mem.data() + at, n), true; }
             void write(uint64_t at, const uint8_t* b, uint64_t n) { std::memcpy(mem.data() + at, b, n); }
             void updates(uint64_t at, uint8_t* dst, uint64_t n, size_t first, size_t lim) const { updates_over(ups, at, dst, n, first, lim); }
+            uint64_t region(uint64_t v) const { return pool_of(v); }
             void mark(int kind, uint64_t, uint64_t, uint64_t v, uint64_t p) { in_order = in_order && kind > last_mark && v == 5 && p == 6, last_mark = kind, marks++; }
             void wrong(uint64_t, const uint8_t* was, const uint8_t* is, uint64_t n) { wrong_n += std::memcmp(was, is, n) != 0; }
             void turned(uint64_t, bool) { turned_n++; }
@@ -132,6 +139,15 @@ int main() {
             if (o.kind == 0 || o.kind == 3) copies++;
             if (o.kind == 0 || o.kind == 3) CHECK(made[i] == want[i]);   // (each copy as it would be)
             if (o.kind == 1) wrong += made[i] != want[i];                // (each word that would be another one is told of)
+            if (o.kind == 6) {                                            // (and each search that would have found another pool)
+                bool same = true, bytes = made[i] == want[i];
+                for (size_t k = 0; k < o.n; k += 8) {
+                    uint64_t x, y;
+                    std::memcpy(&x, made[i].data() + k, 8), std::memcpy(&y, want[i].data() + k, 8);
+                    same = same && pool_of(x) == pool_of(y);
+                }
+                wrong += !same, others += same && !bytes;
+            }
             if (o.kind == 4) turned += conds[i] != !std::memcmp(want[i].data(), want[i].data() + 16, 8);
         }
         CHECK(r.changed == wrong && h.wrong_n == wrong && r.turned == turned && h.turned_n == turned);
@@ -140,7 +156,7 @@ int main() {
     }
     const int round = -1;
     printf("%lld words changed, %lld copies made again, %lld conditions turned, %lld writes kept back\n", (long long)all_changed, (long long)all_again, (long long)all_turned, (long long)all_seen);
-    CHECK(all_changed > 500 && all_again > 5000 && all_turned > 40 && all_seen > 5000 && all_left > 5000);
+    CHECK(all_changed > 500 && all_again > 5000 && all_turned > 40 && all_seen > 5000 && all_left > 5000 && others > 100);
     // when a frame may begin early
     Guard g;
     const auto frame = [&](int submits) { bool due = false; for (int i = 0; i < submits; i++) due = g.due(), g.submit(); const bool all = g.due(); g.signal(); return all && !due; };

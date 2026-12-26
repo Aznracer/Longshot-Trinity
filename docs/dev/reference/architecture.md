@@ -343,6 +343,10 @@ a minute.
 Before the signal the graphics chip may still write results of the frame before that this one reads on the CPU, uniform blocks above all. v0.9.0 waited for
 them, once a frame: 3.7 of the 4.6 ms won. Such a copy is now made of what is there and made again at the signal (`read_for_copy`); a word is gone by as it is, with
 the stream's own updates over it, and compared at the signal (`read_for_word`). A page whose word was another one by then is waited for from there on.
+The read that made the wait was a third one, which v0.9.1's log named: `pointer_table` (vk_bank.cpp) searches every small storage buffer a mesh or compute
+program has bound for pointers, and OoT's mesh draws keep the GPU's own counters in one. It binds the pools the pointers lie in, so what is compared at the signal
+is the pool each word points into, not the word. That file is part of the shaders' stamp and says nothing of what it reads for: a read that names no purpose and is
+at most 256 bytes is taken for its (`early_scan_asks`).
 
 `vk: an early start` says how much earlier the frames begin and what was put right; `what went wrong` counts the frames with a changed word.
 `HOS_AB=RX_VK_EARLY_START=0` measures it within one run. `tests/test_early_start.py` compares the account with a recording made after the signal, and

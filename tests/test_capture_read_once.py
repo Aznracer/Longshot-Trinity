@@ -59,6 +59,8 @@ std::mutex pools_mu;
 std::atomic<bool> captures_seen{true};
 std::atomic<uint64_t> cap_view_gen{1};
 bool capture_on() { return true; }
+void early_scan_begin(uint64_t) {}   // (early_start.h: nothing without a frame begun early)
+bool early_scan_end(uint64_t, void*, uint64_t, bool read) { return read; }
 struct SubmittedPage { uint64_t page, pgen, view; } entry{};
 uint64_t page_gen(uint64_t p) { assert(p < kPages); return 1; }
 SubmittedPage& submitted_page_for(uint64_t) { return entry; }

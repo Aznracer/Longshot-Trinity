@@ -169,6 +169,55 @@ class TexCompactTests(unittest.TestCase):
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_moved_textures_keep_their_commands(self):
+        """texture.compactMark: none marked while this thread makes a registered texture again, and only then"""
+        compiler = shutil.which(CC)
+        if not compiler:
+            self.skipTest("no C compiler")
+        x = site("texture.compactMark", "f_8055a250", "branch", 0x2c)
+        self.assertIn("w0:i32:shapes", x.args)
+        self.assertIn("x21:u64:texture", site("texture.compactMove", "f_80797da0", "after", 0xf0).args)
+        host = (ROOT / "game" / "oot_sites.c").read_text(encoding="utf-8")
+        cut = host[host.index("static _Thread_local int tex_compact_moving;"):host.index("uint32_t hos_oot_solver_steps(")]
+        code = r"""
+#include <stdint.h>
+#include <stdlib.h>
+#define A64_NOESC
+typedef struct { uint64_t x[32]; } Ctx;
+static uint8_t mem[256];
+static int told;
+static uint64_t recomp_load64(Ctx *c, uint64_t a) { (void)c; return a == 0x28 ? 0x40 : 0x1000; }
+static uint8_t recomp_load8(Ctx *c, uint64_t a) { (void)c; return mem[a]; }
+static void hos_texture_storage_moving(uint64_t a, uint64_t b, uint64_t n, int w) { (void)a, (void)b, (void)n, (void)w, told++; }
+""" + cut + r"""
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc > 1) setenv("HOS_TEX_MOVES_KEEP_COMMANDS", "0", 1);
+    const int on = argc < 2;
+    Ctx c = {{0}};
+    if (hos_site_tex_compact_mark(&c)) return 1;                   /* (any other change of a texture) */
+    c.x[21] = 0x80, mem[0x82] = 2;                                 /* (registered) */
+    if (hos_site_tex_compact_move(&c) || hos_site_tex_compact_mark(&c) != on || hos_site_tex_compact_mark(&c) != on) return 2;
+    if (hos_site_tex_compact_made(&c) || hos_site_tex_compact_mark(&c)) return 3;
+    mem[0x82] = 0xfd;                                              /* (not registered: it gets another id) */
+    if (hos_site_tex_compact_move(&c) || hos_site_tex_compact_mark(&c)) return 4;
+    mem[0x82] = 0xff, hos_site_tex_compact_move(&c);
+    if (hos_site_tex_compact_mark(&c) != on) return 5;
+    c.x[21] = 0;
+    if (hos_site_tex_compact_move(&c) || hos_site_tex_compact_mark(&c)) return 6;
+    return told == 1 ? 0 : 7;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="longshot-tex-compact-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "mark.c").write_text(code, encoding="utf-8")
+            binary = tmp / "mark.exe"
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", str(tmp / "mark.c"), "-o", str(binary)], text=True, capture_output=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            for args in ([], ["off"]):
+                run = subprocess.run([str(binary), *args], text=True, capture_output=True, timeout=30)
+                self.assertEqual(run.returncode, 0, f"{args}: {run.returncode}")
+
     def test_host_calls_the_rule(self):
         host = (ROOT / "game" / "oot_tex_compact.c").read_text(encoding="utf-8")
         for needle in ('getenv("HOS_TEX_COMPACT_MS")', "oot_tex_compact_due(&compact, compact_gap, now)",

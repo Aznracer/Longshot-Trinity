@@ -432,6 +432,7 @@ void recording_wait(Recording& r) {
         wi.semaphoreCount = 1;
         wi.pSemaphores = &batch_tl;
         wi.pValues = &r.batch;
+        const EarlyWaitClock early_clock;
         vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
         r.batch = 0;
         r.submitted = false;
@@ -751,6 +752,7 @@ void wait_lost(const char* what, uint64_t v) {
 uint64_t vk_timeline_completed() { return timeline ? completed() : 0; }
 void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back behind the caller's thread goes on without it)
     if (!timeline || completed() >= v) return;
+    const EarlyWaitClock early_clock;
     // (a burst recording whose write-back stamped wb_pages with burst_value does not advance `timeline` while an older queue
     // submission is stopped at an event wait; wait on `rec_timeline` where that recording actually signalled completion)
     int ok = 0;

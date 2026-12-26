@@ -14,6 +14,8 @@
 //  - bytes the frame before is still writing on the GPU: a copy of them is made as they are now and made again at the signal, whatever became of their pages; a word
 //    is gone by as it is and compared at the signal, the stream's own updates over both. (v0.9.1: waiting for them, once a frame, took 80 % of the lead: 3.7 of
 //    4.6 ms.) A page whose word was another one by then is waited for from there on;
+//  - the small buffers searched for pointers (vk_bank.cpp pointer_table), to bind the pools they point into: what counts is the pool each word points into, if any.
+//    The GPU's own counters lie in one of them (OoT's mesh draws): that search was the one wait a frame left in v0.9.1, 3.4 of the 4.7 ms;
 //  - words the recording goes by itself (textures' handles, a dispatch's size, a condition's two values): compared with what is there at the signal. One that
 //    changed was gone by wrongly, for that frame: counted, told, and with many of them the early start rests (Guard). Measured on v0.8.100, a PS5 Pro in Hyrule
 //    Field, Kakariko and at Lake Hylia: 45 frames of some 24,000, a thing that appeared or went that frame;
@@ -47,6 +49,8 @@ public:
     void overlay(uint64_t gpu, uint8_t* dst, uint64_t n, uint64_t gen, size_t first, size_t lim, bool left = false) { add({kOverlay, gpu, n, gen, 0, dst, first, lim, false, left}); }
     /// The recording goes by these bytes, read from there
     void word(uint64_t gpu, const void* bytes, uint64_t n, uint64_t gen) { add({kWord, gpu, n, gen, keep(bytes, n), nullptr, 0, 0, false, false}); }
+    /// Bytes searched for pointers: the recording goes by the pool each of their 8 byte words points into (settle's region), not by the words
+    void pointers(uint64_t gpu, const void* bytes, uint64_t n, uint64_t gen, bool left) { add({kPointers, gpu, n & ~7ull, gen, keep(bytes, n & ~7ull), nullptr, 0, 0, false, left}); }
     /// The same with the GPU still writing there: the bytes with the first `lim` of the stream's updates over them, looked at again at the signal in any case
     void word_left(uint64_t gpu, const void* bytes, uint64_t n, size_t lim) { add({kWord, gpu, n, 0, keep(bytes, n), nullptr, 0, lim, false, true}); }
     /// The recording goes by whether the 8 bytes at gpu and those at gpu + 16 are the same, read as they lay there (a condition: the GPU may write them)
@@ -71,6 +75,7 @@ public:
     ///   bool read(gpu, dst, n, live)              the bytes as submitted, or (live) as they lie there
     ///   void write(gpu, bytes, n)                 into the game's memory
     ///   void updates(gpu, dst, n, first, lim)     the stream's own updates over dst
+    ///   uint64_t region(v)                        the pool a word found there points into, 0: none
     ///   void mark(kind, lo, hi, value, part)
     ///   void wrong(gpu, was, is, n)               a word gone by was another one
     ///   void turned(gpu, same)                    a condition's two values are the same now and were not, or the other way round
@@ -102,6 +107,22 @@ public:
                 if (e.left) h.updates(e.gpu, tmp_.data(), e.n, e.first, e.lim);
                 if (std::memcmp(tmp_.data(), bytes_.data() + e.bytes, (size_t)e.n)) r.changed++, h.wrong(e.gpu, bytes_.data() + e.bytes, tmp_.data(), e.n);
                 break;
+            case kPointers: {
+                r.words++, r.left += e.left;
+                if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;
+                r.looked++;
+                tmp_.resize((size_t)e.n);
+                if (!h.read(e.gpu, tmp_.data(), e.n, false)) break;
+                over(e.gpu, tmp_.data(), e.n, i);
+                bool same = true;
+                for (size_t k = 0; k < e.n; k += 8) {
+                    uint64_t was, is;
+                    std::memcpy(&was, bytes_.data() + e.bytes + k, 8), std::memcpy(&is, tmp_.data() + k, 8);
+                    same &= was == is || h.region(was) == h.region(is);
+                }
+                if (!same) r.changed++, h.wrong(e.gpu, bytes_.data() + e.bytes, tmp_.data(), e.n);
+                break;
+            }
             case kCondition: {
                 r.conditions++;
                 uint8_t v[24]{};
@@ -121,7 +142,7 @@ public:
     bool empty() const { return at_.empty() && marks_.empty(); }
 
 private:
-    enum Kind : uint8_t { kCopy, kOverlay, kWord, kCondition, kWrite };
+    enum Kind : uint8_t { kCopy, kOverlay, kWord, kPointers, kCondition, kWrite };
     struct Entry { Kind kind; uint64_t gpu, n, gen; size_t bytes; uint8_t* dst; size_t first, lim; bool same, left; };
     struct Write { size_t at; uint64_t gpu, n; size_t bytes; };
     struct Mark { int kind; uint64_t lo, hi, value, part; };

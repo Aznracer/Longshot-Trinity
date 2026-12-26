@@ -17,13 +17,17 @@ BROKEN = {
     "a write seen by a read before it": ("if (w.at >= upto) return;", ""),
     "a write not seen by the reads after it": ("if (gpu < w_hi_ && w_lo_ < gpu + n) over(gpu, bytes, n, at_.size());", ""),
     "writes dropped": ("case kWrite: h.write(e.gpu, bytes_.data() + e.bytes, e.n), r.writes++; break;", "case kWrite: r.writes++; break;"),
-    "a changed word not told": ("r.changed++, h.wrong(", "h.wrong("),
+    "a changed word not told": ("(size_t)e.n)) r.changed++, h.wrong(", "(size_t)e.n)) h.wrong("),
     "a turned condition not told": ("if (same != e.same) r.turned++", "if (false) r.turned++"),
     "a copy of what the GPU still wrote left as it was": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                tmp_.resize((size_t)e.n);   //",
                                                          "if (!h.changed(e.gpu, e.n, e.gen)) break;\n                tmp_.resize((size_t)e.n);   //"),
-    "a word the GPU still wrote not looked at again": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;",
-                                                       "if (!h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;"),
+    "a word the GPU still wrote not looked at again": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;\n                tmp_.resize((size_t)e.n);\n                if (!h.read(e.gpu, tmp_.data(), e.n, false)) break;\n                over(e.gpu, tmp_.data(), e.n, i);\n                if (e.left)",
+                                                       "if (!h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;\n                tmp_.resize((size_t)e.n);\n                if (!h.read(e.gpu, tmp_.data(), e.n, false)) break;\n                over(e.gpu, tmp_.data(), e.n, i);\n                if (e.left)"),
     "such a word compared without the stream's updates": ("if (e.left) h.updates(", "if (false) h.updates("),
+    "pointers looked at only where the page says so": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;\n                tmp_.resize((size_t)e.n);\n                if (!h.read(e.gpu, tmp_.data(), e.n, false)) break;\n                over(e.gpu, tmp_.data(), e.n, i);\n                bool same",
+                                                       "if (!h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;\n                tmp_.resize((size_t)e.n);\n                if (!h.read(e.gpu, tmp_.data(), e.n, false)) break;\n                over(e.gpu, tmp_.data(), e.n, i);\n                bool same"),
+    "pointers taken by their bytes": ("same &= was == is || h.region(was) == h.region(is);", "same &= was == is;"),
+    "pointers into another pool let by": ("same &= was == is || h.region(was) == h.region(is);", "same &= true;"),
     "a frame begun with a submission missing": ("now_ == expect_ && frame_ >= rest_until_", "frame_ >= rest_until_"),
     "no rest": ("rest_until_ = frame_ + kRest", "rest_until_ = 0"),
 }
@@ -102,6 +106,15 @@ def main():
     assert slow.index("stream_copy_aligned(") < slow.index("early_copied(gpu, stream_host(r), size);") < slow.index("\n}\n"), "vk_memory.cpp: the console order's copy"
     assert slow.index("read_for_copy(gpu, was.data(), size)") < slow.index("early_copied("), "vk_memory.cpp: the console order's copy, without a wait"
     assert re.search(r"if \(nw && reach != 1\.0f && stream_reserve\(n, align\)\) \{\n\s+const EarlyWholeReads whole;", draw), "vk_draw.cpp: a copy changed after it is made is not made again over the change"
+    # reads that say nothing of what they are for: pointer_table's (vk_bank.cpp) and, small ones, taken for it before the signal. The rest of these are diagnostics,
+    # the upscalers' (no early start with one) and the Grass distance row's, which waits (EarlyWholeReads): a new one here says what it is for, or joins them
+    bank = (VK / "vk_bank.cpp").read_text(encoding="utf-8")
+    assert bank.count("memory_read_as_submitted(") == 1 and "b.size > 0x100) continue;" in bank and "memory_read_as_submitted(b.addr, w, (uint64_t)words * 8)" in bank, "vk_bank.cpp: pointer_table's read"
+    assert "if ((v & 3) || v < (1ull << 32) || v >= (1ull << 40) || !host->gpu_guest(v) || bound(v)) continue;" in bank and "return (v & 3) || v < (1ull << 32) || v >= (1ull << 40) || !host->gpu_guest(v) ? 0 : gpu_pool_start(v);" in memory, "a pointer is one by the same rule"
+    assert len(re.findall(r"(?<!_)memory_read_as_submitted\(", draw)) == 8, "vk_draw.cpp: a read as submitted that says nothing of what it is for (early_start.h)"
+    whole = memory[memory.index("bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {"):]
+    whole = whole[:whole.index("\n}\n")]
+    assert whole.index("early_scan_begin(n);") < whole.index("submitted_read_unlocked(") and whole.count("return early_scan_end(") == 2 == whole.count("return "), "vk_memory.cpp: each such read noted"
     late = memory[memory.index("void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map, uint64_t lo, uint64_t hi) {"):]
     assert late.index("early_leave_late(page)) return;") < late.index("late_defer.erase(it);"), "vk_memory.cpp: a page taken while the GPU writes it stays late for the signal"
     for fn, keeps in (("int guest_cpu_write(", "early_kept() && !early_now"), ("void note_direct_write(", "early_keep_mark(size <= (1u << 20) ? kEarlySmall : kEarlyInPlace"),

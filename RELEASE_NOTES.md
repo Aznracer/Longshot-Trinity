@@ -1,6 +1,7 @@
-# v0.9.1
+# v0.9.2
 **New since v0.8.95**
 - Each frame's drawing now begins 4 to 5 ms earlier, while the game still finishes the frame's last data; what changed by then is put right before the graphics chip gets it. It checks every frame and turns itself off if too much differs (`RX_VK_EARLY_START=0` in `longshot_env.txt` for the old way)
+- Hyrule Field without a pair of slow frames that came now and then: the models of a texture the game moves in its memory keep their recorded commands (from PC Longshot, by Veix; `HOS_TEX_MOVES_KEEP_COMMANDS=0` for the old way)
 - Movies: FFmpeg 9.0.3 and dav1d 1.6.0, which fix rare stalls while a movie plays
 - A shader that finds no memory while it is made is refused and made afresh at a later start; before, a broken copy could be kept for good (from PS5_Mesa, by Mihawk)
 - 1 to 2 fps more in busy scenes: when a draw is much like the one before it, only what changed is looked up and sent. It checks itself as it plays and turns itself off if anything differs (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_DRAW_RUNS=0` in `longshot_env.txt` for the old way)

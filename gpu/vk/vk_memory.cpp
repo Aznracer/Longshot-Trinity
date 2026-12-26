@@ -2065,7 +2065,7 @@ thread_local int early_now = 0;           // (EarlyWritesNow)
 enum { kEarlyInPlace, kEarlySmall, kEarlyGuessed };   // (Account::mark's kinds: early_in_place_write's alone; wb_pages_note's too; early_in_place_write's of a guessed range)
 bool early_kept() { return g_early_on.load(std::memory_order_relaxed) && early_mine; }
 // (a read of bytes the GPU is still writing, for the frame before: memory_early_take. The render thread's, as the account is)
-enum { kEarlyWait, kEarlyForCopy, kEarlyForWord };
+enum { kEarlyWait, kEarlyForCopy, kEarlyForWord, kEarlyForPointers };
 int early_asks = kEarlyWait;               // (what the read under way is for)
 int early_whole = 0;                       // (EarlyWholeReads)
 bool early_left = false;                   // (it took bytes the GPU still writes: the note that follows says so)
@@ -2075,17 +2075,33 @@ void (*early_updates)(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size
 bool early_take_left() { return std::exchange(early_left, false); }
 /// (pools_mu held) Whether the read under way takes this page as it is, though the GPU still writes there
 bool early_leave_late(uint32_t page) {
-    if (!early_kept() || early_asks == kEarlyWait || early_whole || (early_asks == kEarlyForWord && early_stay.count(page))) return false;
+    if (!early_kept() || early_asks == kEarlyWait || early_whole || (early_asks != kEarlyForCopy && early_stay.count(page))) return false;
     return early_left = true;
 }
 /// The wait it makes otherwise
 void early_waited(uint64_t lo, uint64_t hi, int64_t ns) {
     if (!early_kept()) return;
-    early_waits++, early_wait_ns += ns;
     static int told = 0;
     if (told++ < 16)
         logf("vk: an early start waited %.2f ms for the GPU: %#llx (%llu bytes), %s", (double)ns / 1e6, (unsigned long long)lo, (unsigned long long)(hi - lo),
-             early_asks == kEarlyForWord ? "a word that was another one before" : early_asks ? "a copy" : "a read of another kind");
+             early_asks == kEarlyForWord ? "a word that was another one before" : early_asks == kEarlyForPointers ? "pointers that were others before"
+             : early_asks ? "a copy" : "a read of another kind");
+}
+// A read that says nothing of what it is for (neither read_for_copy nor read_for_word, nor in an EarlyWholeReads) and is at most 256 bytes of whole 8 byte words is
+// pointer_table's (vk_bank.cpp, which the prepared shaders are tied to and which stays as it is): tests/test_early_start.py keeps the list of the others
+void early_scan_asks(uint64_t n) {
+    if (early_mine && early_asks == kEarlyWait && !early_whole && n && n <= 0x100 && !(n & 7)) early_asks = kEarlyForPointers, early_left = false;
+}
+void early_scan_note(uint64_t gpu, void* bytes, uint64_t n, bool read) {
+    if (!early_mine || early_asks != kEarlyForPointers) return;
+    early_asks = kEarlyWait;
+    const bool left = early_take_left();
+    if (read) early_account.see(gpu, bytes, n), early_account.pointers(gpu, bytes, n, gen_now, left);
+}
+inline void early_scan_begin(uint64_t n) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] early_scan_asks(n); }
+inline bool early_scan_end(uint64_t gpu, void* bytes, uint64_t n, bool read) {
+    if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] early_scan_note(gpu, bytes, n, read);
+    return read;
 }
 /// (a mark of a write by the frame begun early, which the game's reads of results are timed by: kept back)
 bool early_keep_mark(int kind, uint64_t lo, uint64_t hi, uint64_t value) {
@@ -2126,6 +2142,7 @@ void memory_early_condition(uint64_t gpu, uint64_t& x, uint64_t& y) {
     if (!early_mine) return;
     early_account.see(gpu, &x, 8), early_account.see(gpu + 16, &y, 8), early_account.condition(gpu, x == y);
 }
+void memory_early_waited(int64_t ns) { if (early_mine) early_waits++, early_wait_ns += ns; }
 EarlyWritesNow::EarlyWritesNow() { early_now++; }
 EarlyWritesNow::~EarlyWritesNow() { early_now--; }
 EarlyWholeReads::EarlyWholeReads() { early_whole++; }
@@ -2140,8 +2157,9 @@ void memory_early_start(void (*updates)(uint64_t gpu, uint8_t* dst, uint64_t n, 
 bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     uint64_t guest = 0;
     const uint8_t* live;
+    early_scan_begin(n);   // (early_start.h)
     const int r = submitted_read_unlocked(gpu, dst, n, guest, live);
-    if (r != 2) return r != 0;
+    if (r != 2) return early_scan_end(gpu, dst, n, r != 0);
     int64_t from = 0;
     {
         std::lock_guard lk(pools_mu);
@@ -2149,7 +2167,7 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     }
     if (!from && live) std::memcpy(dst, live, n);
     submitted_read_counted(1, from);
-    return true;
+    return early_scan_end(gpu, dst, n, true);
 }
 /// Several replay reads at once (a draw's uniform ranges, uniform_range): each as memory_read_as_submitted, with pools_mu
 /// taken once for all of them that need the captures, not once for each. The lock and its release were two thirds of a
@@ -3141,6 +3159,9 @@ EarlySettled memory_early_settle() {
             if (told++ < 20) logf("vk: an early start went by a condition that turned by the signal: frame %llu, %#llx: the values %s now", (unsigned long long)texture_frame_no(),
                                   (unsigned long long)gpu, same ? "are the same" : "differ");
             for (const bool on : {!same, same}) cond_wanted_on_gpu(gpu, on);   // (it has read differently lately: its draws go by the GPU from now on)
+        }
+        uint64_t region(uint64_t v) const {   // (pointer_table's rule for a pointer, and what it binds for one)
+            return (v & 3) || v < (1ull << 32) || v >= (1ull << 40) || !host->gpu_guest(v) ? 0 : gpu_pool_start(v);
         }
         void wrong(uint64_t gpu, const uint8_t* was, const uint8_t* is, uint64_t n) const {
             const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);

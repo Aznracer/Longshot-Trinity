@@ -12404,7 +12404,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         std::vector<uint32_t> src(d.indexed ? (size_t)quads * 4 : 0);
         if (d.indexed) {
             std::vector<uint8_t> raw((size_t)quads * 4 * unit);
-            if (!memory_read_as_submitted(d.ibuf, raw.data(), raw.size())) SKIP_HERE();
+            if (!read_for_word(d.ibuf, raw.data(), raw.size())) SKIP_HERE();
             early_read(d.ibuf, raw.data(), raw.size());   // (early_start.h)
             for (size_t i = 0; i < src.size(); i++) {
                 uint32_t v = 0;

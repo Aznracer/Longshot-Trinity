@@ -514,7 +514,7 @@ doc = "The texture manager is about to give a moved texture its new address (x8 
 at = "after"
 shape = "data"
 thread = "worker"
-args = ["x8:u64:move", "x10:u64:to"]
+args = ["x8:u64:move", "x10:u64:to", "x21:u64:texture"]
 
 [[site]]
 name = "texture.compactMade"
@@ -523,6 +523,14 @@ at = "after"
 shape = "data"
 thread = "worker"
 args = []
+
+[[site]]
+name = "texture.compactMark"
+doc = "A model using a texture that was made again is about to mark its shapes to be recorded anew (w0 its shapes): non-zero marks none"
+at = "branch"
+shape = "data"
+thread = "worker"
+args = ["w0:i32:shapes"]
 
 # The physics solver's step count above 60 fps (issue 1798; game/oot_high_fps.c hos_oot_solver_steps, through
 # game/oot_sites.c).

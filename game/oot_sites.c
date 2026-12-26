@@ -3,6 +3,7 @@
    with the answer the site's form reads (docs/dev/reference/hooks.md). */
 #include "game_host.h"   /* (what the host gives the game: host/game_host.h) */
 #include "sites.h"
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- build e0f3ccfa's addresses the callbacks read (docs/dev/reference/hooks.md: a callback naming an address belongs to that build) */
@@ -256,7 +257,23 @@ int hos_site_tex_compact_publish(Ctx *A64_NOESC c) {
     hos_texture_storage_moves();
     return 0;
 }
+/* (Longshot Trinity v0.9.2, from PC Longshot #4743, by Veix) The game tells every model that uses a texture made again, and each marks its shapes to be recorded
+   anew (f_8055a250): thousands of recordings in one frame, twice a round, four frames apart. A moved texture is registered again under the id it had (its flags at 2,
+   bit 1: it is registered), and that id is all its models' commands hold: they keep them. HOS_TEX_MOVES_KEEP_COMMANDS=0: recorded anew, the game's own */
+static _Thread_local int tex_compact_moving;   /* (this thread makes a moved texture again: from texture.compactMove to texture.compactMade) */
+int hos_site_tex_compact_mark(Ctx *A64_NOESC c) {
+    static int keep = -1;
+    (void)c;
+    if (!tex_compact_moving) return 0;
+    if (keep < 0) {
+        const char *e = getenv("HOS_TEX_MOVES_KEEP_COMMANDS");
+        keep = !(e && *e == '0');
+    }
+    return keep;
+}
 int hos_site_tex_compact_move(Ctx *A64_NOESC c) {
+    const uint64_t texture = c->x[21];
+    tex_compact_moving = texture && (recomp_load8(c, texture + 2) & 2);
     const uint64_t move = c->x[8], copy = move ? recomp_load64(c, move + 0x28) : 0;
     if (!copy) return 0;
     const unsigned state = recomp_load8(c, copy);
@@ -267,6 +284,7 @@ int hos_site_tex_compact_move(Ctx *A64_NOESC c) {
 int hos_site_tex_compact_made(Ctx *A64_NOESC c) {
     (void)c;
     hos_texture_storage_moving(0, 0, 0, 0);
+    tex_compact_moving = 0;
     return 0;
 }
 

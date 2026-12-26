@@ -548,6 +548,14 @@ offset = 0x130
 signature_offset = 0x124
 signature = "91014261 aa1503e0 94000000/fc000000 f940caa8 d1062115"   # (add x1, x19, #0x50; mov x0, x21; bl *; ldr x8, [x21, #0x190]; sub x21, x8, #0x188)
 
+# The models' listener of a texture, before `b.lt` past its loop over the shapes (HOS_TEX_MOVES_KEEP_COMMANDS, game/oot_sites.c).
+[[site]]
+name = "texture.compactMark"
+function = "f_8055a250"
+offset = 0x2c
+signature_offset = 0x18
+signature = "f9400288 aa1403e0 f940f508 d63f0100 7100041f 5400000b/ff00001f 52800e09"   # (ldr x8, [x20]; mov x0, x20; ldr x8, [x8, #0x1e8]; blr x8; cmp w0, #1; b.lt *; mov w9, #0x70)
+
 # The physics solver's step count above 60 fps (issue 1798; game/oot_high_fps.c hos_oot_solver_steps, through
 # game/oot_sites.c): f_838ceb80 and f_838cfc10 (the same code in both) cut frame step * steps a frame + 0.001 (s0; s1 the steps
 # a frame) to the solver's step count (fcvtzs w1, s0) and store it at +712 of the solver (x0). With the frames' own time the
