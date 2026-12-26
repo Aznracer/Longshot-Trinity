@@ -1,6 +1,6 @@
 # v0.8.95
 **New since v0.8.90**
-- The graphics chip starts on the next frame while it finishes the end of the one before, as on the Switch 2. It used to have nothing to do for about 3.5 ms of every frame in Hyrule Field (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_CONSOLE_ORDER=0` in `longshot_env.txt` for the old way)
+- The graphics chip starts on the next frame while it finishes the end of the one before, as on the Switch 2: about 2% faster in Hyrule Field so far, with room for more (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_CONSOLE_ORDER=0` in `longshot_env.txt` for the old way)
 - Shorter stops after arriving in a place: the game no longer waits for the graphics chip each time it writes a texture (from PC Longshot, by Veix)
 - The short black flickers on far rocks in Hyrule Field, mostly when Epona dashes: the game changes some of the scene's data while the graphics chip here still draws with it. That data is now copied first. And a small depth picture was read before anything was in it
 - About 530 MB that sat unused inside the game's heap goes back to the console: more room before the game has to close itself, above all around warps (`HOS_PS5_HEAP_GIVE=0` in `longshot_env.txt` for the old way)
