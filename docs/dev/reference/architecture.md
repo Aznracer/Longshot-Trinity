@@ -308,11 +308,6 @@ What cannot be a copy is noted by its part (`memory_co_in_place`): a program tha
 the CPU writes too, a range the GPU wrote, a large one. The frame wait ends only past the last such part, so a tail begun too early costs
 time and no picture.
 
-A small range the GPU wrote, read again late in the frame, would hold the tail back to that read. The GPU copies such ranges itself, at the end of
-the last part before the tail (`memory_co_carry`, up to 8 of them and 64 KB each, learned from the frames before), and the tail binds the copies.
-Written again by the GPU after that, a range is read where it lies and noted, and is left alone for 1,800 frames. `tests/test_tail_carry.py` runs it
-against a game that writes over everything the moment it is let on.
-
 Before the tail, most of the scene binds the game's memory where it lies. But the game changes some of its blocks as soon as it has handed frame
 k over, with frame k-1 still on the GPU here (on the console the GPU has passed those draws by then), and far rocks went black for a frame. Those
 pages are learned at `S(k)` (`memory_co_window`), and a bind that touches one is a copy as well. Its bytes are the ones captured at the submit,
@@ -364,9 +359,12 @@ for memory back when the card is nearly full. `tests/test_mem_account.py` checks
 ### How long textures stay on a PS5
 
 The console has one memory for everything, so the textures' budget there is less a size than a wait ([`evict_slide.h`](../../../gpu/vk/evict_slide.h)):
-a texture nothing uses goes after 2 seconds with only the reserve (`HOS_PS5_TEX_RESERVE_MB`) free, after 10 with 512 MB more, and after three minutes
-with 1,280 MB more (`RX_VK_EVICT_FAR_PRESENTS`). With 1 GB more than the reserve free two seconds after an area is entered, the area behind stays as
-well, sharp for the way back. A load that takes the memory lets it go at once (`RX_VK_LOAD_RELEASE_MB`).
+a texture nothing uses goes after 2 seconds with only the reserve (`HOS_PS5_TEX_RESERVE_MB`) free, and after 10 with 512 MB more.
+
+The 2.5 to 3 GB that are free in play are not to spare: a warp takes 1 to 2 GB of them within two seconds. v0.8.96 kept unused textures for minutes
+in that room, and each warp then ran short: the governor (`RX_VK_TEX_GOV`) had the new area's textures made at 128 texels, and at their own size
+seconds later. So the area behind goes before the new one comes: in a load's black frames, or as soon as the new area shows by its textures, when
+less than `RX_VK_LOAD_ROOM_MB` (2560) is free.
 
 What the renderer may hold in all follows the free memory: its own and what is free beside `HOS_PS5_RESERVE_MB`, up to 4,608 MB on a Pro
 (`HOS_PS5_RENDER_MAX_MB`) and `HOS_PS5_RENDER_MB` on a base PS5.

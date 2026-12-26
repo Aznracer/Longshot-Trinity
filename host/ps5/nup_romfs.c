@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zstd.h>
 
@@ -137,6 +138,17 @@ bad:
     if (fd >= 0) close(fd);
     fd = -1;
     return 0;
+}
+
+uint64_t nup_romfs_short(uint64_t *of) {
+    uint64_t end = 0;
+    struct stat st;
+    for (uint64_t i = 0; ready && i < nfiles; i++) {
+        const uint64_t to = files[i].offset + (files[i].codec ? files[i].stored : files[i].size);
+        if (to > end) end = to;
+    }
+    if (of) *of = end;
+    return ready && fstat(fd, &st) == 0 && (uint64_t)st.st_size < end ? end - (uint64_t)st.st_size : 0;
 }
 
 int nup_romfs_path(const char *path) {

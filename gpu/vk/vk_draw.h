@@ -117,6 +117,8 @@ uint64_t area_entered_frame();   // (grapnel, PR1: each present, from vk_replay.
 /// (Longshot Trinity v0.8.65) The present a run of quiet ones began at (fewer draws than a scene's: a fade, a load's frames, a
 /// menu), while it lasts; 0 while the game draws its scene (pipe_areas.h AreaDetector)
 uint64_t area_quiet_from();
+/// (v0.8.97) After a load's quiet run, once the new area shows by its textures (pipe_areas.h kAreaTextures) and until it is told: where that run began; else 0
+uint64_t area_arriving_from();
 void pipeline_sweep();   // (grapnel, PR1: the new area's sweep, on the replay thread at its next pipeline lookup; vk_draw.cpp)
 void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms);
 void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);

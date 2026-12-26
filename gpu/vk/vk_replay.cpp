@@ -2976,13 +2976,10 @@ void split_part(VkCommandBuffer& cmd) {
 void co_tail_split(VkCommandBuffer& cmd) {
     if (part_ends_before_draw() || !co_ab_side()) return;   // (Intel: the tail may begin with a dispatch)
     const uint64_t part = rec_cur ? rec_cur->part : 0;
-    if (rec_cur) memory_co_carry(cmd);   // (in the part that ends here, which the game waits for)
     g_co_tail = co_send_part = true;   // (before the next part begins: it is not one that counts whole)
     split_part(cmd);
     co_send_part = false;
-    const bool began = rec_cur && rec_cur->part != part;
-    if (!began) memory_co_carry_drop();
-    memory_co_tail_begin(began);
+    memory_co_tail_begin(rec_cur && rec_cur->part != part);
 }
 
 /// (RX_VK_READBACK_EARLY) The part ends after a writer of a range a read has waited for (replay(), at least

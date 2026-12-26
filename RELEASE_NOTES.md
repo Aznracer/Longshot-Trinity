@@ -1,9 +1,9 @@
-# v0.8.96
+# v0.8.97
 **New since v0.8.95**
-- Less work for the processor core that holds the busiest scenes under 60 fps: when a draw is much like the one before it, only what changed is looked up and sent. It checks itself as it plays and turns itself off if anything differs (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_DRAW_RUNS=0` in `longshot_env.txt` for the old way)
-- Places you just left stay sharp when you go back: on a PS5 Pro their textures are kept for up to three minutes while about 2 GB or more sits unused, instead of ten seconds, and go at once when a new place needs the memory (`RX_VK_EVICT_FAR_PRESENTS=0` for the old way)
-- The renderer no longer takes the console for full while gigabytes are free, so it makes far fewer pictures anew (`HOS_PS5_RENDER_MAX_MB=0` for the old way)
-- More room to start on the next frame while the graphics chip finishes the one before
+- 1 to 2 fps more in busy scenes: when a draw is much like the one before it, only what changed is looked up and sent. It checks itself as it plays and turns itself off if anything differs (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_DRAW_RUNS=0` in `longshot_env.txt` for the old way)
+- Sharp sooner after a warp: the textures of the place behind go as soon as the loading starts, so the new ones are made at full size right away (`RX_VK_LOAD_ROOM_MB=0` for the old way)
+- The renderer no longer takes the console for full while gigabytes are free, and reuses most of its pictures instead of making them anew (`HOS_PS5_RENDER_MAX_MB=0` for the old way)
+- When your game file is missing on the PS5, or its copy was cut off, a message on the screen says so. Before, the game stayed at "Starting the game"
 - From PC Longshot: a few textures that shaders find by an unusual kind of handle were looked up under the wrong one
 
 **Upgrading from v0.8.84 or later**

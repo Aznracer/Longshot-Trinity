@@ -49,6 +49,8 @@ struct AreaDetector {
         if (check_in > 0 && --check_in == 0) return textures_made - made_at >= kAreaTextures;
         return false;
     }
+    /// (Longshot Trinity v0.8.97) Between a load's black frames and that present: whether the new textures say already that it is an area
+    bool arriving(int64_t textures_made) const { return quiet == 0 && check_in > 0 && textures_made - made_at >= kAreaTextures; }
 };
 
 /// Whether a pipeline leaves the table at area `now`: one drawn last in `area`, not in the last `keep` areas, built, and with

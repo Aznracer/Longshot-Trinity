@@ -10,6 +10,8 @@
 
 /* Opens the package and indexes its newest title's romfs; 1 when it is usable. */
 int nup_romfs_open(const char *package);
+/* (Longshot Trinity v0.8.97) How many bytes the open package is short of what its own list says, 0 when it is whole: a copy that was cut off. *of: what it should be */
+uint64_t nup_romfs_short(uint64_t *of);
 /* Whether a path is under NUP_ROMFS_ROOT (and the package is open). */
 int nup_romfs_path(const char *path);
 /* Node of a path: >= 0, and *is_dir and *size set; -1 when there is no such file or folder. */

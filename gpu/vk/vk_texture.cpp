@@ -123,11 +123,6 @@ uint64_t ps5_tex_reserve() {   // (vk_vma.cpp asks too)
     static const uint64_t v = (uint64_t)(getenv("HOS_PS5_TEX_RESERVE_MB") ? atoi(getenv("HOS_PS5_TEX_RESERVE_MB")) : 1024) << 20;
     return v;
 }
-/// (evict_slide.h) How long, in presents at 30 fps, a texture not used is kept with memory to spare
-static uint64_t evict_far_presents() {
-    static const uint64_t n = getenv("RX_VK_EVICT_FAR_PRESENTS") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_EVICT_FAR_PRESENTS"))) : 5400;
-    return n;
-}
 // (Longshot Trinity) what the renderer gives back of its own memory now: with less than HOS_PS5_GIVE_BACK_MB (512) of direct
 // memory free, the shortfall and 64 MiB more; 0 above it, or with HOS_PS5_GIVE_BACK_MB=0. Its blocks do not shrink when a
 // texture or a render target goes (the free space stays inside them, the driver's buffers still count it): running about
@@ -8734,19 +8729,25 @@ void texture_frame(uint64_t completed) {
         // found little: the area behind was drawn 10-40 presents before. A pause menu takes no memory: nothing goes. Once a quiet run
         const uint64_t quiet_at = area_quiet_from();
         const uint64_t quiet_from = quiet_at && frame_no >= quiet_at + 4 ? quiet_at : 0;   // (4 presents at least: not a cut)
+        // (v0.8.97) And with less than RX_VK_LOAD_ROOM_MB (2560) free, already once four times that is taken, or once the new area shows by its textures. A warp takes
+        // 1 to 2 GB within two seconds. The area behind went by the line above alone, or 180 presents after the new one was entered: with 1.5 to 2 GB free before a warp
+        // the new area's textures were made at 128 texels, and at their own size seconds later (v0.8.96: 35 changes of the governor in 8 warps)
+        const uint64_t run_from = quiet_from ? quiet_from : area_arriving_from();
         bool load_now = false;
         {
             static uint64_t seen = 0, asked_for = 0, room_at = 0;
             static const uint64_t line = (uint64_t)(getenv("RX_VK_LOAD_RELEASE_MB") ? std::max(0, atoi(getenv("RX_VK_LOAD_RELEASE_MB"))) : 1024) << 20;
             static const uint64_t fall = (uint64_t)(getenv("RX_VK_LOAD_RELEASE_FALL_MB") ? std::max(1, atoi(getenv("RX_VK_LOAD_RELEASE_FALL_MB"))) : 48) << 20;
-            if (line && quiet_from) {
+            static const uint64_t ahead = (uint64_t)(getenv("RX_VK_LOAD_ROOM_MB") ? std::max(0, atoi(getenv("RX_VK_LOAD_ROOM_MB"))) : 2560) << 20;
+            if ((line || ahead) && run_from) {
                 const uint64_t room = hos_ps5_direct_room();
-                if (quiet_from != seen) seen = quiet_from, room_at = room;
-                if (asked_for != quiet_from && room < line && room_at > room && room_at - room >= fall) {
-                    asked_for = quiet_from;
-                    logf("vk: a load under way (quiet since frame %llu, %llu MiB taken since, %llu MiB free): the area behind let go "
-                         "(RX_VK_LOAD_RELEASE_MB)", (unsigned long long)quiet_from, (unsigned long long)((room_at - room) >> 20),
-                         (unsigned long long)(room >> 20));
+                if (run_from != seen) seen = run_from, room_at = room;
+                const uint64_t taken = room_at > room ? room_at - room : 0;
+                if (asked_for != run_from && ((quiet_from && room < line && taken >= fall) || (room < ahead && (!quiet_from || taken >= fall * 4)))) {
+                    asked_for = run_from;
+                    logf("vk: a load under way (quiet since frame %llu%s, %llu MiB taken since, %llu MiB free): the area behind let go "
+                         "(RX_VK_LOAD_RELEASE_MB, RX_VK_LOAD_ROOM_MB)", (unsigned long long)run_from, quiet_from ? "" : ", the next area's textures are coming in",
+                         (unsigned long long)(taken >> 20), (unsigned long long)(room >> 20));
                     load_now = true;   // (at once: not behind the 30 presents between the memory-short releases)
                 }
             }
@@ -8756,7 +8757,7 @@ void texture_frame(uint64_t completed) {
             if (frame_no > 60 && (load_now || fast_now || (ps5_short_asked.load(std::memory_order_relaxed) && fast_release::due(frame_no, short_at, false)))) {
                 ps5_short_asked.store(false, std::memory_order_relaxed);
                 short_at = frame_no;
-                const uint64_t since = fast_release::since(frame_no, quiet_from, fast);
+                const uint64_t since = fast_release::since(frame_no, load_now ? run_from : quiet_from, fast);
                 static uint64_t told;
                 if (++told <= 40 || told % 50 == 0)
                     logf("vk: memory short (%llu MiB free): the textures not used since frame %llu let go (RX_VK_SHORT_RELEASE; %llu MB "
@@ -8770,13 +8771,6 @@ void texture_frame(uint64_t completed) {
         const uint64_t at = area_entered_frame();
         if (!on || !at || at == done || frame_no < at + 120) return 0;
         done = at;
-#ifdef __PROSPERO__
-        // (v0.8.96: not with memory to spare: the area behind is kept for the way back, by its textures' ages, below)
-        if (const uint64_t room = hos_ps5_direct_room(); evict_far_presents() && room >= evict_slide::keep_room(getenv("RX_VK_EVICT_KEEP_ROOM_MB"), ps5_tex_reserve()) + evict_slide::kKeepArea) {
-            logf("vk: an area entered at frame %llu: the one behind is kept (%llu MiB free; RX_VK_EVICT_FAR_PRESENTS=0: let go)", (unsigned long long)at, (unsigned long long)(room >> 20));
-            return 0;
-        }
-#endif
         logf("vk: an area entered at frame %llu: the textures not used since frame %llu let go (RX_VK_AREA_RELEASE; %llu MB "
              "held)", (unsigned long long)at, (unsigned long long)(at > 60 ? at - 60 : 1), (unsigned long long)(total_bytes >> 20));
         return at > 60 ? at - 60 : 1;
@@ -8953,8 +8947,7 @@ void texture_frame(uint64_t completed) {
             }();
             (void)caps;
             const uint64_t room = hos_ps5_direct_room(), lo = ps5_tex_reserve();
-            const uint64_t near_keep = evict_slide::keep_presents(room, lo, hi, min_unused, top);
-            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_far(near_keep, room, hi, hi + evict_slide::kFar, evict_far_presents()),
+            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, min_unused, top),
                                                                     evict_slide::rate_scale(slide_rate.per_s)));
             slide_cap = room > lo;
             if (!slide_told_at || frame_no - slide_told_at >= 600) {

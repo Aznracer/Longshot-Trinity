@@ -36,7 +36,8 @@ It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trin
    [releases](https://github.com/Aznracer/Longshot-Trinity/releases), or build it yourself ([`ps5/builder`](ps5/builder/README.md)).
 2. Choose your own `.nup`, a folder and your console, and build. It takes 40 to 70 minutes and 12 GB of disk.
 3. Copy the folder it makes to `/data/homebrew/PPSA99198` on the console, or send it from the builder over FTP.
-4. Put your `.nup` at `/data/longshottrinity/oot.nup`.
+4. Copy your `.nup` to `/data/longshottrinity/oot.nup`, all 25 GB of it: the game reads its files from there. Without it, it stays at
+   "Starting the game" (from v0.8.97 on, a message says so).
 
 The console prepares the game's shaders at the first start, about an hour. The builder can do it on your computer instead
 (**Prepare shaders on this computer**, PS5 Pro only; [what each system needs](ps5/prep/README.md)). Shaders made on a Mac with Apple
@@ -88,7 +89,8 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v0.8.96 | not measured yet | not measured yet | |
+| v0.8.97 | not measured yet | not measured yet | |
+| v0.8.96 (a test, not released) | 47 to 56 fps, 52 on average | 45 to 60 fps, 54 on average, in Lake Hylia, the Sacred Grove, the Graveyard and Kakariko | TV: 1440p output, 4K display |
 | v0.8.95 at 1080p | | 48 to 60 fps, 55 on average, over 8 places, Hyrule Field among them | 1080p output |
 | v0.8.95 | 42 to 59 fps, 50 on average, riding by day, at dusk and by night | | TV: 1440p output, 4K display |
 | v0.8.94 (a test, not released) | 43 to 55 fps, 50 on average | not measured | TV: 1440p output, 4K display |
@@ -103,8 +105,10 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
-- **v0.8.96:** less work for the processor core that holds the busy scenes back; places you just left stay sharp when you warp
-  back, with memory that sat unused; more room to start on the next frame early
+- **v0.8.97:** a new place is sharp sooner after a warp: the textures of the place behind go as its loading starts, not seconds after;
+  a message on the screen when the game file is missing on the PS5 or was not copied whole
+- **v0.8.96:** less work for the processor core that holds the busy scenes back, 1 to 2 fps more in them; far fewer pictures the
+  renderer has to make anew. It also kept old textures longer, which left warps short of memory: taken back in v0.8.97
 - **v0.8.95:** no more short black flickers on far rocks when Epona dashes, and none on grass and foliage: what the game changes while
   the graphics chip still draws with it is copied first, with the graphics chip's own changes kept
 - **v0.8.94:** the graphics chip starts on the next frame while it finishes the end of the one before, without v0.8.93's copies of the
@@ -131,7 +135,7 @@ The game's own frames, without the ones frame generation adds:
 | | Runs on | Frame rate | Game resolution | Textures | Frame generation |
 | --- | --- | --- | --- | --- | --- |
 | The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | |
-| **Longshot Trinity** v0.8.96 | PS5 Pro | 50 fps on average in Hyrule Field on a 4K TV, 42 to 59 (v0.8.95); 53 over Remote Play, 47 to 59 (v0.8.91); 55 on average over 14 places (v0.8.88). At 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
+| **Longshot Trinity** v0.8.97 | PS5 Pro | 52 fps on average in Hyrule Field on a 4K TV, 47 to 56, and 54 over four other places (v0.8.96); 53 over Remote Play, 47 to 59 (v0.8.91). At 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
 | [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 1536 | Up to 120 |
 | [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 2x to 4x |
 

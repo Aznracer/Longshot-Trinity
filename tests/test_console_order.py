@@ -55,7 +55,7 @@ def check_source(replay, memory, draw, native, internal):
     need("memory_end_submission(r.cmd, r.part);\n        full_barrier(r.cmd);\n        memory_co_frame_end();" in replay, "a frame does not end at its present's recording")
     split = replay[replay.index("void co_tail_split(VkCommandBuffer& cmd) {"):]
     split = split[:split.index("\n}\n")]
-    need(order(split, "g_co_tail = co_send_part = true;", "split_part(cmd);", "co_send_part = false;", "const bool began = rec_cur && rec_cur->part != part;", "memory_co_tail_begin(began);"),
+    need(order(split, "g_co_tail = co_send_part = true;", "split_part(cmd);", "co_send_part = false;", "memory_co_tail_begin(rec_cur && rec_cur->part != part);"),
          "a tail may begin with no part of its own")
     need("upload_begun, co_send_part});" in replay and replay.count("pend.cbs.size() >= cap || co_send_part)") == 2 and replay.count("pend.cbs.size() >= cap || s.send)") == 2 and
          "pend.cbs.size() >= cap)" not in replay, "the part before a tail may be held, and sent as one with it: one signal for both")
@@ -90,7 +90,7 @@ def check_source(replay, memory, draw, native, internal):
     need("if (g_co_on) co_gpu_wrote(guest, size);" in memory and "if (g_co_on) co_cpu_wrote(c->pages.data(), c->pages.size());" in memory and
          "if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);" in draw, "who writes where is not kept")
     wrote = memory[memory.index("void co_gpu_wrote(uint64_t guest, uint64_t size) {"):]
-    need(order(wrote[:500], "co_t.gpu.note(guest, size);", "if (g_co_tail || co_t.pages->hit(guest, size)) g_co_writes++;"), "a copy made before the GPU writes there is used after it")
+    need(order(wrote[:300], "co_t.gpu.note(guest, size);", "if (g_co_tail || co_t.pages->hit(guest, size)) g_co_writes++;"), "a copy made before the GPU writes there is used after it")
     need("if (!bare && !wide_n && memory_co_cpu_quiet(base, n)) (void)0;" in draw, "a storage buffer the CPU writes too may be left out of what the game waits for")
     look = internal[internal.index("inline BufferRef memory_co_bind(uint64_t gpu, uint64_t size, uint64_t align) {"):]
     need(order(look[:300], "if (!g_co_tail) [[likely]] {", "if (!g_co_watch) return {};"), "with no page learned a draw before the tail is looked at")
