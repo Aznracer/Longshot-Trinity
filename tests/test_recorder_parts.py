@@ -50,7 +50,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 ROOT = recsync.ROOT
 VK = recsync.VK
 CASES = ("handoff", "settle", "queue", "slot", "timeout", "target", "retired", "retired_off", "retired_drain", "retired_unrun",
-         "retired_unpublished", "retired_no_recorder", "retired_on", "env_retired_on", "env_retired_off")
+         "retired_unpublished", "retired_no_recorder", "retired_on", "env_retired_on", "env_retired_off", "wakes")
 CASE_ENV = {"env_retired_on": {"RX_VK_RECORDER": "thread"},   # (the env cases: the switch as mode_init reads it)
             "env_retired_off": {"RX_VK_RECORDER": "thread", "RX_VK_RECORDER_RETIRED": "0"}}
 PUT = "void pool_put(Dead& d) {"
@@ -417,7 +417,12 @@ def main():
         raise SystemExit("C++ compiler not found: " + args.cxx)
     recorder = (VK / "vk_recorder.h").read_text(encoding="utf-8")
     # (each control breaks one piece of the hand-off; the case it names must fail)
+    woken = "        if (w - R.load(std::memory_order_relaxed) >= wake_bytes) return flush();\n"
     controls = (
+        ("a sleeping recorder woken by each chunk", "wakes", broken(recorder, woken, "        return flush();\n", "each chunk")),
+        ("a sleeping recorder never woken within a part", "wakes", broken(recorder, woken, "", "no chunk")),
+        ("a part's end published as a chunk is", "wakes", broken(recorder, "    g->flush();\n    return ticket;", "    g->flush_chunk();\n    return ticket;", "end")),
+        ("a wait that does not wake it", "wakes", broken(recorder, '    void kick() {', '    void kick() {\n        return;', "wait")),
         ("the producer drains at a part's end (the part's packet run on the producer after a wait)", "handoff",
          broken(recorder, "    if (!parts_wanted() || t_queue_held || t_recorder) return 0;",
                 "    if (Recorder* g = t_prod) g->wait_idle(B_vkEndCommandBuffer);\n    if (!parts_wanted() || t_queue_held || t_recorder) return 0;",

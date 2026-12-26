@@ -785,6 +785,7 @@ SW(RX_VK_RECORDER_RETIRED, kill, bool, "on with the recorder thread: a pooled re
 SW(RX_VK_RECORDER_RING_MB, tune, int, "8 MB", "Size of the recorder thread's packet ring in MB (at most 1024).")
 SW(RX_VK_RECORDER_SPIN_US, tune, int, "adaptive, between 20 and 200 us", "Fixes how long the recorder thread spins with nothing to run before it sleeps, in microseconds.")
 SW(RX_VK_RECORDER_STATS, diag, bool, "on: a stats line every 10 s while the recorder thread runs", "=0 turns off the recorder thread's stats log line every 10 seconds.")
+SW(RX_VK_RECORDER_WAKE_KB, tune, int, "192 on the PS5, 0 elsewhere: how much work waits before a sleeping recorder thread is woken in the middle of a part (a part's end always wakes it)", "0 wakes it at each 48 KB, as before (at most 4096).")
 SW(RX_VK_RECORD_FLOATS, diag, int, "0: not logged", "Logs this many words (up to 128) of the fragment stage's first uniform buffer as floats for each recorded draw.")
 SW(RX_VK_REFLEX, player, enum, "the menu's NVIDIA Reflex row", "Sets NVIDIA Reflex for one run (0 off, 1 on, 2 boost), over the menu row; - does not even enable its extensions.")
 SW(RX_VK_REFLEX_LOG, diag, bool, "off", "Logs Reflex's latency timings every 300 frames.")

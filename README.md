@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.3.2 (a test, not released) | | not measured yet | |
 | v1.3.1 (a test, not released) | | not measured yet | |
 | v1.3.0 (a test, not released) | | not measured yet | |
 | v1.2.0 (a test, not released) | | not measured yet | |
@@ -114,6 +115,8 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.3.2:** a test: the thread that prepares each frame, the one with the least time to spare, no longer wakes the thread that sends its work to the
+  graphics chip for every small piece, but once enough is waiting. The test line for processor use no longer stops the game to count its memory
 - **v1.3.1:** a test: Link no longer flashes white when he goes into water, nor the screen when an effect is first drawn: neither is left out
   of a frame while its shaders are fetched (after Longshot Oberon)
 - **v1.3.0:** a test: what is hidden behind walls and trees is no longer drawn, as on the Switch 2: the game asks the graphics chip what can be

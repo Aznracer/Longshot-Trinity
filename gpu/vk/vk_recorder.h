@@ -200,6 +200,15 @@ inline std::atomic<bool> g_fast{true};
 /// which 256 KB left whole until its end. With 48 (v0.8.75, PC Longshot 4.3's #4274) the recorder is at it meanwhile, on what is still
 /// in the cache. RX_VK_RECORDER_CHUNK_KB=<4 to 4096>. Tests change it
 inline size_t g_chunk_bytes = size_t(48) << 10;
+/// (THREAD, parts; Longshot Trinity v1.3.2) a chunk published wakes a recorder that sleeps only once this many bytes wait for it; a part's end always does, and so does
+/// any wait for it (spin's kick). A wake-up is a call into the kernel on the thread that has the least time to spare: 76 a frame in Kokiri Forest's heaviest view on a
+/// PS5 Pro, where the shortest such call takes ~3.4 us, for a recorder that runs a chunk in a quarter of the time the next one takes to come. RX_VK_RECORDER_WAKE_KB=<0 to
+/// 4096>: 192 on the PS5, 0 (each chunk) elsewhere. Tests change it
+#ifdef __PROSPERO__
+inline size_t g_wake_bytes = size_t(192) << 10;
+#else
+inline size_t g_wake_bytes = 0;
+#endif
 constexpr uint64_t kPartsSpin = 10000;   // (parts: the recorder's spin with nothing to run before it waits on W, ns)
 /// (set by vk_replay.cpp: WaitOnAddress and WakeByAddressSingle, which need windows.h; tests set fakes)
 inline bool (*g_wait_on_address)(volatile void* addr, void* compare, size_t size, uint32_t ms) = nullptr;
@@ -231,6 +240,7 @@ inline int mode_init() {
     if (m == THREAD) {
         if (const char* mb = getenv("RX_VK_RECORDER_RING_MB"))
             if (atoi(mb) > 0) g_ring_bytes = size_t(std::min(atoi(mb), 1024)) << 20;
+        if (const char* kb = getenv("RX_VK_RECORDER_WAKE_KB")) g_wake_bytes = (size_t)std::clamp(atoi(kb), 0, 4096) << 10;
         if (const char* kb = getenv("RX_VK_RECORDER_CHUNK_KB"))
             if (atoi(kb) > 0) g_chunk_bytes = size_t(std::clamp(atoi(kb), 4, 4096)) << 10;
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
@@ -447,8 +457,10 @@ struct Recorder {
     // RX_VK_RECORDER_IDLE=wait, or the hand-off by part where WaitOnAddress is there)
     bool parts = false, idle_on_w = false;
     uint64_t chunk = 0;
+    uint64_t wake_bytes = 0;   // (g_wake_bytes when it started: flush_chunk)
     // (stats: written by the producer or the recorder, read by the recorder's stats line; never on a packet's path)
     std::atomic<uint64_t> wait_n[B_COUNT]{}, wait_ns[B_COUNT]{}, wait_max[B_COUNT]{};
+    std::atomic<uint64_t> wakes{0}, wakes_ns{0};   // (the wake-ups made, by any thread, and the time they took it)
     std::atomic<uint64_t> spin_ns{0}, sleeps{0}, short_sleeps{0};   // (the recorder idle: time spun, sleeps, those under 200 us)
     std::atomic<uint64_t> packets{0}, busy_ns{0}, starts{0}, direct{0};   // (direct: packets that did not fit, made directly)
     // (batches: publications; parts_run: parts ended and submitted; frames: presents (note_frame); prod_*: the waits of the replay
@@ -471,6 +483,11 @@ struct Recorder {
     void log_stats(double secs);
 
     void wake() {
+        const uint64_t t0 = now_ns();
+        wake_now();
+        wakes.fetch_add(1, std::memory_order_relaxed), wakes_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
+    }
+    void wake_now() {
         if (idle_on_w) {   // (RX_VK_RECORDER_IDLE=wait, or parts: idle() waits on W)
             g_wake_by_address(&W);
             return;
@@ -539,6 +556,13 @@ struct Recorder {
         if (parts) std::atomic_thread_fence(std::memory_order_seq_cst);
         if (sleeping.load(std::memory_order_relaxed)) [[unlikely]]
             wake();
+    }
+    /// (the producer, parts) a chunk in the middle of a part, published: a recorder that sleeps is left asleep until wake_bytes wait for it (g_wake_bytes)
+    void flush_chunk() {
+        if (w - R.load(std::memory_order_relaxed) >= wake_bytes) return flush();
+        W.store(w, std::memory_order_release);
+        w_pub = w;
+        batches.fetch_add(1, std::memory_order_relaxed);
     }
     /// (the producer) everything it wrote has reached the driver
     void wait_idle(Bound k) {
@@ -644,7 +668,7 @@ struct Recorder {
     void publish_bytes(size_t need) {
         w += need;
         if (parts) {
-            if (w - w_pub >= chunk) [[unlikely]] flush();
+            if (w - w_pub >= chunk) [[unlikely]] flush_chunk();
             return;
         }
         if (w - w_pub >= batch || sleeping.load(std::memory_order_relaxed)) [[unlikely]] flush();
@@ -672,7 +696,7 @@ struct Recorder {
         w += (uint64_t)(end - reinterpret_cast<const uint8_t*>(p));
         // (parts: held until the part's end (post_part), or a chunk of a long part: one wake-up a batch, not one a call)
         if (parts) {
-            if (w - w_pub >= chunk) flush();
+            if (w - w_pub >= chunk) flush_chunk();
             return;
         }
         // (the recorder asleep: this packet now, and the wake-up with it, so that it runs while the replay goes on, not at its
@@ -720,6 +744,7 @@ inline bool Recorder::start() {   // (the producer, its first packet)
     }
     parts = g_parts.load(std::memory_order_relaxed);
     chunk = std::min<uint64_t>(g_chunk_bytes, cap / 4);
+    wake_bytes = std::min<uint64_t>(g_wake_bytes, cap / 2);   // (never a ring filled by what nobody runs)
     idle_on_w = g_idle_wait || (parts && g_wait_on_address && g_wake_by_address);
     parts_done.store(parts_sent.load(std::memory_order_acquire), std::memory_order_seq_cst);   // (none left behind: stop() ran them)
     try {
@@ -1121,6 +1146,9 @@ inline void Recorder::log_stats(double secs) {
                   (unsigned long long)dr, (unsigned long long)bt, (unsigned long long)fr, bt / per, bt ? (double)pk / bt : 0.0,
                   (unsigned long long)pr, parts ? "" : " (RX_VK_RECORDER_PARTS=0)", (unsigned long long)pn, pns / 1e6, pn / per,
                   pns / 1e6 / per, (unsigned long long)tot_n, tot_ns / 1e6, max_ns / 1e6, top);
+    if (const uint64_t wn = wakes.exchange(0, std::memory_order_relaxed), wns = wakes_ns.exchange(0, std::memory_order_relaxed); wn && fr)
+        ::mkwvk::logf("vk: recorder: woken %.1f times a frame, %.3f ms a frame on the threads that woke it (%.1f us each; RX_VK_RECORDER_WAKE_KB=%llu)",
+                      wn / per, wns / 1e6 / per, wns / 1e3 / wn, (unsigned long long)(wake_bytes >> 10));
     if (esc) ::mkwvk::logf("vk: recorder: %llu waits given up under the queue's lock, the recorder waiting for it", (unsigned long long)esc);
     if (pr)   // (parts: what its busy time was. Waiting for the queue's lock is no work: a present holding it, mostly)
         ::mkwvk::logf("vk: recorder: of its busy %.2f s, %.2f s in parts' ends and submits (the longest %.2f ms), %.2f s of that "

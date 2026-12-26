@@ -1870,8 +1870,12 @@ static void hos_ps5_reclaim_start(void) {
     if (pthread_create(&t, NULL, reclaim_main, NULL) == 0) pthread_detach(t);
 }
 
-/* ---- HOS_PS5_CPU=1: the whole process's CPU use every 5 s (every thread, the ones the sampler cannot see too) ---- */
+/* ---- HOS_PS5_CPU=1: the whole process's CPU use every 5 s (every thread, the ones the sampler cannot see too) ----
+   (Longshot Trinity v1.3.2) What the heap has in use needs every block of it walked, each arena's lock held for its part (13 to 153 ms for
+   1.3 GiB on a PC, by the size of the blocks), every thread that allocates waiting: most likely the frame of 40 to 60 ms that every ten seconds of a run
+   with this line on had. HOS_PS5_CPU=2: with it */
 #include <sys/resource.h>
+static int cpu_meter_heap;   /* (HOS_PS5_CPU=2) */
 static void *cpu_meter(void *unused) {
     (void)unused;
     if (getenv("HOS_PS5_ZERO_SCAN")) {
@@ -1894,7 +1898,7 @@ static void *cpu_meter(void *unused) {
         size_t largest = 0;
         sceKernelAvailableDirectMemorySize(0, sceKernelGetDirectMemorySize(), 0x10000, &at, &largest);
         struct ps5_heap_stats heap = {0};
-        ps5_heap_stats(&heap);
+        if (cpu_meter_heap) ps5_heap_stats(&heap);
         {   /* (who holds the title's direct memory: what is taken, what is free in how many pieces, and what the guest window
                keeps without using it (the units a decommit left, the rest of its current block)) */
             uint64_t pieces = 0;
@@ -1936,7 +1940,7 @@ static void *cpu_meter(void *unused) {
             }
         }
 #ifdef PS5_HEAP_TRIM   /* (a platform heap that counts what its arenas hold in blocks handed out: PS5_PayloadSDK 55a2de0) */
-        fprintf(stderr, "[ps5] heap: %llu MiB mapped in %u segments, %llu MiB of it in blocks in use, %u arenas\n",
+        if (cpu_meter_heap) fprintf(stderr, "[ps5] heap: %llu MiB mapped in %u segments, %llu MiB of it in blocks in use, %u arenas\n",
                 (unsigned long long)(heap.mapped_bytes >> 20), heap.segments, (unsigned long long)(heap.in_use_bytes >> 20), heap.arenas);
 #endif
 #ifdef PS5_HEAP_HOLES   /* (Longshot Trinity v0.8.90, ps5/sdk-patches: once a minute, how much of the heap's free space whole units could give back) */
@@ -1959,11 +1963,13 @@ static void *cpu_meter(void *unused) {
 #endif
         }
 #endif
-        fprintf(stderr, "[ps5] cpu: %.0f%% of one core (user %.0f%%, system %.0f%%) over %.1f s; guest pages %llu MiB; heap %llu MiB "
-                "(peak %llu); stacks %lld MiB in %lld; direct memory %lld MiB, largest free piece %llu MiB\n",
+        char heap_said[64] = "";
+        if (cpu_meter_heap)
+            snprintf(heap_said, sizeof heap_said, "heap %llu MiB (peak %llu); ", (unsigned long long)(heap.mapped_bytes >> 20), (unsigned long long)(heap.peak_bytes >> 20));
+        fprintf(stderr, "[ps5] cpu: %.0f%% of one core (user %.0f%%, system %.0f%%) over %.1f s; guest pages %llu MiB; %s"
+                "stacks %lld MiB in %lld; direct memory %lld MiB, largest free piece %llu MiB\n",
                 100 * (user + sys) / (t - t0), 100 * user / (t - t0), 100 * sys / (t - t0), (t - t0) / 1e3,
-                (unsigned long long)(committed_bytes >> 20), (unsigned long long)(heap.mapped_bytes >> 20),
-                (unsigned long long)(heap.peak_bytes >> 20), (long long)(stack_bytes >> 20), (long long)stack_count,
+                (unsigned long long)(committed_bytes >> 20), heap_said, (long long)(stack_bytes >> 20), (long long)stack_count,
                 (long long)(sceKernelGetDirectMemorySize() >> 20), (unsigned long long)(largest >> 20));
         before = now, t0 = t;
     }
@@ -1971,7 +1977,8 @@ static void *cpu_meter(void *unused) {
 }
 void hos_ps5_cpu_meter(void) {
     const char *e = getenv("HOS_PS5_CPU");
-    if (!e || *e != '1') return;
+    if (!e || (*e != '1' && *e != '2')) return;
+    cpu_meter_heap = *e == '2';
     pthread_t t;
     if (pthread_create(&t, NULL, cpu_meter, NULL) == 0) pthread_detach(t);
 }

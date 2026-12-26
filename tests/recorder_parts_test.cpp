@@ -233,6 +233,24 @@ static void warm_up() {   // (the recorder started, idle)
     g_log.clear();
 }
 
+// (wakes) the recorder's sleep, ended by a wake-up alone: a wake-up forgotten is the watchdog's, not hidden by the 2 ms after which it looks by itself
+static std::atomic<int> g_asleep{0}, g_wakes{0};
+static std::mutex g_sleep_mu;
+static std::condition_variable g_sleep_cv;
+static bool sleep_on(volatile void* addr, void* compare, size_t, uint32_t) {
+    std::unique_lock lk(g_sleep_mu);
+    if (((std::atomic<uint64_t>*)addr)->load() != *(uint64_t*)compare) return true;
+    const int seen = g_wakes.load();
+    g_asleep = 1;
+    g_sleep_cv.wait(lk, [&] { return g_wakes.load() != seen; });
+    g_asleep = 0;
+    return true;
+}
+static void wake_up(void*) {
+    std::lock_guard lk(g_sleep_mu);
+    g_wakes++, g_sleep_cv.notify_all();
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     const std::string c = argv[1];
@@ -249,9 +267,41 @@ int main(int argc, char** argv) {
     rec::g_parts = c != "retired_drain";   // (retired_drain: RX_VK_RECORDER_PARTS=0's waits)
     rec::g_retired = c != "env_retired_on";   // (mode_init's on, for the cases that set the mode themselves; each env case
                                               // starts from the value it must not end with)
+    if (c == "wakes") rec::g_chunk_bytes = 4096, rec::g_wake_bytes = 16384, rec::g_wait_on_address = sleep_on, rec::g_wake_by_address = wake_up;
     rec::set_mode(rec::THREAD);
     mkwvk::queue_lock_hook = rec::queue_lock_event;
     warm_up();
+
+    if (c == "wakes") {   // (RX_VK_RECORDER_WAKE_KB)
+        watchdog("a recorder that sleeps was not woken");
+        const auto parked = [] { return g_asleep.load() == 1 && rec::g_rec.R.load() == rec::g_rec.W.load(); };
+        const auto published = [] { return rec::g_rec.W.load() - rec::g_rec.R.load(); };
+        if (!soon(parked)) fail("the recorder never slept");
+        // (1) chunks are published and it sleeps on, until as much as it is woken for waits
+        replay_mu.lock();
+        int before = g_wakes;
+        while (published() < 12288) vkCmdSetLineWidth(kA, 1.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (g_wakes != before || !log_now().empty()) fail("woken for less than it is to be woken for");
+        for (int i = 0; i < 400 && g_wakes == before; i++) vkCmdSetLineWidth(kA, 1.0f);
+        if (g_wakes != before + 1) fail("not woken once enough waited");
+        // (2) a part's end wakes it, however little there is
+        part(kA, {2.0f});
+        if (!soon([] { return at(log_now(), "submit 160") >= 0; })) fail("the part was not submitted");
+        if (!soon(parked)) fail("the recorder never slept again");
+        before = g_wakes;
+        part(kB, {3.0f});
+        if (g_wakes != before + 1 || !soon([] { return at(log_now(), "submit 176") >= 0; })) fail("a part's end did not wake it");
+        // (3) a wait for it does too, with nothing left to publish
+        if (!soon(parked)) fail("the recorder never slept a third time");
+        before = g_wakes;
+        while (published() < 4096) vkCmdSetLineWidth(kC, 4.0f);
+        rec::t_prod->wait_idle(rec::B_REPLAY_UNLOCK);
+        if (rec::g_rec.R.load() != rec::g_rec.W.load() || g_wakes == before) fail("a wait came back before the work was done");
+        replay_mu.unlock();
+        if (rec::g_rec.wakes.load() != (uint64_t)g_wakes.load()) fail("the wake-ups are counted wrong");
+        pass(c);
+    }
 
     if (c == "handoff") {
         watchdog("the producer waited for the recorder at a part's end, or a part was never submitted");
