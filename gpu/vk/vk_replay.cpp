@@ -72,6 +72,7 @@
 #include "cxx_escape.h"   // (the replay's threads: their exceptions said, a start that fails at the commit limit stops as out of memory)
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "draw_stretches.h"   // (v0.8.99: how much of a frame other cores could record)
 #include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
@@ -2262,6 +2263,74 @@ bool op_is_recorded(uint32_t op, const NvnState& s) {
     return op_is_work(op) && s.render_enabled && (!s.raster_discard || op == NOP_DISPATCH || op == NOP_DISPATCH_INDIRECT);
 }
 
+// ---- (v0.8.99) the runs of draws another core could record (draw_stretches.h). strict: a uniform update ends one; loose: it does not ----
+struct {
+    draw_stretches::Meter strict, loose;
+    uint64_t serial = ~0ull, targets = 0;   // (the targets' number, of rt_serial)
+    draw_stretches::Kind kind = draw_stretches::kColour;
+} stretches;
+void stretch_targets(const NvnState& s) {   // (by where they lie and what of them: the game binds the same ones again under another serial)
+    uint64_t h = 1469598103934665603ull;
+    const auto add = [&](const nvn_tex* t, const nvn_view& v, bool viewed) {
+        uint64_t w[2]{};
+        if (viewed) std::memcpy(w, &v, sizeof w);
+        for (const uint64_t x : {t ? t->gpu : 0, w[0], w[1]}) h = (h ^ x) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
+    };
+    const nvn_p_set_rt& rt = s.rt;
+    int colours = 0;
+    for (int i = 0; i < std::min(rt.n, 8); i++) add(rt.color[i], rt.cview[i], rt.has_cview[i]), colours += rt.color[i] != nullptr;
+    add(rt.depth, rt.dview, rt.has_dview);
+    stretches.serial = s.rt_serial, stretches.targets = h;
+    stretches.kind = colours ? draw_stretches::kColour : rt.depth && rt.depth->d.width == rt.depth->d.height ? draw_stretches::kShadow : draw_stretches::kDepth;
+}
+/// What each op does to one: -1 a draw in it; -2 nothing (what a chunk of draws could have beside it, or the thread that hands the chunks out does in order); else what ends it
+constexpr auto kStretchOps = [] {
+    using namespace draw_stretches;
+    std::array<int8_t, 64> t{};
+    for (auto& e : t) e = kOther;
+    for (const int op : {NOP_DRAW, NOP_DRAW_IDX}) t[op] = -1;
+    for (const int op : {NOP_END, NOP_BEGIN, NOP_JUMP, NOP_CALL, NOP_SET_RT, NOP_SET_TEX_POOL, NOP_SET_SAMP_POOL, NOP_COPY_STRIDE, NOP_REPORT_COUNTER, NOP_RESET_COUNTER, NOP_RENDER_ENABLE,
+                         NOP_RENDER_COND, NOP_PUSH_CONST}) t[op] = -2;
+    t[NOP_UPDATE_UB] = kUniform, t[NOP_BARRIER] = kBarrier;
+    for (const int op : {NOP_DISPATCH, NOP_DISPATCH_INDIRECT}) t[op] = kDispatch;
+    for (const int op : {NOP_DRAW_MESH, NOP_DRAW_INDIRECT}) t[op] = kMesh;
+    for (const int op : {NOP_COPY_B2B, NOP_COPY_B2T, NOP_COPY_T2B, NOP_COPY_T2T}) t[op] = kCopy;
+    for (const int op : {NOP_CLEAR_COLOR, NOP_CLEAR_DS, NOP_CLEAR_TEX, NOP_CLEAR_BUF}) t[op] = kClear;
+    for (const int op : {NOP_SIGNAL_EVENT, NOP_WAIT_EVENT}) t[op] = kSignal;
+    return t;
+}();
+/// Each op that is not one of the state's, before it runs
+void stretch_op(const NvnState& s, uint32_t op) {
+    const int does = op < 64 ? kStretchOps[op] : (int)draw_stretches::kOther;
+    if (does == -2) return;
+    if (does == -1) {
+        if (!op_is_recorded(op, s)) return;
+        if (s.rt_serial != stretches.serial) stretch_targets(s);
+        stretches.strict.draw(stretches.targets, stretches.kind, prof_now), stretches.loose.draw(stretches.targets, stretches.kind, prof_now);
+        return;
+    }
+    if (!stretches.strict.draws && (!stretches.loose.draws || does == draw_stretches::kUniform)) return;
+    const int64_t now = prof_now();
+    stretches.strict.end((draw_stretches::End)does, now);
+    if (does != draw_stretches::kUniform) stretches.loose.end((draw_stretches::End)does, now);
+}
+/// The render thread has done a job: its wait for the next is no stretch's
+void stretch_job_end() {
+    if (!stretches.loose.draws && !stretches.strict.draws) return;
+    const int64_t now = prof_now();
+    stretches.strict.end(draw_stretches::kSignal, now), stretches.loose.end(draw_stretches::kSignal, now);
+}
+void stretch_log(double frames) {
+    char line[800];
+    const auto say = [&](draw_stretches::Meter& m, const char* which) {
+        m.lengths(line, sizeof line, frames);
+        logf("vk: draw stretches (600 presents), a frame, %s: %s", which, line);
+        m.ended(line, sizeof line, frames);
+        logf("vk: draw stretches, %s, ended by: %s", which, line);
+    };
+    say(stretches.loose, "a uniform update let by"), say(stretches.strict, "a uniform update ends one");
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
@@ -2272,6 +2341,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         std::memcpy(&h, p, sizeof h);
         const bool state_op = op_sets_state(h.op);
         if (note_ops && !state_op) memory_writer_note(h.op, 0);
+        if (!state_op) stretch_op(s, h.op);
         bool split_after = false;   // (RX_VK_READBACK_EARLY: an update of uniforms the CPU reads back: its part ends after it)
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
@@ -8989,7 +9059,7 @@ void gate_need_value(uint64_t f) {
 }
 // (the render thread's log, every 600 presents: what its jobs took, and what the game's threads waited for it)
 struct {
-    std::atomic<int64_t> job_ns[3], room_ns, room_n, catchup_ns, catchup_n, depth, rb_fallback, held, held_ns, held_forced,
+    std::atomic<int64_t> job_ns[3], room_ns, room_n, catchup_ns, catchup_n, depth, rb_fallback, held, held_ns, held_forced, stopped_ns,
         sig_caps, walk_ns, tex_page_only, tex_exact, rb_exact, lag_ns, lag_max;
 } bh_st;
 void bh_shown(const std::chrono::steady_clock::time_point& handed) {   // (a present made: how long after the game handed it over)
@@ -9030,6 +9100,8 @@ void bh_log() {
     fo_log(frames);
     co_log(frames);   // (the frame loop in the console's order)
     draw_runs_log(frames);
+    stretch_log(frames);
+    logf("vk: the render thread (600 presents): of its idle time %.2f ms a frame with work in hand that waits for the game's signal", bh_st.stopped_ns.exchange(0) / 1e6 / frames);
 }
 int presents_ahead() {   // (RX_VK_PRESENTS_AHEAD=<n>: how many presents the game may hand over ahead of the replay; 1)
     static const int n = std::clamp(getenv("RX_VK_PRESENTS_AHEAD") ? atoi(getenv("RX_VK_PRESENTS_AHEAD")) : 1, 1, 8);
@@ -9391,11 +9463,13 @@ void replay_thread_main() {
         q_presents--, q_space.notify_all();
     };
     for (;;) {
+        stretch_job_end();
         Job j;
         bool have = false;
         {
             std::unique_lock lk(q_mu);
             FpsRtWait rt_idle(fps_stats::kRtIdle);   // (the FPS counter's render lane: waiting for a job)
+            const int64_t stopped_at = blocked_n.load() ? bh_now() : 0;   // (v0.8.99: the next work is here already, and stopped at a wait for the CPU's signal)
             // (gate_ready: the oldest job, once its frame's present is handed over or a game's thread waits for it)
             if (present_held)   // (the signal's job, or on without it)
                 q_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return gate_ready(); });
@@ -9406,6 +9480,7 @@ void replay_thread_main() {
                     if (q_jobs.empty()) q_cv.wait(lk);
                     else q_cv.wait_until(lk, q_jobs.front().queued + gate_ms());
                 }
+            if (stopped_at) bh_st.stopped_ns += bh_now() - stopped_at;
             if (gate_ready()) j = std::move(q_jobs.front()), q_jobs.pop_front(), have = true;
             q_busy = true;
         }

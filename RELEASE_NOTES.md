@@ -1,4 +1,4 @@
-# v0.8.98
+# v0.8.99
 **New since v0.8.95**
 - 1 to 2 fps more in busy scenes: when a draw is much like the one before it, only what changed is looked up and sent. It checks itself as it plays and turns itself off if anything differs (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_DRAW_RUNS=0` in `longshot_env.txt` for the old way)
 - Sharp sooner after a warp: the textures of the place behind go as soon as the loading starts, so the new ones are made at full size right away (`RX_VK_LOAD_ROOM_MB=0` for the old way)
