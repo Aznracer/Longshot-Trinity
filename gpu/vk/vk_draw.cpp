@@ -7768,23 +7768,6 @@ TLS_OBJECT(bound, CmdBound)
 thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0;   // (the draw's fallback buffers)
 thread_local uint64_t fallback_indirect_input = 0;
 
-/// (the console's order) what a program that holds a frame's tail back by the pointers it follows binds, said once: what of it could be a copy
-void co_tell_program(const Program& p) {
-    static uint64_t told[48];
-    static size_t n = 0;
-    if (n == std::size(told) || std::find(told, told + n, p.key) != told + n) return;
-    told[n++] = p.key;
-    for (const Stage& st : p.stages) {
-        const Shader::Info& in = st.info;
-        char line[600];
-        int k = 0;
-        for (const auto& d : in.storage_buffers_descriptors)
-            if (k < 480) k += snprintf(line + k, sizeof line - (size_t)k, " c%u+%#x%s%s", d.cbuf_index, d.cbuf_offset, d.count > 1 ? " (more than one)" : "", d.is_written ? " written" : "");
-        for (uint32_t i = 0; i < in.num_global_tables && k < 560; i++) k += snprintf(line + k, sizeof line - (size_t)k, " table c%u+%#x", in.global_tables[i].first, in.global_tables[i].second);
-        logf("vk: the console's order: program %016llx (stage %d) follows pointers near a frame's end:%s%s%s; its buffers:%s", (unsigned long long)p.key, st.nvn_stage,
-             in.uses_global_memory ? " reads through the page table" : " none in this stage", in.stores_global_memory ? ", and writes" : "", in.native_global_bounds ? ", picks its buffer as it runs" : "", k ? line : " none");
-    }
-}
 void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {
     checkpoint(cmd, p, at ? 'd' : 'c');
     {   // (frame overlap, vk_replay.cpp: each draw and dispatch counted here, where every one comes by whatever it pushes.
@@ -7796,7 +7779,6 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         const bool follows = !at || pointers;
         frame_overlap_op(follows);
         if (pointers && g_co_on) memory_co_in_place(kCoPointers, p.key);   // (console_order.h)
-        if (pointers && g_co_on && memory_co_near_last(p.key)) [[unlikely]] co_tell_program(p);
     }
     if (!p.uses_push) return;   // (most programs read none: a push a draw was ~5% of the replay's commands)
     uint8_t data[kPushSize]{};

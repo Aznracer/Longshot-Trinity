@@ -366,8 +366,10 @@ in that room, and each warp then ran short: the governor (`RX_VK_TEX_GOV`) had t
 seconds later. So the area behind goes before the new one comes: in a load's black frames, or as soon as the new area shows by its textures, when
 less than `RX_VK_LOAD_ROOM_MB` (2560) is free.
 
-What the renderer may hold in all follows the free memory: its own and what is free beside `HOS_PS5_RESERVE_MB`, up to 4,608 MB on a Pro
-(`HOS_PS5_RENDER_MAX_MB`) and `HOS_PS5_RENDER_MB` on a base PS5.
+What the renderer may hold in all (`HOS_PS5_RENDER_MB`, 2560) is under what it holds in play, on purpose: "VRAM critical" in the log is its usual
+state there. It keeps drawn textures the game has left for 600 presents, not 3,600, and has the textures' blocks compacted every 120 presents. With
+4,608 MB allowed (v0.8.96 and v0.8.97) 400 MB more of old render targets stayed, a third of the compactions ran, and 550 to 780 MiB were left free
+after a warp.
 
 ### The budget line
 

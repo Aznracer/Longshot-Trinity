@@ -8832,11 +8832,6 @@ void memory_co_read_in_place(uint64_t guest, uint64_t size) {
     if (co_quiet(guest, size)) co_t.quiet++;
     else memory_co_in_place(size > kCoMost ? kCoLarge : kCoRead, guest);
 }
-bool memory_co_near_last(uint64_t key) {
-    for (const auto& n : co_t.near_last)
-        if (n.why == kCoPointers && n.at == key) return true;
-    return false;
-}
 bool memory_co_tail_due(uint64_t serial) { return g_co_on && serial && co_t.tail.due(serial); }
 void memory_co_tail_begin(bool began) {
     if (began) co_t.tail.begin(), co_t.begins++;

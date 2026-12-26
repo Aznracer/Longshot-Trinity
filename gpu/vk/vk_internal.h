@@ -358,7 +358,6 @@ void memory_co_in_place(CoWhy why, uint64_t at);
 uint64_t memory_co_in_place_n();   // (how many were noted so far: whether a work did)
 /// A bind for reading left where it lies, in the tail: noted, unless the CPU has not written there for long (a mesh, a network's weights)
 void memory_co_read_in_place(uint64_t guest, uint64_t size);
-bool memory_co_near_last(uint64_t key);            // (whether that program was among the newest frame's last works that read in place, for the log)
 bool memory_co_tail_due(uint64_t serial);          // (right before a work of that program: the frame's tail begins here)
 void memory_co_tail_begin(bool began);             // (g_co_tail set before the part's end is made; began: it was)
 void memory_co_work(uint64_t serial, bool in_place);

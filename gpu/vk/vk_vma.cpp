@@ -925,9 +925,6 @@ void vma_log_pools() {
          mb(rest_i), mb(rest_b > rest_i ? rest_b - rest_i : 0), mb(dev_blocks), mb(dev_in), mb(dev_blocks > dev_in ? dev_blocks - dev_in : 0));
 }
 #ifdef __PROSPERO__
-}   // namespace mkwvk
-extern "C" int platform_is_pro(void);   // (host/ps5/platform.c)
-namespace mkwvk {
 /// (PS5) What the renderer may hold of the console's one memory pool, which the game's own memory, the runtime's heap and
 /// the program share: its own blocks now, plus the free direct memory in all less a reserve kept for the game (its
 /// pages are backed as it touches them: host/ps5/win32_ps5.c), at most HOS_PS5_RENDER_MB (2560). Free in all, not the
@@ -938,14 +935,7 @@ namespace mkwvk {
 /// already counted as the game's: the renderer grew to 3.3 GB of blocks with "8.3 of 8.6 GB" used while the game's next
 /// page found no memory.
 static uint64_t ps5_render_budget(uint64_t own) {
-    // (Longshot Trinity v0.8.96) On a Pro up to HOS_PS5_RENDER_MAX_MB (4608) where that much is free beside the reserve. At 2560 the renderer took itself for out of
-    // memory all through a session with 2.5 to 3 GB free: the render targets' pool emptied each frame, the blocks compacted again and again, textures let go early
-    static const uint64_t cap = [] {
-        const uint64_t set = getenv("HOS_PS5_RENDER_MB") ? (uint64_t)atoi(getenv("HOS_PS5_RENDER_MB")) : 2560;
-        const uint64_t most = platform_is_pro() != 1 ? 0 : getenv("HOS_PS5_RENDER_MAX_MB") ? (uint64_t)std::max(0, atoi(getenv("HOS_PS5_RENDER_MAX_MB"))) : 4608;
-        if (most > set) logf("vk: the renderer may hold up to %llu MB of the console's memory (HOS_PS5_RENDER_MB says %llu; HOS_PS5_RENDER_MAX_MB=0: that)", (unsigned long long)most, (unsigned long long)set);
-        return std::max(set, most) << 20;
-    }();
+    static const uint64_t cap = (getenv("HOS_PS5_RENDER_MB") ? (uint64_t)atoi(getenv("HOS_PS5_RENDER_MB")) : 2560) << 20;
     static const uint64_t reserve = (getenv("HOS_PS5_RESERVE_MB") ? (uint64_t)atoi(getenv("HOS_PS5_RESERVE_MB")) : 2048) << 20;
     const uint64_t free_now = hos_ps5_direct_room();
     const uint64_t room = own + (free_now > reserve ? free_now - reserve : 0);

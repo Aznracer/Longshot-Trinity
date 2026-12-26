@@ -1,8 +1,7 @@
-# v0.8.97
+# v0.8.98
 **New since v0.8.95**
 - 1 to 2 fps more in busy scenes: when a draw is much like the one before it, only what changed is looked up and sent. It checks itself as it plays and turns itself off if anything differs (after Longshot Oberon 4.5.0, by rimidalv333; `RX_VK_DRAW_RUNS=0` in `longshot_env.txt` for the old way)
 - Sharp sooner after a warp: the textures of the place behind go as soon as the loading starts, so the new ones are made at full size right away (`RX_VK_LOAD_ROOM_MB=0` for the old way)
-- The renderer no longer takes the console for full while gigabytes are free, and reuses most of its pictures instead of making them anew (`HOS_PS5_RENDER_MAX_MB=0` for the old way)
 - When your game file is missing on the PS5, or its copy was cut off, a message on the screen says so. Before, the game stayed at "Starting the game"
 - From PC Longshot: a few textures that shaders find by an unusual kind of handle were looked up under the wrong one
 

@@ -1,5 +1,4 @@
-"""gpu/vk/evict_slide.h: how long a texture not used is kept, by the console's free memory and the present rate; that vk_texture.cpp keeps to it, and what the renderer may
-hold in all on a PS5 (gpu/vk/vk_vma.cpp ps5_render_budget)."""
+"""gpu/vk/evict_slide.h: how long a texture not used is kept, by the console's free memory and the present rate; and that vk_texture.cpp keeps to it."""
 import argparse
 import subprocess
 import sys
@@ -39,12 +38,7 @@ def main():
     ap.add_argument("--cxx", default="g++")
     a = ap.parse_args()
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
-    vma = (ROOT / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8")
     assert "evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, min_unused, top)," in tex, "the wait is not asked of evict_slide.h"
-    budget = vma[vma.index("static uint64_t ps5_render_budget(uint64_t own) {"):]
-    budget = budget[:budget.index("\n}\n")]
-    assert "platform_is_pro() != 1 ? 0" in budget and "return std::min(cap, room);" in budget and "own + (free_now > reserve ? free_now - reserve : 0)" in budget, \
-        "the allowance grows on a base PS5, or past what is free beside the reserve"
     with tempfile.TemporaryDirectory() as d:
         c = Path(d) / "t.cpp"
         c.write_text(TEST, encoding="utf-8")
