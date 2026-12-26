@@ -89,7 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v0.9.2 (a test) | not measured | not measured | |
+| v1.0.0 | | 49 to 60 fps, 57.5 on average, half of the time a full 60; 55 in the busiest scenes, 5 more than v0.8.98. Over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard, Kakariko and Kokiri Forest (measured as v0.9.2) | Remote Play: 1440p output, 1080p display |
 | v0.9.1 (a test, not released) | | 55 fps on average, half of the time 58 or more, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko: as v0.9.0 | Remote Play: 1440p output, 1080p display |
 | v0.9.0 (a test, not released) | | 56 fps on average, half of the time 58 or more; 51 to 52 in the busiest scenes, 2 more than v0.8.99 | Remote Play: 1440p output, 1080p display |
 | v0.8.99 (a test, not released) | | 44 to 60 fps, 53 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko, in busier scenes than v0.8.98's run; half a frame per second more at the same load | Remote Play: 1440p output, 1080p display |
@@ -110,8 +110,9 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
-- **v0.9.2:** a test: the early start of v0.9.0 no longer waits, once a frame, for results the graphics chip is still working on: that wait took
-  about three quarters of what it won. A pair of slow frames that came now and then in Hyrule Field is gone (from PC Longshot, by Veix)
+- **v1.0.0:** 5 fps more in the busiest scenes: each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last
+  data. After a warp fewer textures start out blurred, and what is on the screen gets sharp first. A pair of slow frames that came now and then in
+  Hyrule Field is gone (from PC Longshot, by Veix). Newer movie libraries. Tried out as v0.8.99 to v0.9.2
 - **v0.9.1:** a test: a first try at that wait, which missed the one read that made it. Newer movie libraries (FFmpeg 9.0.3, dav1d 1.6.0), and a shader that finds no memory is refused instead of being kept broken
 - **v0.9.0:** a test: each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last data; what changed
   by then is put right before the graphics chip gets it
@@ -148,7 +149,7 @@ The game's own frames, without the ones frame generation adds:
 | | Runs on | Frame rate | Game resolution | Textures | Frame generation |
 | --- | --- | --- | --- | --- | --- |
 | The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | |
-| **Longshot Trinity** v0.8.98 | PS5 Pro | 54 fps on average over Remote Play, 46 to 60, over five places; 52 in Hyrule Field on a 4K TV, 47 to 56 (v0.8.96). At 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
+| **Longshot Trinity** v1.0.0 | PS5 Pro | 57.5 fps on average over Remote Play, 49 to 60, over six places; 55 in the busiest scenes. On a 4K TV 52 in Hyrule Field, 47 to 56 (v0.8.96); at 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
 | [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 1536 | Up to 120 |
 | [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 2x to 4x |
 

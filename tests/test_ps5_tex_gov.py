@@ -37,6 +37,12 @@ static_assert(step(Gov{2, 0}, 1200 * M, 60 * MS, 5000, Q).level == 2, "v42: not 
 constexpr Lines A{500 * M, 800 * M, 192 * M, 1000, 8, 1104 * M, 1};
 static_assert(step(Gov{0, 0}, 653 * M, 170 * MS, 5000, A).level == 1, "v45: a second ahead, the game's churn at 650 free is a level, not 128");
 static_assert(step(Gov{0, 0}, 653 * M, 170 * MS, 5000, Q).level == 3, "v45: two seconds ahead it was 128");
+// v1.0.0: 300 ms ahead from the high line up. What v0.9.2's run said at its warps, and what it does under the line
+constexpr Lines W{700 * M, 1000 * M, 192 * M, 1000, 8, 1404 * M, 1, 300}, V{700 * M, 1000 * M, 192 * M, 1000, 8, 1404 * M, 1};
+constexpr bool whole(unsigned long long mib, long long fall) { return step(Gov{0, 0}, mib * M, fall * MS, 5000, W).level == 0 && step(Gov{0, 0}, mib * M, fall * MS, 5000, V).level > 0; }
+static_assert(whole(1151, 846) && whole(1328, 1000) && whole(1352, 904) && whole(1955, 1555) && whole(1905, 1578) && whole(1078, 642), "v1.0.0: a warp with over 1,000 MiB free keeps its textures whole");
+static_assert(step(Gov{0, 0}, 999 * M, 846 * MS, 5000, W).level == 3 && step(Gov{0, 0}, 869 * M, 559 * MS, 5000, W).level == 3, "v1.0.0: under it a second ahead, as before");
+static_assert(step(Gov{0, 0}, 1000 * M, 1900 * MS, 5000, W).level == 3 && step(Gov{0, 0}, 1050 * M, 1300 * MS, 5000, W).level == 1, "v1.0.0: and what gets there in 300 ms is answered at once");
 static_assert(cap_of(0) == 0 && cap_of(1) == 512 && cap_of(2) == 256 && cap_of(3) == 128 && cap_of(4) == 32, "the levels' caps");
 static_assert(larger(256, 128) && larger(0, 512) && !larger(128, 128) && !larger(128, 256) && !larger(0, 0), "made again larger only above the cap it was made under");
 static_assert(smaller(128, 0, 4 * M, 1) && smaller(128, 512, 1 * M, 1) && smaller(32, 128, 80 * 1024, 1), "a larger one is made again under the cap");

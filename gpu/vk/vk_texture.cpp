@@ -95,6 +95,7 @@
 #endif
 #include "cxx_escape.h"   // (fork_join: a helper that cannot be started at the commit limit leaves its part to the caller)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+#include "tex_restore.h"   // (PS5: which of the textures made small come back first)
 #include "tex_gov.h"   // (PS5: the textures' governor, RX_VK_TEX_GOV)
 #include "fast_release.h"  // (PS5: the release while free memory runs out, v0.8.71)
 #include "room_ahead.h"    // (PS5: the free memory looked at before an image is made)
@@ -182,6 +183,8 @@ static uint32_t ps5_gov_cap() {
         // up a second later, 50 times in a run, 2,800 textures made small and 1,273 made again)
         const char* ah = getenv("RX_VK_TEX_GOV_AHEAD_S");
         l.ahead_s = ah && *ah ? std::max(0ll, atoll(ah)) : 1;
+        const char* fa = getenv("RX_VK_TEX_GOV_FAR_MS");   // (v1.0.0: from the high line up; 0: as below it)
+        l.far_ms = fa && *fa ? std::max(0ll, atoll(fa)) : 300;
         logf("vk: textures' governor (RX_VK_TEX_GOV): own size above %llu MiB free, back up from %llu (a level each %lld ms, "
              "straight to its own size from %llu), the floor at %llu",
              (unsigned long long)(l.low >> 20), (unsigned long long)(l.high >> 20), l.up_ms, (unsigned long long)(l.full >> 20),
@@ -9113,21 +9116,23 @@ void texture_frame(uint64_t completed) {
     const bool carried_now = gov && carried_over && gov_cap != 32 && hos_ps5_direct_room() >= ps5_gov_low() + carried_over &&
                              ps5_gov_fall.load(std::memory_order_relaxed) <= restore_fall;
     if (restore_all || carried_now) {
-        int n = 0, live = 0;
         // (Longshot Trinity v44) and one the GPU may still be reading, two a pass at most (RX_VK_TEX_RESTORE_LIVE, 2; 0: none, as
         // before): a texture drawn every frame is always behind the GPU's completed value, so Kokiri Forest's road, in view the
         // whole time, came back at its own size only once the camera turned off it for a few frames (about 30 s of panning).
         // Its image waits in the dead list until the GPU is past it (destroy_later), as any evicted one's does
-        static const int live_max = getenv("RX_VK_TEX_RESTORE_LIVE") ? std::max(0, atoi(getenv("RX_VK_TEX_RESTORE_LIVE"))) : 4;
+        static const int live_max = getenv("RX_VK_TEX_RESTORE_LIVE") ? std::max(0, atoi(getenv("RX_VK_TEX_RESTORE_LIVE"))) : 8;
         // (v45: twelve a pass with the governor at its own size, six under a cap: 2,800 made small and 1,273 made again in a run.
         // RX_VK_TEX_RESTORE_PASS=<n>: that many at its own size)
         static const int at_full = getenv("RX_VK_TEX_RESTORE_PASS") ? std::max(1, atoi(getenv("RX_VK_TEX_RESTORE_PASS"))) : 12;
         const int per_pass = !restore_all ? 2 : gov ? (gov_cap == 0 ? at_full : 6) : 2;
-        for (auto it = order.rbegin(); it != order.rend() && n < per_pass; ++it) {
+        // (v1.0.0, tex_restore.h: what is on the screen and lost the most first, RX_VK_TEX_RESTORE_MTEXELS (8) million texels a pass; live ones 8 a pass, 4 before)
+        static const uint64_t most = (uint64_t)(getenv("RX_VK_TEX_RESTORE_MTEXELS") ? std::max(1, atoi(getenv("RX_VK_TEX_RESTORE_MTEXELS"))) : 8) << 20;
+        std::vector<std::pair<tex_restore::One, Texture*>> back;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
             Texture* tex = it->second;
             if (!tex->pressed || tex->gpu_written || tex->released) continue;
             const bool in_use = tex->last_value > completed;
-            if (in_use && (live >= live_max || tex->retiring)) continue;
+            if (in_use && (!live_max || tex->retiring)) continue;
             bool carried = false;
             if (carried_now) {
                 std::lock_guard lk(restored_mu);
@@ -9135,11 +9140,19 @@ void texture_frame(uint64_t completed) {
             }
             if (!carried && (!restore_all || (gov && !tex_gov::larger(gov_cap, tex->pressed_cap)))) continue;
             if (std::any_of(evict.begin(), evict.end(), [&](const Evict& e) { return e.tex == tex; })) continue;
+            const uint32_t w = (uint32_t)std::max(1, (int)tex->d.width), h = (uint32_t)std::max(1, (int)tex->d.height);
+            back.push_back({{it->first, std::max(w, h), tex->pressed_cap, (uint64_t)w * h * std::max(1u, (uint32_t)tex->layers), in_use, carried}, tex});
+        }
+        std::sort(back.begin(), back.end(), [&](const auto& a, const auto& b) { return tex_restore::before(a.first, b.first, frame_no); });
+        tex_restore::Pass pass{per_pass, live_max, most};
+        for (const auto& [one, tex] : back) {
+            if (pass.full()) break;
+            if (!pass.takes(one)) continue;
             evict.push_back({tex, false, false, false});
-            n++, ps5_restored_n++, live += in_use;
+            ps5_restored_n++;
             {
                 std::lock_guard lk(restored_mu);
-                if (carried) {
+                if (one.first) {
                     if (carried_whole.size() > 4096) carried_whole.clear();
                     carried_whole.insert(carried_key(*tex)), carried_keys.erase(carried_key(*tex));
                 }
