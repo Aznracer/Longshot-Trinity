@@ -735,6 +735,7 @@ static bool memory_read_as_submitted(uint64_t, void* dst, uint64_t n) {
     return true;
 }
 static uint64_t memory_page_stamp(uint64_t) { return 1; }
+static void early_look_copy(uint64_t, uint64_t) {}   // (early_reads.h: counters alone)
 static bool stream_holds(const uint8_t*, uint64_t, uint64_t) { return true; }
 static uint64_t test_alloc(uint64_t, uint64_t) {
     g_alloc_calls++;

@@ -2054,6 +2054,52 @@ void submitted_read_counted(int64_t looked_up, int64_t from) {
              (long long)pages_from.load());
 }
 }  // namespace
+}  // namespace mkwvk
+#include "early_reads.h"   // (Longshot Trinity v0.8.100)
+namespace mkwvk {
+bool g_early_look = false;
+namespace {
+struct {
+    early_reads::Tally tally;
+    early_reads::LastReads last;
+    uint64_t gen = 0;      // (the pages that came with the signal have it; 0: it brought none)
+    int64_t until = 0;
+    std::thread::id thread;
+} early;
+}  // namespace
+void memory_early_read(uint64_t gpu, const void* bytes, uint64_t n, int kind) {
+    if (std::this_thread::get_id() != early.thread) return;
+    const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+    if (!guest || !n || (guest + n) >> kPageShift >= kPages) return;
+    bool late = false;
+    for (uint64_t p = guest >> kPageShift; early.gen && !late && p <= (guest + n - 1) >> kPageShift; p++) late = page_gen(p) == early.gen;
+    early_reads::LastReads::Was was = early_reads::LastReads::kNew;
+    if (late && bytes) was = early.last.look(guest, bytes, n);
+    early.tally.read((early_reads::Kind)kind, n, late, was);
+    static int told = 0;
+    if (was == early_reads::LastReads::kChanged && told < 60) {
+        told++;
+        uint32_t w = 0;
+        std::memcpy(&w, bytes, (size_t)std::min<uint64_t>(n, 4));
+        logf("vk: an early start would have gone by an older word: frame %llu, %#llx (%llu bytes, now %#x), %s", (unsigned long long)texture_frame_no(), (unsigned long long)guest,
+             (unsigned long long)n, w, early_reads::kKindName[kind]);
+    }
+}
+void memory_early_begin(uint64_t signal_gen, int64_t lead_ns) {
+    early.thread = std::this_thread::get_id();
+    early.gen = signal_gen, early.until = prof_now() + lead_ns;
+    early.tally.frame_begin(lead_ns);
+    g_early_look = lead_ns > 0;
+}
+void memory_early_work() {
+    early.tally.works++;
+    if (prof_now() >= early.until) g_early_look = false;
+}
+void memory_early_log(double frames) {
+    char line[900];
+    early.tally.line(line, sizeof line, frames);
+    logf("vk: an early start (600 presents): %s", line);
+}
 bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     uint64_t guest = 0;
     const uint8_t* live;
@@ -8919,6 +8965,7 @@ BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align) {
         memory_co_in_place(kCoChanged, guest);
         return {};
     }
+    early_look_copy(gpu, size);
     if (std::memcmp(live, was.data(), size)) {
         const bool own = co_t.gpu.any(guest, size);
         static int told[2];

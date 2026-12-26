@@ -89,7 +89,8 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v0.8.99 (a test) | not measured | not measured | |
+| v0.8.100 (a test) | not measured | not measured | |
+| v0.8.99 (a test, not released) | | 44 to 60 fps, 53 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko, in busier scenes than v0.8.98's run; half a frame per second more at the same load | Remote Play: 1440p output, 1080p display |
 | v0.8.98 | | 46 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
 | v0.8.97 (a test, not released) | | 45 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
 | v0.8.96 (a test, not released) | 47 to 56 fps, 52 on average | 45 to 60 fps, 54 on average, in Lake Hylia, the Sacred Grove, the Graveyard and Kakariko | TV: 1440p output, 4K display |
@@ -107,7 +108,9 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
-- **v0.8.99:** a test: it counts how much of a frame's drawing could be handed to more processor cores
+- **v0.8.100:** a test: it counts what could go wrong if the drawing of a frame began before the game says its data is complete
+- **v0.8.99:** a fresh play profile, recorded on a PS5 Pro: the busiest thread does the same work in about 5% less time. It also counts
+  how much of a frame's drawing could be handed to more processor cores
 - **v0.8.98:** as much memory left free at each warp as before v0.8.96: old pictures the game has left are let go in seconds again
 - **v0.8.97:** a new place is sharp sooner after a warp: the textures of the place behind go as its loading starts, not seconds after;
   a message on the screen when the game file is missing on the PS5 or was not copied whole

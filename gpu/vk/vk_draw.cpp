@@ -5246,6 +5246,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uint64_t at = stream_alloc(n, align);   // (unaligned or outside the pools: copied into the stream)
         if (at == UINT64_MAX) return bi;
         FINE_N(FC_UBO_STREAM, 1);
+        early_look_copy(u.addr, n);
         // (as the submission had it, not as the game has rewritten it since: the captures' pages. A range the GPU wrote that
         // can't be bound in place, unaligned or outside the pools, is copied all the same, without that write, as before)
         static const int batch = snapshot ? ub_read_batch_mode() : 0;
@@ -15218,6 +15219,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (indirect) {   // (the program may read its grid from c0: the counts as the GPU will see them, best effort)
         uint32_t g[3] = {1, 1, 1};
         if (memory_read_as_submitted(indirect, g, 12)) s.grid[0] = g[0], s.grid[1] = g[1], s.grid[2] = g[2];
+        early_look_other(indirect, g, 12);
     }
     const uint8_t types[8]{};
     ProgramUse use(s.prog, s.has_prog, true);   // (the program's first dispatch, for the census: vk_programs.h)

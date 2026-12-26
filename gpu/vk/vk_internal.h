@@ -484,6 +484,16 @@ struct SubmittedRead { uint64_t gpu; void* dst; uint64_t n; };
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count);   // (pools_mu once for all of them)
 bool pools_mirrored();   // (vk_memory.cpp mirror_on: the buffer pools have VRAM mirrors)
 bool memory_sparse_wait(VkSemaphoreSubmitInfo* w);   // (vk_memory.cpp, RX_VK_MIRROR_SPARSE: a submission's wait for the sparse binds; dev.present_mu held)
+/// (early_reads.h) What the recording has read of the game's memory, in the span an early start would have covered. (A call and no branch at its places: the functions
+/// they are in keep the shape the play profile was recorded for)
+extern bool g_early_look;           // (such a span is open)
+void memory_early_read(uint64_t gpu, const void* bytes, uint64_t n, int kind);
+inline void early_look_copy(uint64_t gpu, uint64_t n) { if (g_early_look) [[unlikely]] memory_early_read(gpu, nullptr, n, 0); }
+inline void early_look_word(uint64_t gpu, const void* bytes, uint64_t n) { if (g_early_look) [[unlikely]] memory_early_read(gpu, bytes, n, 1); }
+inline void early_look_other(uint64_t gpu, const void* bytes, uint64_t n) { if (g_early_look) [[unlikely]] memory_early_read(gpu, bytes, n, 2); }
+void memory_early_begin(uint64_t signal_gen, int64_t lead_ns);
+void memory_early_work();           // (a draw or a dispatch comes: the span ends when it is as long as the wait was)
+void memory_early_log(double frames);
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)
 uint64_t memory_page_stamp(uint64_t gpu); // (that address's page only)
 uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holding that address ends, 0: in none (vk_memory.cpp)

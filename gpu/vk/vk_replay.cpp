@@ -2054,6 +2054,7 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
     if (at == UINT64_MAX) return UINT64_MAX;
     uint8_t* p = base + at;
     if (!memory_read_as_submitted(addr, p, n)) std::memset(p, 0, n);
+    early_look_copy(addr, n);
     for (size_t i = first; i < lim; i++) {
         const UbUpdate& u = ub_updates[i];
         const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
@@ -2078,6 +2079,7 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
     }
     const uint64_t page = n == 4 ? memory_page_stamp(addr) : 0;
     if (!memory_read_as_submitted(addr, dst, n)) return false;
+    early_look_word(addr, dst, n);
     // (most words are not inside an inline update: the scan that finds that is kept for the gap, and the next words
     // in the gap do not walk the list. A word kept from that gap is the capture's own bytes)
     if (ub_gap_holds(addr, n, 0, lim) || ub_try_gap(0, lim, addr, n)) {
@@ -2301,6 +2303,7 @@ constexpr auto kStretchOps = [] {
 }();
 /// Each op that is not one of the state's, before it runs
 void stretch_op(const NvnState& s, uint32_t op) {
+    if (g_early_look && op_is_work(op)) [[unlikely]] memory_early_work();
     const int does = op < 64 ? kStretchOps[op] : (int)draw_stretches::kOther;
     if (does == -2) return;
     if (does == -1) {
@@ -2329,6 +2332,7 @@ void stretch_log(double frames) {
         logf("vk: draw stretches, %s, ended by: %s", which, line);
     };
     say(stretches.loose, "a uniform update let by"), say(stretches.strict, "a uniform update ends one");
+    memory_early_log(frames);
 }
 
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
@@ -9462,6 +9466,7 @@ void replay_thread_main() {
         std::lock_guard lk(q_mu);
         q_presents--, q_space.notify_all();
     };
+    int64_t early_lead = 0;   // (early_reads.h: how long this frame's commands have been waiting for the signal, since the last of them came)
     for (;;) {
         stretch_job_end();
         Job j;
@@ -9480,7 +9485,10 @@ void replay_thread_main() {
                     if (q_jobs.empty()) q_cv.wait(lk);
                     else q_cv.wait_until(lk, q_jobs.front().queued + gate_ms());
                 }
-            if (stopped_at) bh_st.stopped_ns += bh_now() - stopped_at;
+            if (stopped_at) {
+                const int64_t waited = bh_now() - stopped_at;
+                bh_st.stopped_ns += waited, early_lead += waited;
+            }
             if (gate_ready()) j = std::move(q_jobs.front()), q_jobs.pop_front(), have = true;
             q_busy = true;
         }
@@ -9512,7 +9520,7 @@ void replay_thread_main() {
                       j.kind == JOB_EVENT_SIGNAL ? "event signal" : "other", (unsigned long long)j.value,
                       std::chrono::duration<double, std::milli>(t_start - j.queued).count());
 #endif
-        if (j.kind == JOB_SUBMIT) fa_window = {};
+        if (j.kind == JOB_SUBMIT) fa_window = {}, early_lead = 0;
         else if (j.kind == JOB_REGISTER_TEXTURE || j.kind == JOB_REGISTER_SAMPLER) fa_window.regs++;
         else if (j.kind == JOB_TEXTURE_RELEASED || j.kind == JOB_PROGRAM_RELEASED) fa_window.releases++;
         switch (j.kind) {
@@ -9585,7 +9593,11 @@ void replay_thread_main() {
                 std::lock_guard lk(replay_mu);
                 memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK)
                 memory_co_window();   // (console_order.h: which of what it brings the frame before had bound)
+                const uint64_t gen_before = memory_generation();
                 memory_take_capture(j.queue, completed());
+                const uint64_t gen_signal = memory_generation();
+                memory_early_begin(gen_signal != gen_before ? gen_signal : 0, early_lead);
+                early_lead = 0;
                 st_resume_captures++;
             }
             ev_values[j.ev_gpu] = j.ev_value;
