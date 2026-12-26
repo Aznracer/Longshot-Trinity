@@ -89,7 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v0.8.98 | not measured yet | not measured yet | |
+| v0.8.98 | | 46 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
 | v0.8.97 (a test, not released) | | 45 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
 | v0.8.96 (a test, not released) | 47 to 56 fps, 52 on average | 45 to 60 fps, 54 on average, in Lake Hylia, the Sacred Grove, the Graveyard and Kakariko | TV: 1440p output, 4K display |
 | v0.8.95 at 1080p | | 48 to 60 fps, 55 on average, over 8 places, Hyrule Field among them | 1080p output |
@@ -137,7 +137,7 @@ The game's own frames, without the ones frame generation adds:
 | | Runs on | Frame rate | Game resolution | Textures | Frame generation |
 | --- | --- | --- | --- | --- | --- |
 | The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | |
-| **Longshot Trinity** v0.8.98 | PS5 Pro | 52 fps on average in Hyrule Field on a 4K TV, 47 to 56, and 54 over four other places (v0.8.96); 54 over Remote Play, 45 to 60, over five places (v0.8.97). At 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
+| **Longshot Trinity** v0.8.98 | PS5 Pro | 54 fps on average over Remote Play, 46 to 60, over five places; 52 in Hyrule Field on a 4K TV, 47 to 56 (v0.8.96). At 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
 | [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 1536 | Up to 120 |
 | [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 2x to 4x |
 
