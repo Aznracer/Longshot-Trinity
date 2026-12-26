@@ -589,7 +589,7 @@ def main():
         raise SystemExit("FAIL: invalidate: a read let go at its writer's part is not checked (RX_VK_LOG_EARLY_CHECK)")
     if "early_check_gpu_write(lo, hi, value, part," not in block(memory, "void early_in_place_write("):
         raise SystemExit("FAIL: early_in_place_write does not report the replay's writes to the early-read check")
-    if "ec_kind = 2;\n    early_in_place_write(guest, guest + size, mem_rec_value);\n    ec_kind = 0;" not in gpu_write:
+    if "ec_kind = 2;\n        early_in_place_write(guest, guest + size, mem_rec_value);\n        ec_kind = 0;" not in gpu_write:
         raise SystemExit("FAIL: memory_note_gpu_write's bare or wide ranges are not told apart for the early-read check")
     collect = block(memory, "void memory_collect_written() {")
     if collect.index("early_check_collect_begin()") > collect.index("host->collect_written(&pages)") or \

@@ -72,7 +72,9 @@ def main():
     actual = "\n\n".join([marks, pages, block(source, "void wb_pages_note("), wb_ever_fn, block(source, "uint64_t memory_writeback_value("),
         block(source, "inline uint64_t calc_bind_stamp(") if "inline uint64_t calc_bind_stamp(" in source else "",
         block(source, "uint64_t gpu_bind_stamp("), block(source, "uint32_t bind_slot("), block(source, "bool bind_memo_hit("),
-        block(source, "struct BindMemo {", True), "thread_local BindMemo bind_memo[256];", *span_memo_blocks, direct_note,
+        block(source, "struct BindMemo {", True), "thread_local BindMemo bind_memo[256];", *span_memo_blocks,
+        "enum { kEarlyInPlace, kEarlySmall };\nstatic bool early_keep_mark(int, uint64_t, uint64_t, uint64_t) { return false; }   // (early_start.h: no frame begun early)",
+        direct_note,
         block(source, "void shadow_forget(Pool& p, uint64_t at, uint64_t len) {"),
         # (a sparse mirror's blocks, which gpu_buffer_bind asks: none here, the pools' mirrors are whole)
         '#include "%s"' % (ROOT / "gpu/vk/sparse_mirror.h").as_posix(),

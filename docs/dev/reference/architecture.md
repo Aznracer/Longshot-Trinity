@@ -327,6 +327,23 @@ What the main thread does between its wait and `S(k)`:
 longer tail. `nvn: the console's order` names the reads by their place in the game. `HOS_AB=RX_VK_CONSOLE_ORDER=0` measures it against the plain
 wait within one run.
 
+### A frame begun before the signal
+
+In the console's order the render thread has a frame's commands in hand 4 to 5 ms before the main thread signals the event they wait for, and the
+graphics chip then waited as long for the first parts of the frame. `RX_VK_EARLY_START` ([`early_start.h`](../../../gpu/vk/early_start.h)) goes on past the
+wait: `replay_thread_main` begins the frame once it has as many submissions as the last ones had (`early_start_due`), into one part that is handed to nobody.
+The jobs that come meanwhile are looked at between two draws; the signal's takes its capture, the account is settled, and the part ends at the next draw.
+
+Nothing is guessed about what the GPU reads where it lies: it reads that after the signal, as before. The rest is kept account of. Copies are made again
+where their pages changed. What the recording writes into the game's memory on the CPU, and the marks of the GPU's writes that the game's reads are timed by,
+are kept back until the signal. The words the recording itself goes by (texture handles, a dispatch's size, conditions) are compared: one that
+changed was gone by wrongly for that frame, some two frames in a thousand on v0.8.100's run. Too many of those, or signals that do not come, and it rests for
+a minute.
+
+`vk: an early start` says how much earlier the frames begin and what was put right; `what went wrong` counts the frames with a changed word.
+`HOS_AB=RX_VK_EARLY_START=0` measures it within one run. `tests/test_early_start.py` compares the account with a recording made after the signal, and
+runs the render thread's side against a small model of a late game.
+
 ### Draws in a row
 
 Most plain draws follow one of the same program in the same pass, and little changes between the two: a uniform buffer, a vertex stream, the index

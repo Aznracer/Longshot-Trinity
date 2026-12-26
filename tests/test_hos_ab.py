@@ -380,6 +380,8 @@ WIRED = {
     "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
     "RX_VK_DRAW_QUICK": "gpu/vk/vk_draw.cpp",
     "RX_VK_DRAW_RUNS": "gpu/vk/draw_runs.h",
+    # (read before a frame is begun: that frame alone goes by it)
+    "RX_VK_EARLY_START": "gpu/vk/vk_replay.cpp",
     "RX_VK_PIPE_FAST": "gpu/vk/vk_draw.cpp",
     "RX_VK_PUSH_WORDS_BULK": "gpu/vk/vk_draw.cpp",
     "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",

@@ -5175,6 +5175,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                     if (at == UINT64_MAX) return bi;
                     memory_read_as_submitted(u.addr, cur->mapped + at, n);
                 }
+                early_read(u.addr, cur->mapped + at, n);   // (early_start.h: changed below, so not a copy that can be made again: a word gone by)
                 grass_patch(ub_prog_key, index, cur->mapped + at, n, reach, [&](uint16_t word, float was, float v) {
                     static std::mutex told_mu;   // (once for each program and word: what the row changes)
                     static std::set<std::pair<uint64_t, uint16_t>> told;
@@ -5246,7 +5247,6 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uint64_t at = stream_alloc(n, align);   // (unaligned or outside the pools: copied into the stream)
         if (at == UINT64_MAX) return bi;
         FINE_N(FC_UBO_STREAM, 1);
-        early_look_copy(u.addr, n);
         // (as the submission had it, not as the game has rewritten it since: the captures' pages. A range the GPU wrote that
         // can't be bound in place, unaligned or outside the pools, is copied all the same, without that write, as before)
         static const int batch = snapshot ? ub_read_batch_mode() : 0;
@@ -5256,6 +5256,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
             if (batch != 1) memory_read_as_submitted(u.addr, cur->mapped + at, n);
             if (batch != 0) ub_reads_pending().push_back({u.addr, cur->mapped + at, n});   // (read at the build's end: UbReadsScope)
         }
+        early_copied(u.addr, cur->mapped + at, n);   // (early_start.h)
         if (memo && !hit)
             memo->addr = u.addr, memo->n = n, memo->view = view, memo->epoch = cur->ub_snap_epoch, memo->at = at, memo->buf = cur->stream;
         static int64_t copied;
@@ -12377,6 +12378,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (d.indexed) {
             std::vector<uint8_t> raw((size_t)quads * 4 * unit);
             if (!memory_read_as_submitted(d.ibuf, raw.data(), raw.size())) SKIP_HERE();
+            early_read(d.ibuf, raw.data(), raw.size());   // (early_start.h)
             for (size_t i = 0; i < src.size(); i++) {
                 uint32_t v = 0;
                 std::memcpy(&v, raw.data() + i * unit, unit);
@@ -15218,8 +15220,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     s.grid[0] = indirect ? 1 : x, s.grid[1] = indirect ? 1 : y, s.grid[2] = indirect ? 1 : z;
     if (indirect) {   // (the program may read its grid from c0: the counts as the GPU will see them, best effort)
         uint32_t g[3] = {1, 1, 1};
-        if (memory_read_as_submitted(indirect, g, 12)) s.grid[0] = g[0], s.grid[1] = g[1], s.grid[2] = g[2];
-        early_look_other(indirect, g, 12);
+        const bool got = memory_read_as_submitted(indirect, g, 12);
+        early_read(indirect, g, 12);   // (early_start.h)
+        if (got) s.grid[0] = g[0], s.grid[1] = g[1], s.grid[2] = g[2];
     }
     const uint8_t types[8]{};
     ProgramUse use(s.prog, s.has_prog, true);   // (the program's first dispatch, for the census: vk_programs.h)
@@ -16177,6 +16180,7 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     return {cur->stream, at, n, 0};
 }
 
+uint8_t* stream_host(const BufferRef& b) { return cur && b && b.buffer == cur->stream ? cur->mapped + b.offset : nullptr; }
 BufferRef stream_copy_aligned(const void* src, uint64_t n, uint64_t align) {   // (console_order.h: vk_memory.cpp memory_co_bind_slow)
     if (!cur || !n) return {};
     const uint64_t at = stream_alloc(n, std::max<uint64_t>({align, dev.props.limits.minUniformBufferOffsetAlignment,

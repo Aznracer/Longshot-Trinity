@@ -211,6 +211,8 @@ using mkwvk::PageMarks;
 @MEM_TYPES@
 static std::atomic<uint64_t> pools_gen{1};
 static uint64_t mirror_epoch = 1, mem_rec_value = 10;
+enum { kEarlyInPlace, kEarlySmall };
+static bool early_keep_mark(int, uint64_t, uint64_t, uint64_t) { return false; }   // (early_start.h)
 static bool g_mirrors = true, mirror_upload = true;
 static thread_local TlPool tl_pools[1024];
 static Pool* last_pool = nullptr;
@@ -735,7 +737,9 @@ static bool memory_read_as_submitted(uint64_t, void* dst, uint64_t n) {
     return true;
 }
 static uint64_t memory_page_stamp(uint64_t) { return 1; }
-static void early_look_copy(uint64_t, uint64_t) {}   // (early_reads.h: counters alone)
+static void early_copied(uint64_t, uint8_t*, uint64_t) {}   // (early_start.h: nothing without a frame begun early)
+static void early_overlaid(uint64_t, uint8_t*, uint64_t, size_t, size_t) {}
+static void early_read(uint64_t, void*, uint64_t) {}
 static bool stream_holds(const uint8_t*, uint64_t, uint64_t) { return true; }
 static uint64_t test_alloc(uint64_t, uint64_t) {
     g_alloc_calls++;

@@ -132,6 +132,7 @@ struct {
     void gpu_read(uint64_t a, void* d, size_t n) { uint64_t v = guest[a]; std::memcpy(d, &v, n); }
     uint64_t gpu_guest(uint64_t a) { return a; }
 } host_obj, *host = &host_obj;
+struct EarlyWritesNow { EarlyWritesNow() {} ~EarlyWritesNow() {} };   // (early_start.h)
 int guest_cpu_write(uint64_t a, const void* s, uint64_t n) { uint64_t v = 0; std::memcpy(&v, s, n); guest[a] = v; return 0; }
 void memory_cpu_owned(uint64_t, uint64_t) {}
 bool env_on(const char*) { return false; }

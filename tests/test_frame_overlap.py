@@ -95,7 +95,8 @@ def check_source():
     sig = block(replay, "void fa_signal_begin() {")
     need(sig.index("memory_capture_peek(&pages, &pools);") < sig.index("memory_sync_sources(&fa.cap0, &fa.live0);") <
          sig.index("fa_in_signal.store(true"), "the signal's capture is not looked at, or the parts' counts do not start, before the job records")
-    job = replay[replay.index("case JOB_EVENT_SIGNAL:"):]
+    job = replay[replay.index("void replay_thread_main() {"):]   # (past early_start_jobs, which takes the signal's capture of a frame begun early)
+    job = job[job.index("case JOB_EVENT_SIGNAL:"):]
     need(job.index("if (j.id) fa_signal_begin();") < job.index("memory_take_capture(j.queue, completed());") <
          job.index("burst_end();") < job.index("fa_in_signal.store(false"),
          "the signal's capture is looked at after it is taken, or the count runs on past the signal's job")

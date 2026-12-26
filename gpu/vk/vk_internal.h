@@ -484,16 +484,36 @@ struct SubmittedRead { uint64_t gpu; void* dst; uint64_t n; };
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count);   // (pools_mu once for all of them)
 bool pools_mirrored();   // (vk_memory.cpp mirror_on: the buffer pools have VRAM mirrors)
 bool memory_sparse_wait(VkSemaphoreSubmitInfo* w);   // (vk_memory.cpp, RX_VK_MIRROR_SPARSE: a submission's wait for the sparse binds; dev.present_mu held)
-/// (early_reads.h) What the recording has read of the game's memory, in the span an early start would have covered. (A call and no branch at its places: the functions
-/// they are in keep the shape the play profile was recorded for)
-extern bool g_early_look;           // (such a span is open)
-void memory_early_read(uint64_t gpu, const void* bytes, uint64_t n, int kind);
-inline void early_look_copy(uint64_t gpu, uint64_t n) { if (g_early_look) [[unlikely]] memory_early_read(gpu, nullptr, n, 0); }
-inline void early_look_word(uint64_t gpu, const void* bytes, uint64_t n) { if (g_early_look) [[unlikely]] memory_early_read(gpu, bytes, n, 1); }
-inline void early_look_other(uint64_t gpu, const void* bytes, uint64_t n) { if (g_early_look) [[unlikely]] memory_early_read(gpu, bytes, n, 2); }
-void memory_early_begin(uint64_t signal_gen, int64_t lead_ns);
-void memory_early_work();           // (a draw or a dispatch comes: the span ends when it is as long as the wait was)
-void memory_early_log(double frames);
+/// (early_start.h) A frame's recording begun before the game's signal is under way: what it takes from the game's memory is kept account of. The render thread's own
+/// reads and writes alone (another thread's calls do nothing). (A call and no branch at their places: the functions they are in keep the shape the play profile
+/// was recorded for)
+extern std::atomic<bool> g_early_on;
+void memory_early_copy(uint64_t gpu, uint8_t* dst, uint64_t n);
+void memory_early_overlay(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim);
+void memory_early_word(uint64_t gpu, void* bytes, uint64_t n);
+void memory_early_condition(uint64_t gpu, uint64_t& x, uint64_t& y);
+/// A copy for the GPU was made of [gpu, gpu + n) at dst, in the recording's stream
+inline void early_copied(uint64_t gpu, uint8_t* dst, uint64_t n) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_copy(gpu, dst, n); }
+inline void early_overlaid(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim) {
+    if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_overlay(gpu, dst, n, first, lim);
+}
+/// The recording goes by these bytes, just read from there as submitted. What it has itself written there is put over them
+inline void early_read(uint64_t gpu, void* bytes, uint64_t n) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_word(gpu, bytes, n); }
+/// It goes by whether these two are the same: a condition's values, just read from gpu and gpu + 16 as they lie there
+inline void early_condition(uint64_t gpu, uint64_t& x, uint64_t& y) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_condition(gpu, x, y); }
+/// Writes made meanwhile that are an earlier frame's: into the game's memory at once (guest_cpu_write keeps the others back)
+struct EarlyWritesNow {
+    EarlyWritesNow();
+    ~EarlyWritesNow();
+};
+struct EarlySettled {
+    int64_t copies, copy_bytes, again, again_bytes, words, looked, changed, conditions, turned, writes, marks;
+};
+void memory_early_start();
+/// The signal and its pages are there (or are not to come): the account settled, and the recording goes on as any
+EarlySettled memory_early_settle(void (*updates)(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim));
+bool cond_wanted_on_gpu(uint64_t addr, bool reading);   // (vk_replay.cpp)
+uint8_t* stream_host(const BufferRef& b);   // (vk_draw.cpp: where a copy just made in the recording's stream lies)
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)
 uint64_t memory_page_stamp(uint64_t gpu); // (that address's page only)
 uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holding that address ends, 0: in none (vk_memory.cpp)

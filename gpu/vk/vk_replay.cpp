@@ -72,6 +72,7 @@
 #include "cxx_escape.h"   // (the replay's threads: their exceptions said, a start that fails at the commit limit stops as out of memory)
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "early_start.h"      // (v0.9.0: a frame's recording begun before the game's signal)
 #include "draw_stretches.h"   // (v0.8.99: how much of a frame other cores could record)
 #include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
@@ -1063,6 +1064,7 @@ void occ_slot_visible(uint64_t addr) {
     if (now == kOccVisible) return;
     // (no memory_cpu_owned: the slot was made the CPU's when it was last reported, and will be again when this report is
     // replayed; ~1,500 more words a frame made every write-back's cut dearer)
+    const EarlyWritesNow at_once;   // (early_start.h: for the game to find, whatever of its frame is recorded)
     guest_cpu_write(addr, &kOccVisible, 8);
     occ_st.ahead++;
 }
@@ -1154,6 +1156,7 @@ void occ_collect() {
             const OccSlot& e = occ_slot(o.addr);
             static const bool dry = env_on("RX_VK_OCC_DRY");   // (a test: the queries made and read, the reports left at 4096)
             if (ts == o.ts && e.addr == o.addr && e.seq == o.seq) {
+                const EarlyWritesNow at_once;   // (early_start.h: an earlier frame's)
                 if (!dry) guest_cpu_write(o.addr, &sum, 8);
                 (sum ? occ_st.real : occ_st.zero)++;
                 occ_st.sum += sum, occ_st.small += sum && sum < 64;
@@ -2054,7 +2057,7 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
     if (at == UINT64_MAX) return UINT64_MAX;
     uint8_t* p = base + at;
     if (!memory_read_as_submitted(addr, p, n)) std::memset(p, 0, n);
-    early_look_copy(addr, n);
+    early_overlaid(addr, p, n, first, lim);   // (early_start.h)
     for (size_t i = first; i < lim; i++) {
         const UbUpdate& u = ub_updates[i];
         const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
@@ -2079,7 +2082,7 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
     }
     const uint64_t page = n == 4 ? memory_page_stamp(addr) : 0;
     if (!memory_read_as_submitted(addr, dst, n)) return false;
-    early_look_word(addr, dst, n);
+    early_read(addr, dst, n);   // (early_start.h)
     // (most words are not inside an inline update: the scan that finds that is kept for the gap, and the next words
     // in the gap do not walk the list. A word kept from that gap is the capture's own bytes)
     if (ub_gap_holds(addr, n, 0, lim) || ub_try_gap(0, lim, addr, n)) {
@@ -2301,9 +2304,11 @@ constexpr auto kStretchOps = [] {
     for (const int op : {NOP_SIGNAL_EVENT, NOP_WAIT_EVENT}) t[op] = kSignal;
     return t;
 }();
+void early_start_op(uint32_t op);     // (early_start.h, below)
+void early_start_log(double frames);
 /// Each op that is not one of the state's, before it runs
 void stretch_op(const NvnState& s, uint32_t op) {
-    if (g_early_look && op_is_work(op)) [[unlikely]] memory_early_work();
+    if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] early_start_op(op);
     const int does = op < 64 ? kStretchOps[op] : (int)draw_stretches::kOther;
     if (does == -2) return;
     if (does == -1) {
@@ -2332,7 +2337,7 @@ void stretch_log(double frames) {
         logf("vk: draw stretches, %s, ended by: %s", which, line);
     };
     say(stretches.loose, "a uniform update let by"), say(stretches.strict, "a uniform update ends one");
-    memory_early_log(frames);
+    early_start_log(frames);
 }
 
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
@@ -2492,7 +2497,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 for (uint64_t done = 0; done < c.size;) {
                     uint8_t buf[65536];
                     const uint64_t k = std::min<uint64_t>(sizeof buf, c.size - done);
-                    if (!host->gpu_read(c.src + done, buf, k) || !guest_cpu_write(c.dst + done, buf, k)) break;
+                    const bool got = host->gpu_read(c.src + done, buf, k) != 0;
+                    early_read(c.src + done, buf, k);   // (early_start.h)
+                    if (!got || !guest_cpu_write(c.dst + done, buf, k)) break;
                     done += k;
                 }
             }
@@ -2729,6 +2736,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (!r.snapped) {
                 host->gpu_read(r.addr, &x, 8);
                 host->gpu_read(r.addr + 16, &y, 8);
+                early_condition(r.addr, x, y);   // (early_start.h)
             }
             s.render_enabled = r.mode == 0 ? x == y : x != y;
             {   // (RX_VK_COND_ALWAYS=1 (test): every condition holds. The frame log's dark frames dump the last ones)
@@ -9011,6 +9019,7 @@ std::deque<Job> q_jobs;
 int q_presents = 0;
 bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
+std::atomic<uint64_t> q_handed_at{0};   // (q_handed once the job is in the queue: looked at between two draws, early_start_op)
 // (longshot, the render thread) Whole frames, a test: RX_VK_FRAME_GATE=1. The render thread then starts a frame's jobs
 // when the frame's present has been handed over, not before, and the present is handed over after the main thread's
 // signal for the frame (present(): the signal the frame's work waits for): the game has then written the whole frame.
@@ -9393,6 +9402,207 @@ void render_core_tick() {
                  want, moved, refused);
 #endif
 }
+// ---- (Longshot Trinity v0.9.0, RX_VK_EARLY_START) a frame's recording begun before the game's signal: early_start.h ----
+// The render thread's alone. The stopped queues go on as schedule() lets them, the event taken as signalled, in a burst whose recording ends no part until the signal
+// is there (early_start_op). The jobs handed over meanwhile are done between two of the frame's draws, the signal's among them; after its last draw, all of them
+struct {
+    early_start::Guard guard;
+    uint64_t ev = 0, seen = 0;        // (the event waited for; q_handed_at at the last look into the queue)
+    uint32_t mode = 0, want = 0;
+    int64_t began = 0, works = 0;     // (this frame's: since when, and the draws and dispatches recorded)
+    std::vector<Job> after;           // (presents handed over before the signal: done after it, as held_present)
+    // (the log's)
+    int64_t frames = 0, lead_ns = 0, lead_works = 0, late = 0, lost = 0, wrong = 0, settle_ns = 0, waited_ns = 0;
+    EarlySettled sum{};
+} early;
+
+/// Whether the frame in hand may begin now
+bool early_start_due() {
+    if (!blocked_n.load() || !early.guard.due() || rec_cur) return false;
+    static const bool can = [] {
+        const char* why = !async_on() ? "no render thread" : !g_co_on ? "RX_VK_CONSOLE_ORDER is off" : gate_on() ? "RX_VK_FRAME_GATE" : pools_mirrored() ? "the pools have mirrors" :
+                          dump_on() ? "a dump" : part_ends_before_draw() ? "a part ends before a plain draw alone here" : env_on("HOS_GPU_RESULTS") ? "HOS_GPU_RESULTS" : nullptr;
+        if (why) logf("vk: a frame begins at the game's signal, not before it: %s (RX_VK_EARLY_START)", why);
+        return !why;
+    }();
+    static const int env = env_on_or("RX_VK_EARLY_START", 1) ? 1 : 0;
+    if (!can || !(host->ab_value ? host->ab_value("RX_VK_EARLY_START", env) : env)) return false;
+    // (they read the frame's camera on the CPU as its draws are recorded: the last frame's would move the picture wrongly)
+    if (temporal_wanted() || temporal_fg_inputs() || fsr3_inputs::wanted()) return false;
+    const QueueRun* at = nullptr;
+    for (const auto& [queue, q] : qruns) {
+        if (!q.waiting || wait_met_at(q.p)) continue;
+        {
+            std::lock_guard ek(ev_cpu_mu);
+            if (!cpu_events.count(wait_at(q.p).gpu)) continue;
+        }
+        if (!at || q.value < at->value) at = &q;
+    }
+    if (!at) return false;
+    const nvn_p_wait_event w = wait_at(at->p);
+    early.ev = w.gpu, early.mode = w.mode, early.want = w.value;
+    std::lock_guard lk(q_mu);
+    early.seen = q_handed;
+    return q_jobs.empty();
+}
+void early_start_updates(uint64_t addr, uint8_t* p, uint64_t n, size_t first, size_t lim) {   // (as ub_overlay)
+    for (size_t i = first; i < std::min(lim, ub_updates.size()); i++) {
+        const UbUpdate& u = ub_updates[i];
+        const uint64_t lo = std::max(addr, u.dst), hi = std::min(addr + n, u.dst + u.bytes.size());
+        if (lo < hi) std::memcpy(p + (lo - addr), u.bytes.data() + (lo - u.dst), hi - lo);
+    }
+}
+/// The signal is there and its capture taken (or it is not to come): what was recorded is put right, and its part may end (replay_mu held)
+void early_start_settle(bool signalled) {
+    const int64_t t0 = prof_now();
+    const EarlySettled r = memory_early_settle(early_start_updates);
+    rec_parts = 0, part_end_wanted = rec_cur && part_work > 0;   // (at the next plain draw: replay())
+    early.frames++, early.lead_ns += t0 - early.began, early.lead_works += early.works;
+    int64_t* const sum = &early.sum.copies;
+    const int64_t* const add = &r.copies;
+    for (size_t i = 0; i < sizeof r / sizeof(int64_t); i++) sum[i] += add[i];
+    bool rest = false;
+    if (r.changed || r.turned) early.wrong++, rest = early.guard.wrong();
+    if (!signalled) early.lost++, rest = early.guard.lost() || rest;
+    if (rest) logf("vk: an early start (RX_VK_EARLY_START) rests for %lld frames: %s", (long long)early_start::Guard::kRest,
+                   signalled ? "it went by words that changed in too many frames" : "the signal did not come in time too often");
+    early.settle_ns += prof_now() - t0;
+}
+/// The jobs handed over so far. recording: between two draws (replay_mu held): the signal, and what may be done there; any other waits for the frame's last draw
+void early_start_jobs(bool recording) {
+    while (g_early_on.load(std::memory_order_relaxed)) {
+        Job j;
+        {
+            std::lock_guard lk(q_mu);
+            early.seen = q_handed;
+            if (q_jobs.empty()) return;
+            const Job& f = q_jobs.front();
+            const bool ours = f.kind == JOB_EVENT_SIGNAL && f.ev_gpu == early.ev;
+            if (recording && !ours && f.kind != JOB_TEXTURE_RELEASED && f.kind != JOB_PROGRAM_RELEASED && f.kind != JOB_PRESENT) return;
+            j = std::move(q_jobs.front()), q_jobs.pop_front();
+        }
+        std::unique_lock<decltype(replay_mu)> replaying(replay_mu, std::defer_lock);
+        switch (j.kind) {
+        case JOB_PRESENT: early.after.push_back(std::move(j)); continue;   // (not done yet)
+        case JOB_TEXTURE_RELEASED: case JOB_PROGRAM_RELEASED: {   // (after the stopped work that may use it: update_blocked)
+            std::lock_guard hl(held_mu);
+            if (j.kind == JOB_TEXTURE_RELEASED) held_tex_releases.push_back(j.tex);
+            else held_prog_releases.push_back(j.prog);
+            st_held_releases++;
+            break;
+        }
+        case JOB_REGISTER_TEXTURE: register_texture_copy(j.id, j.tex, j.has_view ? &j.view : nullptr); break;
+        case JOB_REGISTER_SAMPLER: sampler_job(j); break;
+        case JOB_TEXELS_WRITTEN:
+            replaying.lock();
+            texture_texels_written(&j.tex);
+            break;
+        case JOB_SUBMIT: {   // (more of the frame than the last ones had: as submit_job's behind a stopped one)
+            early.guard.submit();
+            replaying.lock();
+            memory_check_expect_capture(j.cap_seq);
+            if (frame_submits.empty()) frame_first_value = j.value;
+            frame_submits.emplace_back(j.handles);
+            submit_memory_work(j.value);
+            occ_visible_ahead(j.handles.data(), (int)j.handles.size(), 0, nullptr);
+            QueueRun& q = qruns[j.queue];
+            q.ahead_upto = std::max(q.ahead_upto, j.value);
+            q.later.push_back({std::move(j.handles), j.value});
+            burst_value = std::max(burst_value, j.value);
+            break;
+        }
+        case JOB_EVENT_SIGNAL: {   // (as the render thread's own: replay_thread_main)
+            {
+                std::lock_guard ek(ev_cpu_mu);
+                cpu_events.insert(j.ev_gpu);
+            }
+            const bool ours = j.ev_gpu == early.ev, met = ours && event_wait_met(j.ev_value, early.mode, early.want);
+            if (!recording) replaying.lock();
+            if (j.id) {
+                memory_check_expect_capture(j.cap_seq);
+                memory_co_window();
+                memory_take_capture(j.queue, completed());
+                early.guard.signal();
+                st_resume_captures++;
+            }
+            // (taken as made when the frame began: what its commands have done to the event since stands, a reset for the next frame above all. One that does not
+            // meet the wait gone past is not the one: that is still to come)
+            if (uint32_t& v = ev_values[j.ev_gpu]; !ours || (met && v == early.want)) v = j.ev_value;
+            if (met) early_start_settle(true);
+            break;
+        }
+        }
+        if (replaying.owns_lock()) replaying.unlock();
+        {
+            std::lock_guard lk(q_mu);
+            q_done++;
+        }
+        q_idle.notify_all();
+    }
+}
+void early_start_op(uint32_t op) {
+    rec_parts = kMaxParts - 1;   // (no part ends: maybe_split and split_part refuse)
+    early.works += op_is_work(op);
+    if (q_handed_at.load(std::memory_order_acquire) != early.seen) early_start_jobs(true);
+}
+/// All that is in hand is recorded, and the signal has not come: until it does, or more of the frame, or hold_ms as for any stopped queue
+void early_start_wait() {
+    early.late++;
+    const int64_t t0 = bh_now();
+    for (;;) {
+        early_start_jobs(false);
+        if (!g_early_on.load(std::memory_order_relaxed)) break;
+        bool more = false;
+        for (const auto& [queue, q] : qruns) more = more || (!q.waiting && !q.later.empty());
+        if (more) break;
+        std::unique_lock lk(q_mu);
+        FpsRtWait rt_idle(fps_stats::kRtIdle);
+        if (q_cv.wait_until(lk, blocked_since + std::chrono::milliseconds(hold_ms()), [] { return !q_jobs.empty(); })) continue;
+        lk.unlock();
+        std::lock_guard rk(replay_mu);
+        early_start_settle(false);
+        break;
+    }
+    early.waited_ns += bh_now() - t0;
+}
+void early_start_run() {
+    const int64_t t0 = bh_now();
+    early.began = prof_now(), early.works = 0;
+    memory_early_start();
+    ev_values[early.ev] = early.want;
+    burst_begin(0);
+    for (;;) {
+        schedule();
+        bool more = false;
+        for (auto& [queue, q] : qruns)
+            if (!q.waiting && !q.later.empty()) resume_queue(queue, false), more = true;
+        if (more) continue;
+        if (!g_early_on.load(std::memory_order_relaxed)) break;
+        early_start_wait();
+    }
+    burst_end();
+    update_blocked();
+    if (!early.after.empty()) {
+        std::lock_guard lk(q_mu);
+        while (!early.after.empty()) q_jobs.push_front(std::move(early.after.back())), early.after.pop_back();
+    }
+    bh_st.job_ns[2] += bh_now() - t0;
+}
+void early_start_log(double presents) {
+    const EarlySettled& s = early.sum;
+    const double f = (double)std::max<int64_t>(1, early.frames);
+    logf("vk: an early start (RX_VK_EARLY_START, 600 presents): %lld frames begun before the game's signal, by %.2f ms, with %.0f draws and dispatches recorded by then%s; each: %.1f copies (%.1f KB), "
+         "%.1f (%.1f KB) made again; %.1f words gone by, %.1f on pages that changed, and %.1f conditions; %.1f writes and %.1f marks kept back; settled in %.3f ms", (long long)early.frames, (double)early.lead_ns / 1e6 / f,
+         (double)early.lead_works / f, early.guard.resting() ? " (resting)" : "", (double)s.copies / f, (double)s.copy_bytes / 1024 / f, (double)s.again / f, (double)s.again_bytes / 1024 / f,
+         (double)s.words / f, (double)s.looked / f, (double)s.conditions / f, (double)s.writes / f, (double)s.marks / f, (double)early.settle_ns / 1e6 / f);
+    logf("vk: an early start, what went wrong: %lld frames went by something that changed (%lld words, %lld conditions); in %lld the signal came after all was recorded (%.2f ms each), "
+         "in %lld not at all", (long long)early.wrong, (long long)s.changed, (long long)s.turned, (long long)early.late, (double)early.waited_ns / 1e6 / (double)std::max<int64_t>(1, early.late),
+         (long long)early.lost);
+    early.frames = early.lead_ns = early.lead_works = early.late = early.lost = early.wrong = early.settle_ns = early.waited_ns = 0;
+    early.sum = {};
+    (void)presents;
+}
+
 void replay_thread_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk replay");
 #ifdef TRACY_ENABLE
@@ -9466,9 +9676,12 @@ void replay_thread_main() {
         std::lock_guard lk(q_mu);
         q_presents--, q_space.notify_all();
     };
-    int64_t early_lead = 0;   // (early_reads.h: how long this frame's commands have been waiting for the signal, since the last of them came)
     for (;;) {
         stretch_job_end();
+        if (!present_held && early_start_due()) {   // (early_start.h: the next frame is in hand, and stopped at its wait for the game's signal)
+            early_start_run();
+            continue;
+        }
         Job j;
         bool have = false;
         {
@@ -9485,10 +9698,7 @@ void replay_thread_main() {
                     if (q_jobs.empty()) q_cv.wait(lk);
                     else q_cv.wait_until(lk, q_jobs.front().queued + gate_ms());
                 }
-            if (stopped_at) {
-                const int64_t waited = bh_now() - stopped_at;
-                bh_st.stopped_ns += waited, early_lead += waited;
-            }
+            if (stopped_at) bh_st.stopped_ns += bh_now() - stopped_at;
             if (gate_ready()) j = std::move(q_jobs.front()), q_jobs.pop_front(), have = true;
             q_busy = true;
         }
@@ -9520,7 +9730,7 @@ void replay_thread_main() {
                       j.kind == JOB_EVENT_SIGNAL ? "event signal" : "other", (unsigned long long)j.value,
                       std::chrono::duration<double, std::milli>(t_start - j.queued).count());
 #endif
-        if (j.kind == JOB_SUBMIT) fa_window = {}, early_lead = 0;
+        if (j.kind == JOB_SUBMIT) fa_window = {}, early.guard.submit();
         else if (j.kind == JOB_REGISTER_TEXTURE || j.kind == JOB_REGISTER_SAMPLER) fa_window.regs++;
         else if (j.kind == JOB_TEXTURE_RELEASED || j.kind == JOB_PROGRAM_RELEASED) fa_window.releases++;
         switch (j.kind) {
@@ -9593,11 +9803,8 @@ void replay_thread_main() {
                 std::lock_guard lk(replay_mu);
                 memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK)
                 memory_co_window();   // (console_order.h: which of what it brings the frame before had bound)
-                const uint64_t gen_before = memory_generation();
                 memory_take_capture(j.queue, completed());
-                const uint64_t gen_signal = memory_generation();
-                memory_early_begin(gen_signal != gen_before ? gen_signal : 0, early_lead);
-                early_lead = 0;
+                early.guard.signal();   // (early_start.h)
                 st_resume_captures++;
             }
             ev_values[j.ev_gpu] = j.ev_value;
@@ -9687,6 +9894,7 @@ void enqueue(Job&& j) {
         if (gate_values.size() > 64) gate_values.pop_front();
     }
     q_jobs.push_back(std::move(j));
+    q_handed_at.store(q_handed, std::memory_order_release);
     q_cv.notify_one();
 }
 
