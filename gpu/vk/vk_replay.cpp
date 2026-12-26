@@ -74,6 +74,7 @@
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
 #include "early_start.h"      // (v0.9.0: a frame's recording begun before the game's signal)
 #include "frame_notes.h"   // (v1.2.0: how long a load was, what a long frame did)
+#include "occ_trust.h"     // (v1.3.0: when the GPU's occlusion counts are believed)
 #include "draw_stretches.h"   // (v0.8.99: how much of a frame other cores could record)
 #include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
@@ -85,6 +86,7 @@ namespace mkwvk {
 extern std::recursive_mutex menu_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
+extern std::atomic<int64_t> world_drawn_at, wheel_drawn_at;   // (vk_draw.cpp)
 /// (Longshot Trinity) whether the render condition at addr has read differently lately: its reading now, against the last one
 /// there; a change starts RX_VK_COND_WINDOW presents (240) in which its draws go by the GPU (cond_gpu_eval). RX_VK_COND_GPU=2: all
 bool cond_wanted_on_gpu(uint64_t addr, bool reading) {
@@ -805,6 +807,11 @@ int64_t st_gpu_mc_ns[3], st_mc_frames[3];
 bool ab_running() {
     return host->ab_frame && host->now_ns && host->ab_frame(0, host->now_ns()) >= 0;
 }
+/// (v1.3.0) What the frames were like with the game's occlusion reports counted (1) and without (0): HOS_AB=RX_VK_OCC_QUERIES=0 has both in one run
+struct {
+    int64_t frames = 0, ns = 0, draws = 0, work = 0, gpu = 0;
+} occ_side[2];
+int occ_asks = 0;   // (now: occ_room's last answer)
 void gpu_time_collect(Recording& r) {
     if (!ts_pool || !ts_pending[r.slot]) return fo_collect(r, nullptr);
     ts_pending[r.slot] = false;
@@ -813,7 +820,7 @@ void gpu_time_collect(Recording& r) {
         return fo_collect(r, nullptr);
     if (t[1] <= t[0]) return fo_collect(r, nullptr);
     const int64_t ns = (int64_t)((t[1] - t[0]) * (double)dev.props.limits.timestampPeriod);
-    st_gpu_ns += ns;
+    st_gpu_ns += ns, occ_side[occ_asks].gpu += ns;
     if (gtl_on())
         gtl_line('R', r.value, gtl_submit_ns[r.slot], (int64_t)(t[0] * (double)dev.props.limits.timestampPeriod),
                  (int64_t)(t[1] * (double)dev.props.limits.timestampPeriod), r.slot);
@@ -906,6 +913,10 @@ OccSlot& occ_slot(uint64_t addr) { return occ_slots[(size_t)((addr >> 4) * 0x9E3
 struct {
     uint64_t real, zero, unknown, stale, lag, calls, polls, ns, sum, small, creal, czero, split, ahead, walks, walk_ns, copies, copied, fell_back;
 } occ_st;
+struct {   // (what the short line says, every 600 presents: occ_say)
+    uint64_t real, zero, unknown, stale, lag, menu, all, ns;
+} occ_sum;
+occ_trust::Hold occ_hold;
 
 /// (longshot) RX_VK_OCC_COPY: the queries' results copied by the GPU at the end of the recording that ran them
 /// (vkCmdCopyQueryPoolResults, after the recording's end barrier) into a buffer in host memory, which occ_collect reads as plain
@@ -933,6 +944,17 @@ void occ_host_clear(uint64_t at, uint64_t k) {
     }
 }
 
+/// Whether what a copy did not have is read from the pool after all. Not on the PS5: a read of the pool there is one of memory the processor keeps no copy
+/// of, ~0.6 ms a call (measured by Longshot Oberon on a base PS5), and what the copy lacks is all but always a query never begun, which the pool does not
+/// know either: its report stays "visible" at once. RX_VK_OCC_FALLBACK=1: read
+bool occ_pool_reads() {
+#ifdef __PROSPERO__
+    static const bool on = env_on("RX_VK_OCC_FALLBACK");
+#else
+    static const bool on = env_on_or("RX_VK_OCC_FALLBACK", 1);
+#endif
+    return on;
+}
 bool occ_queries_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_OCC_QUERIES");
@@ -978,6 +1000,55 @@ bool occ_queries_on() {
     }();
     return on;
 }
+/// (occ_trust.h) The chip's own count of a square of a known size, before the game's reports are given any: drawn at the start of the first recording that can
+/// carry it, read once the GPU is done with it. RX_VK_OCC_CHECK: 1 on the PS5, 0 (its counts taken as they are) elsewhere
+struct {
+    occ_trust::Chip is = occ_trust::Chip::kUnknown;
+    uint64_t value = 0;   // (the submission the square went out in; 0: not drawn yet)
+    VkQueryPool pool = VK_NULL_HANDLE;
+    OccSquare square;
+} occ_chip;
+void occ_chip_step(VkCommandBuffer cmd, uint64_t value) {
+    using occ_trust::Chip;
+    if (occ_chip.is != Chip::kUnknown || !occ_queries_on()) return;
+#ifdef __PROSPERO__
+    static const bool wanted = env_on_or("RX_VK_OCC_CHECK", 1);
+#else
+    static const bool wanted = env_on("RX_VK_OCC_CHECK");
+#endif
+    if (!wanted) {
+        occ_chip.is = Chip::kRight;
+        return;
+    }
+    if (!occ_chip.value) {
+        if (!value) return;
+        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_OCCLUSION, qi.queryCount = 2;   // (the second never begun: where a chip with more depth units than told writes the rest)
+        if (vkCreateQueryPool(dev.device, &qi, nullptr, &occ_chip.pool) == VK_SUCCESS) {
+            vkResetQueryPool(dev.device, occ_chip.pool, 0, 2);
+            if (occ_draw_square(cmd, occ_chip.pool, 0, occ_chip.square)) {
+                occ_chip.value = value;
+                return;
+            }
+        }
+        occ_chip.is = Chip::kWrong;
+        logf("vk: what is hidden: the check of the graphics chip's counts could not be made: they are not used (RX_VK_OCC_CHECK=0: used unchecked)");
+        return;
+    }
+    if (completed() < occ_chip.value) return;
+    uint64_t got[2] = {0, 0};   // (count, availability)
+    vkGetQueryPoolResults(dev.device, occ_chip.pool, 0, 1, sizeof got, got, sizeof got, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    occ_chip.is = occ_trust::judge(got[1] != 0, got[0]);
+    if (occ_chip.is == Chip::kRight)
+        logf("vk: what is hidden: the graphics chip counted a square of %llu samples right: its counts are given to the game", (unsigned long long)got[0]);
+    else
+        logf("vk: what is hidden: the graphics chip counted %llu of a square's %llu samples%s (about %d depth units where the driver adds up 16): its counts are "
+             "not used, and nothing is left out (RX_VK_OCC_CHECK=0: used unchecked)", (unsigned long long)got[0], (unsigned long long)occ_trust::kSquare,
+             got[1] ? "" : ", or never said it was done", occ_trust::units(got[0], 16));
+    vkDestroyQueryPool(dev.device, occ_chip.pool, nullptr);
+    occ_chip.pool = VK_NULL_HANDLE;
+    occ_square_free(occ_chip.square);
+}
 /// The ring's queries [first, first + n) back to unused (each one done on the GPU, or never begun)
 void occ_reset(uint64_t first, uint64_t n) {
     while (n) {
@@ -990,10 +1061,14 @@ void occ_reset(uint64_t first, uint64_t n) {
 /// Room in the ring for another command buffer's queries. oldest_open: the first query of the oldest run still open in any
 /// queue's state (taken, not in occ_pending yet; UINT64_MAX: none)
 bool occ_room(uint64_t oldest_open) {
+    // (counted at all, and the chip's count known to be right: occ_trust.h. HOS_AB may flip it: a command buffer either asks or does not)
+    static const bool ab = host && host->ab_value;
+    occ_asks = occ_queries_on() && occ_chip.is == occ_trust::Chip::kRight && (!ab || host->ab_value("RX_VK_OCC_QUERIES", 1));
+    if (!occ_asks) return false;
     uint64_t tail = std::min(oldest_open, occ_next_all);
     for (const OccReport& o : occ_pending) tail = std::min(tail, o.first);   // (two queues' reports can come out of order)
     for (const OccFree& f : occ_freeing) tail = std::min(tail, f.first);
-    return occ_queries_on() && occ_next_all - tail + kOccBuffer <= kOccPool;
+    return occ_next_all - tail + kOccBuffer <= kOccPool;
 }
 /// A command buffer's replay begins on state s: its numbering from the counter every queue shares. When another queue's
 /// command buffers took queries since s's last one, a run s has open is split: what it took is freed and its report stays
@@ -1079,6 +1154,10 @@ void occ_slot_visible(uint64_t addr) {
 /// recordings late, about two frames, often after the game had read the slot.)
 void occ_collect() {
     if (!occ_pool) return;
+    // (first, whatever is found below: a menu's own frames ask about nothing)
+    static const int64_t hold_ns = (getenv("RX_VK_OCC_HOLD_MS") ? std::clamp<int64_t>(atoll(getenv("RX_VK_OCC_HOLD_MS")), 0, 10000) : 1500) * 1'000'000;
+    const bool in_menu = hold_ns && occ_hold.now(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                                                 presents_now, world_drawn_at.load(std::memory_order_relaxed), wheel_drawn_at.load(std::memory_order_relaxed), hold_ns);
     if (!occ_freeing.empty()) {   // (the queries read before, whose submissions the GPU has finished: reset)
         const uint64_t done = completed();
         while (!occ_freeing.empty() && done >= occ_freeing.front().value) {
@@ -1123,7 +1202,7 @@ void occ_collect() {
         const uint64_t from = o.first - first, to = from + o.n;
         bool all = true;
         for (uint64_t i = from; i < to && all; i++) all = got[2 * i + 1] != 0;
-        if (!all && occ_host && o.value && done >= o.value) {   // (its submission done: what its copy did not have, from the pool)
+        if (!all && occ_host && occ_pool_reads() && o.value && done >= o.value) {   // (its submission done: what its copy did not have, from the pool)
             std::fill(got.begin() + 2 * from, got.begin() + 2 * to, 0);
             pool_read(from, to);
             occ_st.fell_back += o.n;
@@ -1139,11 +1218,21 @@ void occ_collect() {
             logf("vk: occlusion queries: a report has waited %llu recordings (value %llu, done %llu, %zu waiting)",
                  (unsigned long long)(rec_part_next - o.part), (unsigned long long)o.value, (unsigned long long)done,
                  occ_pending.size());
-        occ_st.ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        const uint64_t took = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        occ_st.ns += took, occ_sum.ns += took;
         return;
     }
     end = occ_pending[ready - 1].first + occ_pending[ready - 1].n;
     uint64_t latest = 0;   // (the last submission these queries went out in)
+    uint64_t asked = 0, none = 0;   // (occ_trust.h nearly_all: the counts this look has, and how many of them are 0)
+    for (size_t r = 0; r < ready && !in_menu && hold_ns; r++) {
+        const OccReport& o = occ_pending[r];
+        if (!o.addr) continue;
+        bool all = true, some = false;
+        for (uint64_t i = o.first - first; i < o.first - first + o.n && all; i++) all = got[2 * i + 1] != 0, some = some || got[2 * i];
+        if (all) asked++, none += !some;
+    }
+    const bool too_many = occ_trust::nearly_all(none, asked);
     for (size_t r = 0; r < ready; r++) {
         const OccReport& o = occ_pending.front();
         latest = std::max(latest, o.value);
@@ -1158,18 +1247,21 @@ void occ_collect() {
             host->gpu_read(o.addr + 8, &ts, 8);
             const OccSlot& e = occ_slot(o.addr);
             static const bool dry = env_on("RX_VK_OCC_DRY");   // (a test: the queries made and read, the reports left at 4096)
-            if (ts == o.ts && e.addr == o.addr && e.seq == o.seq) {
+            if (!sum && (in_menu || too_many)) {
+                (in_menu ? occ_sum.menu : occ_sum.all)++;   // (occ_trust.h: left "visible")
+            } else if (ts == o.ts && e.addr == o.addr && e.seq == o.seq) {
                 const EarlyWritesNow at_once;   // (early_start.h: an earlier frame's)
                 if (!dry) guest_cpu_write(o.addr, &sum, 8);
                 (sum ? occ_st.real : occ_st.zero)++;
+                (sum ? occ_sum.real : occ_sum.zero)++, occ_sum.lag += rec_part_next - o.part;
                 occ_st.sum += sum, occ_st.small += sum && sum < 64;
                 if (o.color) (sum ? occ_st.creal : occ_st.czero)++;
                 occ_st.lag += rec_part_next - o.part;
             } else {
-                occ_st.stale++;   // (reported again before this one was done: the newer one stands)
+                occ_st.stale++, occ_sum.stale++;   // (reported again before this one was done: the newer one stands)
             }
         } else if (o.addr) {
-            occ_st.unknown++;
+            occ_st.unknown++, occ_sum.unknown++;
         }
         occ_pending.pop_front();
     }
@@ -1178,7 +1270,8 @@ void occ_collect() {
     if (done >= latest && occ_freeing.empty()) occ_reset(first, end - first);
     else occ_freeing.push_back({first, end - first, std::max(latest, occ_freeing.empty() ? 0 : occ_freeing.back().value)});
     occ_st.calls++;
-    occ_st.ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    const uint64_t took = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    occ_st.ns += took, occ_sum.ns += took;
     static const bool log_on = env_on("RX_VK_OCC_LOG");
     const uint64_t n = occ_st.real + occ_st.zero + occ_st.unknown + occ_st.stale;
     if (log_on && n >= 5000) {
@@ -1224,6 +1317,30 @@ void occ_copy_part(VkCommandBuffer cmd) {
         occ_st.copies++, occ_st.copied += occ_part_hi - occ_part_lo;
     }
     occ_part_lo = UINT64_MAX, occ_part_hi = 0;
+}
+
+/// Each present (took_ns since the last one, its draws, work: the render thread's on it): every 600, what the counts did
+void occ_say(int64_t took_ns, int64_t draws, int64_t work) {
+    if (!occ_pool) return;
+    auto& now = occ_side[occ_asks];
+    now.frames++, now.ns += took_ns, now.draws += draws, now.work += work;
+    static int64_t frames = 0;
+    if (++frames < 600) return;
+    const double n = (double)frames, told = (double)(occ_sum.real + occ_sum.zero);
+    if (told + occ_sum.menu + occ_sum.all + occ_sum.unknown > 0)
+        logf("vk: what is hidden (600 presents): %.0f things a frame asked about and counted, %.0f%% of them hidden and left out by the game; written %.1f recordings after "
+             "they were asked about, %.3f ms a frame; left visible: %.1f a frame in a menu or just after, %.1f with nearly all hidden, %.1f not counted, %.1f asked again first",
+             told / n, told ? 100.0 * occ_sum.zero / told : 0.0, told ? occ_sum.lag / told : 0.0, occ_sum.ns / 1e6 / n, occ_sum.menu / n, occ_sum.all / n,
+             occ_sum.unknown / n, occ_sum.stale / n);
+    occ_sum = {}, frames = 0;
+    if (occ_side[0].frames < 500 || occ_side[1].frames < 500) return;
+    const auto say = [](const auto& s, const char* which) {
+        const double f = (double)s.frames;
+        logf("vk: what is hidden, %s: %.1f fps, %.0f draws a frame, the render thread %.2f ms, the graphics chip %.2f ms (%.0f frames)", which, f * 1e9 / s.ns, s.draws / f,
+             s.work / 1e6 / f, s.gpu / 1e6 / f, f);
+    };
+    say(occ_side[1], "left out  "), say(occ_side[0], "all drawn ");
+    occ_side[0] = {}, occ_side[1] = {};
 }
 
 /// RX_VK_OCC_QUERIES=2: the runs with colour draws counted too (occ_take)
@@ -1294,6 +1411,7 @@ Recording& begin_recording(uint64_t value) {
     if ((r.part & 31) == 0) texture_complete_writes(done);
     texture_begin_recording(r.upload, value);
     draw_begin_recording(r.slot, r.cmd, value);
+    occ_chip_step(r.cmd, value);
     rec::slot_done();
     {   // (HOS_AB=RX_VK_RECORDER_FAST=<v>: each recording encodes one way; consumer decodes both fast POD and legacy closures)
         static const int env = env_on_or("RX_VK_RECORDER_FAST", 1) ? 1 : 0;
@@ -6064,6 +6182,7 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
              took_ns / 1e6, at, (long long)draws, ms(PROF_SUBMIT) + ms(PROF_PRESENT), ms(PROF_PROGRAM), (long long)(read - l_loads), ms(PROF_PIPE), (long long)(up - l_uploads),
              (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
     }
+    occ_say(took_ns, draws, prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT]);
     std::memcpy(l_prof, prof, sizeof prof), std::memcpy(l_main, main, sizeof main);
     l_wait = wait, l_loads = read, l_uploads = up, l_bytes = bytes;
 }

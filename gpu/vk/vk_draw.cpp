@@ -47,6 +47,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
+#include "occ_trust.h"   // (kSide: the square the chip's counts are checked with)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -8556,6 +8557,59 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     vkCmdSetScissor(cmd, 0, 1, &rect);
     vkCmdPushConstants(cmd, clear_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, rgba);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+}
+
+void occ_square_free(OccSquare& x) {
+    if (x.view) vkDestroyImageView(dev.device, x.view, nullptr);
+    if (x.image) destroy_image(x.image, x.mem);
+    x = {};
+}
+bool occ_draw_square(VkCommandBuffer cmd, VkQueryPool pool, uint32_t q, OccSquare& x) {
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D, ci.format = VK_FORMAT_R8G8B8A8_UNORM, ci.extent = {occ_trust::kSide, occ_trust::kSide, 1};
+    ci.mipLevels = ci.arrayLayers = 1, ci.samples = VK_SAMPLE_COUNT_1_BIT, ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (!create_image(ci, x.image, x.mem)) return false;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = x.image, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = ci.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    Targets at;
+    at.n = 1, at.color_format[0] = ci.format, at.width = at.height = occ_trust::kSide;
+    pcache_init();
+    const VkPipeline pl = vkCreateImageView(dev.device, &vi, nullptr, &x.view) == VK_SUCCESS ? clear_pipeline(at, 0, 0xF, 0) : VK_NULL_HANDLE;
+    if (!pl) {
+        occ_square_free(x);
+        return false;
+    }
+    VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    ib.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ib.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    ib.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, ib.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = x.image, ib.subresourceRange = vi.subresourceRange;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &ib;
+    vkCmdPipelineBarrier2(cmd, &di);
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = x.view, ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, ca.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {occ_trust::kSide, occ_trust::kSide}};
+    ri.layerCount = 1, ri.colorAttachmentCount = 1, ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl);
+    bound().reset_keeping_index();
+    descriptors_disturbed();   // (as clear_color_target)
+    const VkViewport v{0, 0, (float)occ_trust::kSide, (float)occ_trust::kSide, 0.0f, 1.0f};
+    vkCmdSetViewport(cmd, 0, 1, &v);
+    vkCmdSetScissor(cmd, 0, 1, &ri.renderArea);
+    const float none[4]{};
+    vkCmdPushConstants(cmd, clear_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, none);
+    vkCmdBeginQuery(cmd, pool, q, dev.occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndQuery(cmd, pool, q);
+    vkCmdEndRendering(cmd);
+    return true;
 }
 
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,

@@ -106,6 +106,9 @@ Texture step columns `create_ms`, `reuse_ms`, `astc_stage_ms`, `astc_record_ms`,
   it took; `vk: the first seconds after that load` sums up the ten seconds from there. `vk: a long frame` is a frame of 33 ms or more in
   play: the render thread's work and what it went to, and the game's main thread on a core, waiting for one, and blocked
   ([`frame_notes.h`](../../../gpu/vk/frame_notes.h); at most 400 lines a run).
+- `vk: what is hidden` says what the GPU's occlusion counts did: how many things a frame the game asked about, the share it then left out as
+  hidden, and what stayed visible for want of a count to believe ([`occ_trust.h`](../../../gpu/vk/occ_trust.h)). With
+  `HOS_AB=RX_VK_OCC_QUERIES=0,10,60` two more lines set frames with the counts beside frames without, in one run.
 - `vk: programs at a first use` counts the kept variants the render thread read itself, and those it left in the file because an earlier one
   answered (`RX_VK_LOAD_ONE`).
 - The pass-timing block's `by kind` lines group spans by their label's first word. Where task and mesh programs run as

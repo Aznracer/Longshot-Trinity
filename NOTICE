@@ -19,6 +19,7 @@ What Longshot Trinity added
   - the frame loop in the console's order as it is here (gpu/vk/console_order.h, game/oot_gpu_results.c), after Longshot Oberon 4.5.0, whose
     rules and hooks most of it is
   - the textures let go as memory runs out (gpu/vk/fast_release.h)
+  - the looks at the GPU's occlusion counts before they are believed (gpu/vk/occ_trust.h), the menus' after Longshot Oberon 4.0.0
   - render conditions evaluated on the GPU (gpu/vk/host_shaders/cond_eval.comp)
   - the queue between the title and klog (host/ps5/klog_queue.c), after Grapnel Shot Next
   - the title heap's patch (ps5/sdk-patches) and the driver's patches (ps5/mesa-patches), each naming its sources

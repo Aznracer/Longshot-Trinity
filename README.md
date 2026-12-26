@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.3.0 (a test, not released) | | not measured yet | |
 | v1.2.0 (a test, not released) | | not measured yet | |
 | v1.1.0 (a test, not released) | | not measured yet | |
 | v1.0.0 | | 49 to 60 fps, 57.5 on average, half of the time a full 60; 55 in the busiest scenes, 5 more than v0.8.98. Over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard, Kakariko and Kokiri Forest (measured as v0.9.2) | Remote Play: 1440p output, 1080p display |
@@ -112,6 +113,9 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.3.0:** a test: what is hidden behind walls and trees is no longer drawn, as on the Switch 2: the game asks the graphics chip what can be
+  seen, and gets its answer now. The picture stays the same. On a PC it saved 8% of Kokiri Forest's objects and 16% of the market's (measured by
+  PC Longshot)
 - **v1.2.0:** a test: a shorter freeze at the end of a warp or a loading screen. A place's shaders are read one at a time, only as far as
   the scene needs, and an empty shadow picture of 288 MB is no longer read through, which also filled that much memory at every warp
 - **v1.1.0:** a test: most of a busy scene's objects take a short way to the graphics chip. Before, only those like the one right before them

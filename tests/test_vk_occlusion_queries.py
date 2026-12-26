@@ -54,6 +54,9 @@ def ring_code(text):
     start = text.index("constexpr uint64_t kOccPool")
     end = text.index("/// The next recording slot, begun")
     code = text[start:end]
+    # (nor the chip's check, which draws: the fixture says what it found; tests/test_occ_trust.py has occ_trust.h's rules)
+    step = code.index("struct {\n    occ_trust::Chip is"), code.index(block(code, "void occ_chip_step("))
+    code = code[:step[0]] + "struct { occ_trust::Chip is = occ_trust::Chip::kRight; } occ_chip;\n" + code[step[1]:].replace(block(code, "void occ_chip_step("), "", 1)
     return code.replace(block(code, "bool occ_queries_on()"), "")
 
 
@@ -100,9 +103,17 @@ typedef struct VmaAllocation_T* VmaAllocation;
 #define VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS 5
 #define VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU 2
 void logf(const char*, ...) {}
+bool env_on_or(const char*, int def) { return def != 0; }
 '''
 
 FIXTURE = COMMON + r'''
+#include <atomic>
+#include "occ_trust.h"
+namespace occ_trust = mkwvk::occ_trust;
+int64_t presents_now = 1000;
+std::atomic<int64_t> world_drawn_at{1000}, wheel_drawn_at{0};   // (in play)
+struct { int64_t frames = 0, ns = 0, draws = 0, work = 0, gpu = 0; } occ_side[2];
+int occ_asks = 0;
 // (policy.occ_copy: the copies on, as device_policy.h has them for Intel's Windows driver on a discrete GPU)
 struct {
     VkDevice device = nullptr;
@@ -131,6 +142,7 @@ uint64_t completed() { return done_value; }
 struct {
     void gpu_read(uint64_t a, void* d, size_t n) { uint64_t v = guest[a]; std::memcpy(d, &v, n); }
     uint64_t gpu_guest(uint64_t a) { return a; }
+    int (*ab_value)(const char*, int) = nullptr;
 } host_obj, *host = &host_obj;
 struct EarlyWritesNow { EarlyWritesNow() {} ~EarlyWritesNow() {} };   // (early_start.h)
 int guest_cpu_write(uint64_t a, const void* s, uint64_t n) { uint64_t v = 0; std::memcpy(&v, s, n); guest[a] = v; return 0; }
@@ -864,7 +876,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="occ-queries-") as tmp:
         code = FIXTURE.replace("%RING%", ring_code(replay)).replace("%GUARD%", guard_code(draw))
         code = code.replace("%BATCH%", batch_code(draw))
-        subprocess.run([str(compile_and_run(args.cxx, tmp, "ring", code))], check=True)
+        subprocess.run([str(compile_and_run(args.cxx, tmp, "ring", code, includes=["-I", str(REPLAY.parent)]))], check=True)
         exe = compile_and_run(args.cxx, tmp, "switch", SWITCH.replace("%SWITCH%", block(replay, "bool occ_queries_on()")))
         for extra, want in SWITCH_CASES:
             env = {k: v for k, v in os.environ.items() if not k.startswith(("RX_VK_OCC", "RX_VK_ASYNC"))}

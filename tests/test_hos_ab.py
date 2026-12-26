@@ -382,6 +382,8 @@ WIRED = {
     "RX_VK_DRAW_RUNS": "gpu/vk/draw_runs.h",
     # (read before a frame is begun: that frame alone goes by it)
     "RX_VK_EARLY_START": "gpu/vk/vk_replay.cpp",
+    # (read as a command buffer's replay begins: its reports are asked about, or all of them stay visible)
+    "RX_VK_OCC_QUERIES": "gpu/vk/vk_replay.cpp",
     "RX_VK_PIPE_FAST": "gpu/vk/vk_draw.cpp",
     "RX_VK_PUSH_WORDS_BULK": "gpu/vk/vk_draw.cpp",
     "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",

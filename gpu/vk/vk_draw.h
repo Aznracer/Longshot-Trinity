@@ -92,6 +92,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
 /// (longshot) the occlusion queries draw() left unbegun since the last call, by why: the draw returned before drawing, its
 /// vertex input was not all bound, a mesh fallback's task batches (vk_replay.cpp's RX_VK_OCC_LOG line)
 void occ_draw_counts(uint64_t out[3]);
+/// (occ_trust.h, v1.3.0) A square of kSide by kSide samples drawn alone into an image of its own, counted by query q of pool; the image is x's, to be freed once
+/// the GPU is done with it. At a recording's start: no pass open. False: it could not be made, and nothing was recorded
+struct OccSquare {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation mem = nullptr;
+    VkImageView view = VK_NULL_HANDLE;
+};
+bool occ_draw_square(VkCommandBuffer cmd, VkQueryPool pool, uint32_t q, OccSquare& x);
+void occ_square_free(OccSquare& x);
 /// Clears of the bound targets, inside the open pass (NOP_CLEAR_COLOR, NOP_CLEAR_DS)
 void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float rgba[4], uint32_t mask);
 void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool depth_mask, uint32_t stencil,

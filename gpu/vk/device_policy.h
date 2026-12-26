@@ -722,6 +722,9 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     // (Longshot Trinity) the PS5's APU as the Deck's: the game's threads waited 3 ms a time for results the newest submission
     // writes (399 of 3000 readbacks in Hyrule Field), read a frame late here as the handhelds read them
     p.readback_late_newest = true;
+    // (Longshot Trinity v1.3.0) the occlusion counts copied by the GPU: a read of the query pool is one of memory the processor keeps no copy of, ~0.6 ms a
+    // call on a base PS5 against 0.02 with the copies (measured by Longshot Oberon)
+    p.occ_copy = true;
 #else
     p.readback_late_newest = f.handheld();
 #endif
