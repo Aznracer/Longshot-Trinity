@@ -1,0 +1,145 @@
+A shader the driver could not place in memory is refused, not kept, and an indexed draw with no indices is made safe (Longshot
+Trinity; from PS5_Mesa 0a89f37368f, December 18, by Mihawk).
+
+When the memory for a shader ran out while a pipeline was made, the pipeline was handed out all the same, and written to the
+shader cache: a draw with it runs from address 0, at that start and at every later one. It is refused now (the renderer counts "out
+of device memory" and has its textures give up room), it is not cached, and one an earlier run left there is compiled again.
+
+GC 10.1.3 has Navi 10's bug with an index buffer of no indices: such a draw reads one zero index instead.
+
+Left out of that commit and the next (25771336e69): what changes compiled shaders (the position exports, the hash of pipelines with
+a geometry shader), since prepared shaders would be made again; the geometry shaders run in compute (its heap, its scratch);
+and the limits on late allocation and vertex groups, which can cost speed and guard against a hang nobody has reported here.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0004, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/amd/vulkan/radv_pipeline_cache.c b/src/amd/vulkan/radv_pipeline_cache.c
+index 35f06ae52de866df2770420a1627589a867d902e..cb5dc63de7b32c9e2565799822f5816aa8fe1af6 100644
+--- a/src/amd/vulkan/radv_pipeline_cache.c
++++ b/src/amd/vulkan/radv_pipeline_cache.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "radv_pipeline_cache.h"
++#include <stdio.h>
+ #include "util/macros.h"
+ #include "util/mesa-blake3.h"
+ #include "util/u_atomic.h"
+@@ -289,6 +290,11 @@ radv_pipeline_cache_object_deserialize(struct vk_pipeline_cache *cache, const vo
+    assert(key_size == BLAKE3_KEY_LEN);
+    unsigned total_size = blob->end - blob->current;
+    unsigned num_shaders = blob_read_uint32(blob);
++   if (num_shaders == 0) {
++      fprintf(stderr, "radv/ps5: a cached pipeline object has no shader (written by an earlier run); "
++                      "dropped, the pipeline is compiled again\n");
++      return NULL;
++   }
+    unsigned data_size = blob_read_uint32(blob);
+ 
+    struct radv_pipeline_cache_object *object;
+@@ -460,7 +466,12 @@ radv_compute_pipeline_cache_search(struct radv_device *device, struct vk_pipelin
+    if (!pipeline_obj)
+       return false;
+ 
+-   assert(pipeline_obj->num_shaders == 1);
++   if (pipeline_obj->num_shaders != 1 || !pipeline_obj->shaders[0]) {
++      fprintf(stderr, "radv/ps5: cached compute pipeline %016llx has no shader; compiled again\n",
++              (unsigned long long)pipeline->base.pipeline_hash);
++      vk_pipeline_cache_object_unref(&device->vk, &pipeline_obj->base);
++      return false;
++   }
+    pipeline->base.shaders[MESA_SHADER_COMPUTE] = radv_shader_ref(pipeline_obj->shaders[0]);
+ 
+    pipeline->base.cache_object = &pipeline_obj->base;
+@@ -481,6 +492,11 @@ radv_pipeline_cache_insert(struct radv_device *device, struct vk_pipeline_cache
+    for (unsigned i = 0; i < MESA_VULKAN_SHADER_STAGES; ++i)
+       num_shaders += pipeline->shaders[i] ? 1 : 0;
+    num_shaders += pipeline->gs_copy_shader ? 1 : 0;
++   if (num_shaders == 0) {
++      fprintf(stderr, "radv/ps5: pipeline %016llx has no shader, not cached\n",
++              (unsigned long long)pipeline->pipeline_hash);
++      return;
++   }
+ 
+    struct radv_pipeline_cache_object *pipeline_obj;
+    pipeline_obj = radv_pipeline_cache_object_create(&device->vk, num_shaders, pipeline->blake3, 0);
+diff --git a/src/amd/vulkan/radv_pipeline_compute.c b/src/amd/vulkan/radv_pipeline_compute.c
+index e3846c6be7e9ed5bbccef3de5e2c96f883618b9c..7884ee538b08c8a6d0a546c37c12a95c2a9fd4e7 100644
+--- a/src/amd/vulkan/radv_pipeline_compute.c
++++ b/src/amd/vulkan/radv_pipeline_compute.c
+@@ -212,12 +212,18 @@ radv_compute_pipeline_compile(const VkComputePipelineCreateInfo *pCreateInfo, st
+ 
+    cs_stage.feedback.duration += os_time_get_nano() - stage_start;
+ 
+-   if (!skip_shaders_cache) {
++   if (!pipeline->base.shaders[MESA_SHADER_COMPUTE]) {
++      fprintf(stderr, "radv/ps5: compute pipeline %016llx not built: %s; refused, not cached\n",
++              (unsigned long long)pipeline->base.pipeline_hash,
++              cs_binary ? "the shader's upload failed (shader memory)" : "the compiler gave no binary");
++      result = vk_error(device, cs_binary ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_ERROR_OUT_OF_HOST_MEMORY);
++   } else if (!skip_shaders_cache) {
+       radv_pipeline_cache_insert(device, cache, &pipeline->base);
+    }
+ 
+    free(cs_binary);
+-   if (radv_can_dump_shader_stats(&device->compiler_info, cs_stage.nir)) {
++   if (pipeline->base.shaders[MESA_SHADER_COMPUTE] &&
++       radv_can_dump_shader_stats(&device->compiler_info, cs_stage.nir)) {
+       radv_dump_shader_stats(device, &pipeline->base, pipeline->base.shaders[MESA_SHADER_COMPUTE], stderr);
+    }
+    radv_pipeline_stage_finish(&cs_stage);
+diff --git a/src/amd/vulkan/radv_pipeline_graphics.c b/src/amd/vulkan/radv_pipeline_graphics.c
+index 0478601fe6e42aa9a1f7cc2b95dafa33eb5dde37..14d75c27311d2c6f3a5b0d46162a82ab82ff9592 100644
+--- a/src/amd/vulkan/radv_pipeline_graphics.c
++++ b/src/amd/vulkan/radv_pipeline_graphics.c
+@@ -3143,6 +3143,20 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
+    radv_graphics_shaders_create(device, cache, skip_shaders_cache, pipeline->base.shaders, binaries, debug,
+                                 &pipeline->base.gs_copy_shader, gs_copy_binary, &gs_copy_debug);
+ 
++   for (int i = 0; i < MESA_VULKAN_SHADER_STAGES; ++i) {
++      if (binaries[i] && !pipeline->base.shaders[i]) {
++         fprintf(stderr, "radv/ps5: graphics pipeline %016llx stage %d upload failed; refused, not cached\n",
++                 (unsigned long long)pipeline->base.pipeline_hash, i);
++         result = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         break;
++      }
++   }
++   if (result == VK_SUCCESS && gs_copy_binary && !pipeline->base.gs_copy_shader) {
++      fprintf(stderr, "radv/ps5: graphics pipeline %016llx gs_copy upload failed; refused, not cached\n",
++              (unsigned long long)pipeline->base.pipeline_hash);
++      result = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   }
++
+    if (gs_compute.used) {
+       /* Its compute shaders are not in the shaders cache: the pipeline is not
+        * either. */
+@@ -3170,7 +3184,7 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
+       free(gs_compute.vs_nir);
+    }
+ 
+-   if (!skip_shaders_cache) {
++   if (result == VK_SUCCESS && !skip_shaders_cache) {
+       radv_pipeline_cache_insert(device, cache, &pipeline->base);
+    }
+ 
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+index f5cdeb1933daaf90872d18c22b02b1f5f31f0b8b..78e1869a16fd20358b72ed61f51c68a139d8d9bc 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+@@ -290,12 +290,14 @@ radv_ps5_take_gc_10_1_3_traits(struct radeon_info *info, bool compiler_compat_mo
+    info->has_rgb9e5_color_target = model.has_rgb9e5_color_target;
+    info->has_htile_tc_z_clear_bug_without_stencil = model.has_htile_tc_z_clear_bug_without_stencil;
+    info->has_htile_tc_z_clear_bug_with_stencil = model.has_htile_tc_z_clear_bug_with_stencil;
++   info->has_zero_index_buffer_bug = model.has_zero_index_buffer_bug;
+    info->chip_external_rev = model.chip_external_rev;
+ 
+    assert(!info->compiler_info.has_accelerated_dot_product && !info->compiler_info.has_cs_wave_id &&
+           !info->compiler_info.has_ngg_per_prim_params && !info->has_ps_strict_vertex_order && !info->has_vrs &&
+           !info->rbplus_allowed && !info->has_rgb9e5_color_target && info->has_htile_tc_z_clear_bug_without_stencil &&
+-          info->has_htile_tc_z_clear_bug_with_stencil && info->chip_external_rev == RADV_PS5_GFX1013_REV);
++          info->has_htile_tc_z_clear_bug_with_stencil && info->has_zero_index_buffer_bug &&
++          info->chip_external_rev == RADV_PS5_GFX1013_REV);
+ }
+ 
+ static void

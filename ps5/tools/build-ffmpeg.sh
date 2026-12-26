@@ -7,8 +7,8 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 deps="$root/.local/ps5-deps"
-FFMPEG_VER=9.0.2
-DAV1D_VER=1.5.4
+FFMPEG_VER=9.0.3
+DAV1D_VER=1.6.0
 prefix="$deps/ffmpeg"
 stamp="$FFMPEG_VER $DAV1D_VER $(sha256sum "$0" | cut -c1-16)"
 [[ -f $prefix/.stamp && $(<"$prefix/.stamp") == "$stamp" ]] && { echo "ffmpeg: built already ($prefix)"; exit 0; }
