@@ -82,7 +82,7 @@ def check_source(replay, memory, draw, native, internal):
          "memory_co_in_place(kCoBare, p.key);" in draw and "memory_co_in_place(kCoTexels, p.key);" in draw,
          "work that reads the game's memory by pointers, or writes storage buffers there, goes unnoted")
     slow = memory[memory.index("BufferRef memory_co_bind_slow("):memory.index("// ---- the exposure's sums, handed to the CPU frame by frame ----")]
-    need(order(slow, "if (!co_t.pages->hit(guest, size)) return {};", "c.writes == g_co_writes", "memory_gpu_written(guest, size)", "memory_read_as_submitted(gpu, was.data(), size)",
+    need(order(slow, "if (!co_t.pages->hit(guest, size)) return {};", "c.writes == g_co_writes", "memory_gpu_written(guest, size)", "read_for_copy(gpu, was.data(), size)",
                "if (std::memcmp(live, was.data(), size)) {", "const bool own = co_t.gpu.any(guest, size);", "if (own) {", "return {};", "stream_copy_aligned(was.data()"),
          "a range the GPU writes may be bound as a copy, or one with older bytes than the GPU has written there")
     need(slow.count("return {};") == 9 and slow.count("memory_co_in_place(") == 5, "a bind in the tail that is no copy may go unnoted")

@@ -492,6 +492,16 @@ void memory_early_copy(uint64_t gpu, uint8_t* dst, uint64_t n);
 void memory_early_overlay(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim);
 void memory_early_word(uint64_t gpu, void* bytes, uint64_t n);
 void memory_early_condition(uint64_t gpu, uint64_t& x, uint64_t& y);
+void memory_early_word_over(uint64_t gpu, void* bytes, uint64_t n, size_t lim);
+bool memory_early_take(bool word, uint64_t gpu, void* dst, uint64_t n);
+/// memory_read_as_submitted for a copy that one of the calls below notes next, or for a word the recording goes by: before the signal, bytes the GPU still writes for
+/// the frame before are not waited for but taken as they are (the note says so, and the signal puts it right)
+inline bool read_for_copy(uint64_t gpu, void* dst, uint64_t n) {
+    return g_early_on.load(std::memory_order_relaxed) ? memory_early_take(false, gpu, dst, n) : memory_read_as_submitted(gpu, dst, n);
+}
+inline bool read_for_word(uint64_t gpu, void* dst, uint64_t n) {
+    return g_early_on.load(std::memory_order_relaxed) ? memory_early_take(true, gpu, dst, n) : memory_read_as_submitted(gpu, dst, n);
+}
 /// A copy for the GPU was made of [gpu, gpu + n) at dst, in the recording's stream
 inline void early_copied(uint64_t gpu, uint8_t* dst, uint64_t n) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_copy(gpu, dst, n); }
 inline void early_overlaid(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim) {
@@ -499,6 +509,8 @@ inline void early_overlaid(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first,
 }
 /// The recording goes by these bytes, just read from there as submitted. What it has itself written there is put over them
 inline void early_read(uint64_t gpu, void* bytes, uint64_t n) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_word(gpu, bytes, n); }
+/// The same, where the first `lim` of the stream's updates go over them next (ub_read)
+inline void early_read_over(uint64_t gpu, void* bytes, uint64_t n, size_t lim) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_word_over(gpu, bytes, n, lim); }
 /// It goes by whether these two are the same: a condition's values, just read from gpu and gpu + 16 as they lie there
 inline void early_condition(uint64_t gpu, uint64_t& x, uint64_t& y) { if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] memory_early_condition(gpu, x, y); }
 /// Writes made meanwhile that are an earlier frame's: into the game's memory at once (guest_cpu_write keeps the others back)
@@ -506,12 +518,17 @@ struct EarlyWritesNow {
     EarlyWritesNow();
     ~EarlyWritesNow();
 };
-struct EarlySettled {
-    int64_t copies, copy_bytes, again, again_bytes, words, looked, changed, conditions, turned, writes, marks;
+/// Copies made meanwhile that the recording then changes: what they are made from is waited for, not made again over the change
+struct EarlyWholeReads {
+    EarlyWholeReads();
+    ~EarlyWholeReads();
 };
-void memory_early_start();
+struct EarlySettled {
+    int64_t copies, copy_bytes, again, again_bytes, words, looked, changed, conditions, turned, writes, marks, left, waits, wait_ns;   // (waits: for the GPU all the same)
+};
+void memory_early_start(void (*updates)(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim));
 /// The signal and its pages are there (or are not to come): the account settled, and the recording goes on as any
-EarlySettled memory_early_settle(void (*updates)(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim));
+EarlySettled memory_early_settle();
 bool cond_wanted_on_gpu(uint64_t addr, bool reading);   // (vk_replay.cpp)
 uint8_t* stream_host(const BufferRef& b);   // (vk_draw.cpp: where a copy just made in the recording's stream lies)
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)

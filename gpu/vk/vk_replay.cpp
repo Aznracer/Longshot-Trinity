@@ -2056,7 +2056,7 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
     const uint64_t at = alloc(n, align);
     if (at == UINT64_MAX) return UINT64_MAX;
     uint8_t* p = base + at;
-    if (!memory_read_as_submitted(addr, p, n)) std::memset(p, 0, n);
+    if (!read_for_copy(addr, p, n)) std::memset(p, 0, n);
     early_overlaid(addr, p, n, first, lim);   // (early_start.h)
     for (size_t i = first; i < lim; i++) {
         const UbUpdate& u = ub_updates[i];
@@ -2081,8 +2081,8 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
         }
     }
     const uint64_t page = n == 4 ? memory_page_stamp(addr) : 0;
-    if (!memory_read_as_submitted(addr, dst, n)) return false;
-    early_read(addr, dst, n);   // (early_start.h)
+    if (!read_for_word(addr, dst, n)) return false;
+    early_read_over(addr, dst, n, lim);   // (early_start.h)
     // (most words are not inside an inline update: the scan that finds that is kept for the gap, and the next words
     // in the gap do not walk the list. A word kept from that gap is the capture's own bytes)
     if (ub_gap_holds(addr, n, 0, lim) || ub_try_gap(0, lim, addr, n)) {
@@ -9455,7 +9455,7 @@ void early_start_updates(uint64_t addr, uint8_t* p, uint64_t n, size_t first, si
 /// The signal is there and its capture taken (or it is not to come): what was recorded is put right, and its part may end (replay_mu held)
 void early_start_settle(bool signalled) {
     const int64_t t0 = prof_now();
-    const EarlySettled r = memory_early_settle(early_start_updates);
+    const EarlySettled r = memory_early_settle();
     rec_parts = 0, part_end_wanted = rec_cur && part_work > 0;   // (at the next plain draw: replay())
     early.frames++, early.lead_ns += t0 - early.began, early.lead_works += early.works;
     int64_t* const sum = &early.sum.copies;
@@ -9568,7 +9568,7 @@ void early_start_wait() {
 void early_start_run() {
     const int64_t t0 = bh_now();
     early.began = prof_now(), early.works = 0;
-    memory_early_start();
+    memory_early_start(early_start_updates);
     ev_values[early.ev] = early.want;
     burst_begin(0);
     for (;;) {
@@ -9596,8 +9596,9 @@ void early_start_log(double presents) {
          (double)early.lead_works / f, early.guard.resting() ? " (resting)" : "", (double)s.copies / f, (double)s.copy_bytes / 1024 / f, (double)s.again / f, (double)s.again_bytes / 1024 / f,
          (double)s.words / f, (double)s.looked / f, (double)s.conditions / f, (double)s.writes / f, (double)s.marks / f, (double)early.settle_ns / 1e6 / f);
     logf("vk: an early start, what went wrong: %lld frames went by something that changed (%lld words, %lld conditions); in %lld the signal came after all was recorded (%.2f ms each), "
-         "in %lld not at all", (long long)early.wrong, (long long)s.changed, (long long)s.turned, (long long)early.late, (double)early.waited_ns / 1e6 / (double)std::max<int64_t>(1, early.late),
-         (long long)early.lost);
+         "in %lld not at all; %.1f copies and words a frame taken while the GPU still wrote there, and put right at the signal; %lld waited for (%.2f ms each)", (long long)early.wrong,
+         (long long)s.changed, (long long)s.turned, (long long)early.late, (double)early.waited_ns / 1e6 / (double)std::max<int64_t>(1, early.late), (long long)early.lost,
+         (double)s.left / f, (long long)s.waits, (double)s.wait_ns / 1e6 / (double)std::max<int64_t>(1, s.waits));
     early.frames = early.lead_ns = early.lead_works = early.late = early.lost = early.wrong = early.settle_ns = early.waited_ns = 0;
     early.sum = {};
     (void)presents;

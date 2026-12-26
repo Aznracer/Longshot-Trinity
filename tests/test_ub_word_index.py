@@ -40,7 +40,8 @@ size_t ub_limit = SIZE_MAX;
 struct UbUpdate { uint64_t dst; std::vector<uint8_t> bytes; };
 std::vector<UbUpdate> ub_updates;
 uint32_t memory_page_stamp(uint64_t) { return stamp; }
-void early_read(uint64_t, void*, uint64_t) {}   // (early_start.h: nothing without a frame begun early)
+void early_read_over(uint64_t, void*, uint64_t, size_t) {}   // (early_start.h: nothing without a frame begun early)
+#define read_for_word memory_read_as_submitted
 bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
     for (size_t i = first; i < lim; i++) {
         const auto& u = ub_updates[i];

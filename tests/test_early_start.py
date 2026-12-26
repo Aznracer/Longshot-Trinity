@@ -12,13 +12,18 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 BROKEN = {
-    "a changed page's copy left as it was": ("if (!h.changed(e.gpu, e.n, e.gen)) break;\n                tmp_.resize((size_t)e.n);   //", "break;\n                tmp_.resize((size_t)e.n);   //"),
+    "a changed page's copy left as it was": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                tmp_.resize((size_t)e.n);   //", "break;\n                tmp_.resize((size_t)e.n);   //"),
     "the stream's updates forgotten": ("if (e.kind == kOverlay) h.updates(e.gpu, tmp_.data(), e.n, e.first, e.lim);", ""),
     "a write seen by a read before it": ("if (w.at >= upto) return;", ""),
     "a write not seen by the reads after it": ("if (gpu < w_hi_ && w_lo_ < gpu + n) over(gpu, bytes, n, at_.size());", ""),
     "writes dropped": ("case kWrite: h.write(e.gpu, bytes_.data() + e.bytes, e.n), r.writes++; break;", "case kWrite: r.writes++; break;"),
     "a changed word not told": ("r.changed++, h.wrong(", "h.wrong("),
     "a turned condition not told": ("if (same != e.same) r.turned++", "if (false) r.turned++"),
+    "a copy of what the GPU still wrote left as it was": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                tmp_.resize((size_t)e.n);   //",
+                                                         "if (!h.changed(e.gpu, e.n, e.gen)) break;\n                tmp_.resize((size_t)e.n);   //"),
+    "a word the GPU still wrote not looked at again": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;",
+                                                       "if (!h.changed(e.gpu, e.n, e.gen)) break;\n                r.looked++;"),
+    "such a word compared without the stream's updates": ("if (e.left) h.updates(", "if (false) h.updates("),
     "a frame begun with a submission missing": ("now_ == expect_ && frame_ >= rest_until_", "frame_ >= rest_until_"),
     "no rest": ("rest_until_ = frame_ + kRest", "rest_until_ = 0"),
 }
@@ -88,13 +93,17 @@ def main():
             assert any(run(exe, m).returncode not in (0, 3) for m in ("0", "1") * 4), "not caught: " + name
 
     # the places that say what they take and leave
-    assert replay.count("early_read(addr, dst, n);") == 1 and replay.count("early_overlaid(addr, p, n, first, lim);") == 1, "vk_replay.cpp: ub_read and ub_overlay"
+    assert replay.count("if (!read_for_word(addr, dst, n)) return false;\n    early_read_over(addr, dst, n, lim);") == 1 and replay.count("if (!read_for_copy(addr, p, n)) std::memset(p, 0, n);\n    early_overlaid(") == 1 and replay.count("early_overlaid(addr, p, n, first, lim);") == 1, "vk_replay.cpp: ub_read and ub_overlay"
     assert replay.count("early_condition(r.addr, x, y);") == 1, "vk_replay.cpp: a condition's values"
     assert re.search(r"early_read\(indirect, g, 12\);", draw) and re.search(r"early_copied\(u\.addr, cur->mapped \+ at, n\);", draw), "vk_draw.cpp: a dispatch's size, a uniform's copy"
     # (each mark of a write in place goes through one of the two that keep it back)
     assert len(re.findall(r"\bearly_in_place_write\(", memory)) == 4 and len(re.findall(r"\bwb_pages_note\(", memory)) == 4, "vk_memory.cpp: a mark of a GPU write made in another place"
     slow = memory[memory.index("BufferRef memory_co_bind_slow("):]
     assert slow.index("stream_copy_aligned(") < slow.index("early_copied(gpu, stream_host(r), size);") < slow.index("\n}\n"), "vk_memory.cpp: the console order's copy"
+    assert slow.index("read_for_copy(gpu, was.data(), size)") < slow.index("early_copied("), "vk_memory.cpp: the console order's copy, without a wait"
+    assert re.search(r"if \(nw && reach != 1\.0f && stream_reserve\(n, align\)\) \{\n\s+const EarlyWholeReads whole;", draw), "vk_draw.cpp: a copy changed after it is made is not made again over the change"
+    late = memory[memory.index("void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map, uint64_t lo, uint64_t hi) {"):]
+    assert late.index("early_leave_late(page)) return;") < late.index("late_defer.erase(it);"), "vk_memory.cpp: a page taken while the GPU writes it stays late for the signal"
     for fn, keeps in (("int guest_cpu_write(", "early_kept() && !early_now"), ("void note_direct_write(", "early_keep_mark(size <= (1u << 20) ? kEarlySmall : kEarlyInPlace"),
                       ("void memory_note_gpu_write(", "early_keep_mark(kEarlyGuessed")):
         body = memory[memory.index(fn):]

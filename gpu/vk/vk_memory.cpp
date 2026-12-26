@@ -2064,6 +2064,29 @@ thread_local bool early_mine = false;     // (this is the thread whose recording
 thread_local int early_now = 0;           // (EarlyWritesNow)
 enum { kEarlyInPlace, kEarlySmall, kEarlyGuessed };   // (Account::mark's kinds: early_in_place_write's alone; wb_pages_note's too; early_in_place_write's of a guessed range)
 bool early_kept() { return g_early_on.load(std::memory_order_relaxed) && early_mine; }
+// (a read of bytes the GPU is still writing, for the frame before: memory_early_take. The render thread's, as the account is)
+enum { kEarlyWait, kEarlyForCopy, kEarlyForWord };
+int early_asks = kEarlyWait;               // (what the read under way is for)
+int early_whole = 0;                       // (EarlyWholeReads)
+bool early_left = false;                   // (it took bytes the GPU still writes: the note that follows says so)
+std::unordered_set<uint32_t> early_stay;   // (the pages where a word so taken was another one at the signal: waited for from then on)
+int64_t early_waits = 0, early_wait_ns = 0;
+void (*early_updates)(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim) = nullptr;
+bool early_take_left() { return std::exchange(early_left, false); }
+/// (pools_mu held) Whether the read under way takes this page as it is, though the GPU still writes there
+bool early_leave_late(uint32_t page) {
+    if (!early_kept() || early_asks == kEarlyWait || early_whole || (early_asks == kEarlyForWord && early_stay.count(page))) return false;
+    return early_left = true;
+}
+/// The wait it makes otherwise
+void early_waited(uint64_t lo, uint64_t hi, int64_t ns) {
+    if (!early_kept()) return;
+    early_waits++, early_wait_ns += ns;
+    static int told = 0;
+    if (told++ < 16)
+        logf("vk: an early start waited %.2f ms for the GPU: %#llx (%llu bytes), %s", (double)ns / 1e6, (unsigned long long)lo, (unsigned long long)(hi - lo),
+             early_asks == kEarlyForWord ? "a word that was another one before" : early_asks ? "a copy" : "a read of another kind");
+}
 /// (a mark of a write by the frame begun early, which the game's reads of results are timed by: kept back)
 bool early_keep_mark(int kind, uint64_t lo, uint64_t hi, uint64_t value) {
     if (!early_kept()) return false;
@@ -2073,15 +2096,31 @@ bool early_keep_mark(int kind, uint64_t lo, uint64_t hi, uint64_t value) {
 }  // namespace
 void memory_early_copy(uint64_t gpu, uint8_t* dst, uint64_t n) {
     if (!early_mine || !dst) return;
-    early_account.see(gpu, dst, n), early_account.copy(gpu, dst, n, gen_now);
+    early_account.see(gpu, dst, n), early_account.copy(gpu, dst, n, gen_now, early_take_left());
 }
 void memory_early_overlay(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim) {
     if (!early_mine) return;
-    early_account.see(gpu, dst, n), early_account.overlay(gpu, dst, n, gen_now, first, lim);
+    early_account.see(gpu, dst, n), early_account.overlay(gpu, dst, n, gen_now, first, lim, early_take_left());
 }
 void memory_early_word(uint64_t gpu, void* bytes, uint64_t n) {
     if (!early_mine) return;
-    early_account.see(gpu, bytes, n), early_account.word(gpu, bytes, n, gen_now);
+    memory_early_word_over(gpu, bytes, n, 0);
+}
+void memory_early_word_over(uint64_t gpu, void* bytes, uint64_t n, size_t lim) {
+    if (!early_mine) return;
+    early_account.see(gpu, bytes, n);
+    if (!early_take_left()) return early_account.word(gpu, bytes, n, gen_now);
+    static std::vector<uint8_t> with;   // (what the recording will go by: with the updates over them, which hold most of what the GPU still writes there)
+    with.assign((const uint8_t*)bytes, (const uint8_t*)bytes + n);
+    early_updates(gpu, with.data(), n, 0, lim);
+    early_account.word_left(gpu, with.data(), n, lim);
+}
+bool memory_early_take(bool word, uint64_t gpu, void* dst, uint64_t n) {
+    if (!early_mine) return memory_read_as_submitted(gpu, dst, n);
+    early_asks = word ? kEarlyForWord : kEarlyForCopy, early_left = false;
+    const bool read = memory_read_as_submitted(gpu, dst, n);
+    early_asks = kEarlyWait;
+    return read;
 }
 void memory_early_condition(uint64_t gpu, uint64_t& x, uint64_t& y) {
     if (!early_mine) return;
@@ -2089,8 +2128,11 @@ void memory_early_condition(uint64_t gpu, uint64_t& x, uint64_t& y) {
 }
 EarlyWritesNow::EarlyWritesNow() { early_now++; }
 EarlyWritesNow::~EarlyWritesNow() { early_now--; }
-void memory_early_start() {
+EarlyWholeReads::EarlyWholeReads() { early_whole++; }
+EarlyWholeReads::~EarlyWholeReads() { early_whole--; }
+void memory_early_start(void (*updates)(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim)) {
     early_account.clear();
+    early_updates = updates, early_left = false, early_waits = early_wait_ns = 0;
     early_mine = true;
     cap_view_bump();   // (nothing kept from a read made before now is taken: each is made again, and accounted for)
     g_early_on.store(true, std::memory_order_relaxed);
@@ -3075,10 +3117,9 @@ void memory_recording_value(uint64_t value, uint64_t completed) {
 std::atomic<int64_t> st_late_wait_ns{0};
 int64_t memory_late_wait_ns() { return st_late_wait_ns.load(std::memory_order_relaxed); }
 /// (early_start.h) The signal is there: the account of what was recorded before it, settled
-EarlySettled memory_early_settle(void (*updates)(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim)) {
+EarlySettled memory_early_settle() {
     g_early_on.store(false, std::memory_order_relaxed);
     struct {
-        void (*updates_)(uint64_t, uint8_t*, uint64_t, size_t, size_t);
         bool changed(uint64_t gpu, uint64_t n, uint64_t gen) const {
             const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
             if (!guest || (guest + n - 1) >> kPageShift >= kPages) return true;   // (nothing known of it: read again)
@@ -3088,7 +3129,7 @@ EarlySettled memory_early_settle(void (*updates)(uint64_t gpu, uint8_t* dst, uin
         }
         bool read(uint64_t gpu, uint8_t* dst, uint64_t n, bool live) const { return live ? host->gpu_read(gpu, dst, n) != 0 : memory_read_as_submitted(gpu, dst, n); }
         void write(uint64_t gpu, const uint8_t* bytes, uint64_t n) const { guest_cpu_write(gpu, bytes, n); }
-        void updates(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim) const { updates_(gpu, dst, n, first, lim); }
+        void updates(uint64_t gpu, uint8_t* dst, uint64_t n, size_t first, size_t lim) const { early_updates(gpu, dst, n, first, lim); }
         void mark(int kind, uint64_t lo, uint64_t hi, uint64_t value, uint64_t part) const {
             ec_kind = kind == kEarlyGuessed ? 2 : 0;
             early_in_place_write(lo, hi, value);   // (its part is the same one still)
@@ -3102,6 +3143,8 @@ EarlySettled memory_early_settle(void (*updates)(uint64_t gpu, uint8_t* dst, uin
             for (const bool on : {!same, same}) cond_wanted_on_gpu(gpu, on);   // (it has read differently lately: its draws go by the GPU from now on)
         }
         void wrong(uint64_t gpu, const uint8_t* was, const uint8_t* is, uint64_t n) const {
+            const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+            for (uint64_t p = guest >> kPageShift; guest && p <= (guest + n - 1) >> kPageShift; p++) early_stay.insert((uint32_t)p);
             static int told = 0;
             if (told >= 40) return;
             told++;
@@ -3112,10 +3155,10 @@ EarlySettled memory_early_settle(void (*updates)(uint64_t gpu, uint8_t* dst, uin
             logf("vk: an early start went by a word that changed by the signal: frame %llu, %#llx (%llu bytes): %#x, now %#x",
                  (unsigned long long)texture_frame_no(), (unsigned long long)(gpu + at), (unsigned long long)n, a, b);
         }
-    } host_side{updates};
+    } host_side;
     const early_start::Account::Result r = early_account.settle(host_side);
     early_mine = false;
-    return {r.copies, r.copy_bytes, r.again, r.again_bytes, r.words, r.looked, r.changed, r.conditions, r.turned, r.writes, r.marks};
+    return {r.copies, r.copy_bytes, r.again, r.again_bytes, r.words, r.looked, r.changed, r.conditions, r.turned, r.writes, r.marks, r.left, early_waits, early_wait_ns};
 }
 // ---- the late pages' fix (longshot, 2026-11-13) ----
 // A capture's page that a submission still on the GPU writes back is late (capture_make). Waiting for that submission and
@@ -3908,6 +3951,7 @@ void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocati
             return;
         }
     }
+    if (d.gen == gen && d.slot == slot && d.value > vk_timeline_completed() && early_leave_late(page)) return;   // (early_start.h: late still, for the signal)
     late_defer.erase(it);
     if (d.gen != gen || d.slot != slot) return;   // (another capture's copy: that one is not late)
     st_ld_reads++;
@@ -3915,7 +3959,9 @@ void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocati
         const auto tw = std::chrono::steady_clock::now();
         vk_timeline_wait(d.value);
         st_ld_read_waits++;
-        st_ld_read_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
+        const auto waited = std::chrono::steady_clock::now() - tw;
+        st_ld_read_wait_ms += std::chrono::duration<double, std::milli>(waited).count();
+        early_waited(lo, hi, std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count());
     }
     guarded_copy(map + (uint64_t)slot * 4096, (uint8_t*)host->guest_base() + ((uint64_t)page << kPageShift), 4096);
     flush_mapped_range(alloc, (uint64_t)slot * 4096, 4096);
@@ -9003,7 +9049,7 @@ BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align) {
     const uint8_t* live = now.data();
     if (gpu < (1ull << 40) && guest + size <= host->guest_size()) live = host->guest_base() + guest;
     else if (!host->gpu_read(gpu, now.data(), size)) live = nullptr;
-    if (!live || !memory_read_as_submitted(gpu, was.data(), size)) {
+    if (!live || !read_for_copy(gpu, was.data(), size)) {
         memory_co_in_place(kCoChanged, guest);
         return {};
     }

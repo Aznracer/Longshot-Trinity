@@ -740,6 +740,7 @@ static uint64_t memory_page_stamp(uint64_t) { return 1; }
 static void early_copied(uint64_t, uint8_t*, uint64_t) {}   // (early_start.h: nothing without a frame begun early)
 static void early_overlaid(uint64_t, uint8_t*, uint64_t, size_t, size_t) {}
 static void early_read(uint64_t, void*, uint64_t) {}
+#define read_for_copy memory_read_as_submitted
 static bool stream_holds(const uint8_t*, uint64_t, uint64_t) { return true; }
 static uint64_t test_alloc(uint64_t, uint64_t) {
     g_alloc_calls++;

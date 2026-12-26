@@ -64,6 +64,8 @@ VkCommandBuffer rec_cmd{};
 uint64_t rec_value=0,targets_serial=0;
 VkBuffer zero_buffer{}; VmaAllocation zero_alloc{};
 VkDescriptorPool make_pool(uint32_t = 0) { return handle<VkDescriptorPool>(); }
+[[maybe_unused]] VkDescriptorPool extra_pool_take() { return make_pool(); }
+[[maybe_unused]] void extra_pool_give(VkDescriptorPool) {}
 uint32_t pool_shift_first() { return 1; }   // (vk_draw.cpp: a slot's pool starts at half the size)
 std::atomic<uint64_t> pools_grown{0};
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }

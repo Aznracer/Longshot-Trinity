@@ -23,7 +23,7 @@ def main():
     if "ub_prune_gen" in source or "ub_tail_clear" in source:
         raise SystemExit("a uniform word keeps its own scan beside the gap")
     read = block(source, "bool ub_read(")
-    if read.index("ub_word_hit(") > read.index("memory_read_as_submitted("):
+    if read.index("ub_word_hit(") > read.index("read_for_word("):
         raise SystemExit("a uniform word is read before checking it was already known")
     if read.index("ub_gap_holds(") > read.index("for (size_t i = 0; i < lim; i++)"):
         raise SystemExit("ub_read walks the updates before checking the gap")

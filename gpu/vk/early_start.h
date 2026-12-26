@@ -11,6 +11,9 @@
 // What recording takes from the game's memory, or leaves there, and what becomes of it:
 //  - what the GPU reads where it lies: nothing to do, it reads it after the signal as before;
 //  - a copy made for the GPU: made again if its pages have changed since;
+//  - bytes the frame before is still writing on the GPU: a copy of them is made as they are now and made again at the signal, whatever became of their pages; a word
+//    is gone by as it is and compared at the signal, the stream's own updates over both. (v0.9.1: waiting for them, once a frame, took 80 % of the lead: 3.7 of
+//    4.6 ms.) A page whose word was another one by then is waited for from there on;
 //  - words the recording goes by itself (textures' handles, a dispatch's size, a condition's two values): compared with what is there at the signal. One that
 //    changed was gone by wrongly, for that frame: counted, told, and with many of them the early start rests (Guard). Measured on v0.8.100, a PS5 Pro in Hyrule
 //    Field, Kakariko and at Lake Hylia: 45 frames of some 24,000, a thing that appeared or went that frame;
@@ -35,21 +38,25 @@ public:
         int64_t words = 0, looked = 0, changed = 0;                       // (words gone by; those on pages that changed; those that did)
         int64_t conditions = 0, turned = 0;                               // (conditions gone by; those that are the other way round now)
         int64_t writes = 0, marks = 0;
+        int64_t left = 0;                                                 // (copies and words taken while the GPU still wrote there)
     };
-    /// A copy of [gpu, gpu + n) was made at dst (memory the GPU has not been given yet), with the newest page generation gen
-    void copy(uint64_t gpu, uint8_t* dst, uint64_t n, uint64_t gen) { add({kCopy, gpu, n, gen, 0, dst, 0, 0, false}); }
+    /// A copy of [gpu, gpu + n) was made at dst (memory the GPU has not been given yet), with the newest page generation gen. left: the GPU still writes there, for
+    /// the frame before: it is made again at the signal in any case
+    void copy(uint64_t gpu, uint8_t* dst, uint64_t n, uint64_t gen, bool left = false) { add({kCopy, gpu, n, gen, 0, dst, 0, 0, false, left}); }
     /// The same, with the first `lim` (from `first` on) of the stream's own updates over it
-    void overlay(uint64_t gpu, uint8_t* dst, uint64_t n, uint64_t gen, size_t first, size_t lim) { add({kOverlay, gpu, n, gen, 0, dst, first, lim, false}); }
+    void overlay(uint64_t gpu, uint8_t* dst, uint64_t n, uint64_t gen, size_t first, size_t lim, bool left = false) { add({kOverlay, gpu, n, gen, 0, dst, first, lim, false, left}); }
     /// The recording goes by these bytes, read from there
-    void word(uint64_t gpu, const void* bytes, uint64_t n, uint64_t gen) { add({kWord, gpu, n, gen, keep(bytes, n), nullptr, 0, 0, false}); }
+    void word(uint64_t gpu, const void* bytes, uint64_t n, uint64_t gen) { add({kWord, gpu, n, gen, keep(bytes, n), nullptr, 0, 0, false, false}); }
+    /// The same with the GPU still writing there: the bytes with the first `lim` of the stream's updates over them, looked at again at the signal in any case
+    void word_left(uint64_t gpu, const void* bytes, uint64_t n, size_t lim) { add({kWord, gpu, n, 0, keep(bytes, n), nullptr, 0, lim, false, true}); }
     /// The recording goes by whether the 8 bytes at gpu and those at gpu + 16 are the same, read as they lay there (a condition: the GPU may write them)
-    void condition(uint64_t gpu, bool same) { add({kCondition, gpu, 24, 0, 0, nullptr, 0, 0, same}); }
+    void condition(uint64_t gpu, bool same) { add({kCondition, gpu, 24, 0, 0, nullptr, 0, 0, same, false}); }
     /// Bytes the recording writes there itself
     void write(uint64_t gpu, const void* bytes, uint64_t n) {
         if (!n) return;
         const size_t b = keep(bytes, n);
         writes_.push_back({at_.size(), gpu, n, b});
-        add({kWrite, gpu, n, 0, b, nullptr, 0, 0, false});
+        add({kWrite, gpu, n, 0, b, nullptr, 0, 0, false, false});
         w_lo_ = std::min(w_lo_, gpu), w_hi_ = std::max(w_hi_, gpu + n);
     }
     /// Bytes just read from there, with what the recording has written so far over them
@@ -76,8 +83,8 @@ public:
             switch (e.kind) {
             case kWrite: h.write(e.gpu, bytes_.data() + e.bytes, e.n), r.writes++; break;
             case kCopy: case kOverlay:
-                r.copies++, r.copy_bytes += (int64_t)e.n;
-                if (!h.changed(e.gpu, e.n, e.gen)) break;
+                r.copies++, r.copy_bytes += (int64_t)e.n, r.left += e.left;
+                if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;
                 tmp_.resize((size_t)e.n);   // (dst may be memory that is slow to read)
                 if (!h.read(e.gpu, tmp_.data(), e.n, false)) break;
                 over(e.gpu, tmp_.data(), e.n, i);
@@ -86,12 +93,13 @@ public:
                 r.again++, r.again_bytes += (int64_t)e.n;
                 break;
             case kWord:
-                r.words++;
-                if (!h.changed(e.gpu, e.n, e.gen)) break;
+                r.words++, r.left += e.left;
+                if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;
                 r.looked++;
                 tmp_.resize((size_t)e.n);
                 if (!h.read(e.gpu, tmp_.data(), e.n, false)) break;
                 over(e.gpu, tmp_.data(), e.n, i);
+                if (e.left) h.updates(e.gpu, tmp_.data(), e.n, e.first, e.lim);
                 if (std::memcmp(tmp_.data(), bytes_.data() + e.bytes, (size_t)e.n)) r.changed++, h.wrong(e.gpu, bytes_.data() + e.bytes, tmp_.data(), e.n);
                 break;
             case kCondition: {
@@ -114,7 +122,7 @@ public:
 
 private:
     enum Kind : uint8_t { kCopy, kOverlay, kWord, kCondition, kWrite };
-    struct Entry { Kind kind; uint64_t gpu, n, gen; size_t bytes; uint8_t* dst; size_t first, lim; bool same; };
+    struct Entry { Kind kind; uint64_t gpu, n, gen; size_t bytes; uint8_t* dst; size_t first, lim; bool same, left; };
     struct Write { size_t at; uint64_t gpu, n; size_t bytes; };
     struct Mark { int kind; uint64_t lo, hi, value, part; };
     void add(const Entry& e) { if (e.n) at_.push_back(e); }

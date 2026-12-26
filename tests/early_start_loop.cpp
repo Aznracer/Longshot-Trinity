@@ -90,8 +90,8 @@ static std::vector<int> drawn, sent;                     // (draws in the order 
 static std::map<int, int> frame_of;                      // (a draw's frame: streams_mu)
 static bool in_step = true;                              // (mode 0: no frame goes on without its signal)
 static int64_t starts = 0, settled_early = 0, lost = 0;
-static void memory_early_start() { CHECK(!g_early_on), g_early_on = true, starts++; }
-static EarlySettled memory_early_settle(void (*)(uint64_t, uint8_t*, uint64_t, size_t, size_t)) {
+static void memory_early_start(void (*)(uint64_t, uint8_t*, uint64_t, size_t, size_t)) { CHECK(!g_early_on), g_early_on = true, starts++; }
+static EarlySettled memory_early_settle() {
     g_early_on = false, settled_early++;
     return {};
 }

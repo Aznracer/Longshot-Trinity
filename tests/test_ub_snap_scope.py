@@ -27,7 +27,7 @@ def main():
     need("static const int batch = snapshot ? ub_read_batch_mode() : 0;" in ur,
          "the batched reads (RX_VK_UB_READ_BATCH) run with the snapshot off: the fallback copies would be read late")
     # (with batch 0 the copy is read at its binding, and none is queued for the build's end)
-    need("if (batch != 1) memory_read_as_submitted(u.addr, cur->mapped + at, n);" in ur, "a copy is not read at its binding")
+    need("if (batch != 1) read_for_copy(u.addr, cur->mapped + at, n);" in ur, "a copy is not read at its binding")
     need("if (batch != 0) ub_reads_pending().push_back(" in ur, "the batched reads are not gated by their mode")
     need("if (hit && dedup == 1) return {memo->buf, memo->at, n};" in ur, "the sharing is not gated by its mode")
     # (the re-push of every uniform write is the sharing's: off with the snapshot, so the delta push is main's)

@@ -859,6 +859,33 @@ VkDescriptorPool make_pool(uint32_t shift = 0) {
     VkDescriptorPool p = VK_NULL_HANDLE;
     return vkCreateDescriptorPool(dev.device, &ci, nullptr, &p) == VK_SUCCESS ? p : VK_NULL_HANDLE;
 }
+// (Longshot Trinity v0.9.1) The whole pools that recordings went on in, emptied and kept for the next that run out, eight at most. Each was made and destroyed with its
+// recording, some 4 MB of GPU memory every time: two thousand in one run, and likely one a frame once a frame's first recording holds a thousand draws (early_start.h)
+std::mutex extra_pools_mu;
+std::vector<VkDescriptorPool> extra_pools;
+constexpr size_t kExtraPools = 8;
+VkDescriptorPool extra_pool_take() {
+    {
+        std::lock_guard lk(extra_pools_mu);
+        if (!extra_pools.empty()) {
+            const VkDescriptorPool kept = extra_pools.back();
+            extra_pools.pop_back();
+            return kept;
+        }
+    }
+    const VkDescriptorPool pool = make_pool();
+    if (pool) pools_extra.fetch_add(1, std::memory_order_relaxed);
+    return pool;
+}
+/// One no recording uses any more
+void extra_pool_give(VkDescriptorPool pool) {
+    vkResetDescriptorPool(dev.device, pool, 0);
+    {
+        std::lock_guard lk(extra_pools_mu);
+        if (extra_pools.size() < kExtraPools) return extra_pools.push_back(pool);
+    }
+    vkDestroyDescriptorPool(dev.device, pool, nullptr);
+}
 
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
@@ -5169,6 +5196,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
             }
             const float reach = nw ? live_reach : 1.0f;
             if (nw && reach != 1.0f && stream_reserve(n, align)) {
+                const EarlyWholeReads whole;   // (early_start.h: changed below)
                 uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
                 if (at == UINT64_MAX) {
                     at = stream_alloc(n, align);
@@ -5253,7 +5281,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         if (dedup == 2) {
             ub_snap_check(memo, hit, u.addr, cur->mapped + at, n);
         } else {
-            if (batch != 1) memory_read_as_submitted(u.addr, cur->mapped + at, n);
+            if (batch != 1) read_for_copy(u.addr, cur->mapped + at, n);
             if (batch != 0) ub_reads_pending().push_back({u.addr, cur->mapped + at, n});   // (read at the build's end: UbReadsScope)
         }
         early_copied(u.addr, cur->mapped + at, n);   // (early_start.h)
@@ -6845,7 +6873,7 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
     ai.pSetLayouts = &p.set_layout;
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(dev.device, &ai, &set) != VK_SUCCESS) {
-        const VkDescriptorPool pool = make_pool();
+        const VkDescriptorPool pool = extra_pool_take();
         if (!pool) return false;
         ai.descriptorPool = pool;
         if (vkAllocateDescriptorSets(dev.device, &ai, &set) != VK_SUCCESS) {
@@ -6854,7 +6882,6 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
         }
         try {
             cur->extra.push_back(pool);
-            pools_extra.fetch_add(1, std::memory_order_relaxed);
         } catch (const std::exception&) {
             vkDestroyDescriptorPool(dev.device, pool, nullptr);
             return false;
@@ -8835,7 +8862,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         {
             rec::OwnSlot own;   // (RX_VK_RECORDER_OWN: the slot's own pools, vk_recorder.h; begin_recording's slot_begin)
             vkResetDescriptorPool(dev.device, r.pool, 0);
-            for (VkDescriptorPool p : r.extra) vkDestroyDescriptorPool(dev.device, p, nullptr);
+            for (VkDescriptorPool p : r.extra) extra_pool_give(p);
             // (the last recording of the slot ran out of a pool smaller than whole: the slot's pool is made whole now)
             if (!r.extra.empty() && r.pool_shift > 0) {
                 if (const VkDescriptorPool whole = make_pool(0)) {
@@ -15220,7 +15247,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     s.grid[0] = indirect ? 1 : x, s.grid[1] = indirect ? 1 : y, s.grid[2] = indirect ? 1 : z;
     if (indirect) {   // (the program may read its grid from c0: the counts as the GPU will see them, best effort)
         uint32_t g[3] = {1, 1, 1};
-        const bool got = memory_read_as_submitted(indirect, g, 12);
+        const bool got = read_for_word(indirect, g, 12);
         early_read(indirect, g, 12);   // (early_start.h)
         if (got) s.grid[0] = g[0], s.grid[1] = g[1], s.grid[2] = g[2];
     }

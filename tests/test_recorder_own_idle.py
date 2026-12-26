@@ -114,7 +114,7 @@ def source_problems(replay, draw, others):
         p.append("draw_begin_recording: the OwnSlot's calls must be on res[slot], the slot's own")
     dblock = draw_begin[draw_begin.find("rec::OwnSlot"):]
     dblock = dblock[:dblock.find("}")]
-    for call in ("vkResetDescriptorPool(dev.device, r.pool, 0);", "for (VkDescriptorPool p : r.extra) vkDestroyDescriptorPool(dev.device, p,"):
+    for call in ("vkResetDescriptorPool(dev.device, r.pool, 0);", "for (VkDescriptorPool p : r.extra) extra_pool_give(p);"):
         if call not in dblock:
             p.append("draw_begin_recording: %s not within the OwnSlot" % call)
     ends = [m.start() for m in re.finditer(r"vkEndCommandBuffer\(r\.(cmd|upload)\);", submit)]

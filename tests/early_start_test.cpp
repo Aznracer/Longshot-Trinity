@@ -22,20 +22,30 @@ static void updates_over(const std::vector<Update>& ups, uint64_t at, uint8_t* d
 int main() {
     std::mt19937 rng(11);
     const auto R = [&](uint64_t n) { return (uint64_t)(rng() % n); };
-    int64_t all_changed = 0, all_again = 0, all_turned = 0, all_seen = 0;
+    int64_t all_changed = 0, all_again = 0, all_turned = 0, all_seen = 0, all_left = 0;
     Account a;
     for (int round = 0; round < 6000; round++) {
         std::vector<uint8_t> before(kBytes), after;
         for (auto& b : before) b = round % 4 == 1 ? 0 : (uint8_t)R(round % 3 ? 3 : 250);
         after = before;
         std::vector<uint64_t> gen(kPages, 1);
-        std::vector<uint8_t> stamped(kPages, 0);
+        std::vector<uint8_t> stamped(kPages, 0), late(kPages, 0);   // (late: the GPU still writes there for the frame before, and stamps nothing)
         const int changes = (int)R(8);
         for (int i = 0; i < changes; i++) {
             const uint64_t p = R(kPages), at = p * kPage + R(kPage - 8);
             for (int k = 0; k < 8; k++) after[at + k] = (uint8_t)(R(round % 4 == 1 ? 8 : 1) ? 0 : R(5));
             stamped[p] = 1;   // (a page written is a page stamped, whether its bytes are others or not)
         }
+        for (uint64_t i = R(4); i-- > 0;) {
+            const uint64_t p = R(kPages), at = p * kPage + R(kPage - 8);
+            if (stamped[p]) continue;
+            for (int k = 0; k < 8; k++) after[at + k] = (uint8_t)R(5);
+            late[p] = 1, gen[p] = 0;
+        }
+        const auto left = [&](uint64_t at, uint64_t n) {
+            for (uint64_t p = at / kPage; p <= (at + n - 1) / kPage; p++) if (late[p]) return true;
+            return false;
+        };
         std::vector<Update> ups;
         std::vector<Op> ops;
         const int nops = 3 + (int)R(60);
@@ -57,6 +67,7 @@ int main() {
             if (o.kind == 2) std::fill_n(mem.begin() + (int64_t)o.at, o.n, o.v);
             else if (o.kind != 5) got.assign(mem.begin() + (int64_t)o.at, mem.begin() + (int64_t)(o.at + o.n));
             if (o.kind == 3) updates_over(ups, o.at, got.data(), o.n, o.first, o.lim);
+            if (o.kind == 1 && left(o.at, o.n)) updates_over(ups, o.at, got.data(), o.n, 0, o.lim);
             want.push_back(got);
         }
         // recorded early: the changes come meanwhile, a byte here and there, on the pages that will be stamped alone
@@ -64,21 +75,23 @@ int main() {
         std::vector<uint8_t> now = before;
         std::vector<std::vector<uint8_t>> made(ops.size());
         std::vector<uint8_t> conds(ops.size());
-        int marks = 0;
+        int marks = 0, lefts = 0;
         for (size_t i = 0; i < ops.size(); i++) {
             const Op& o = ops[i];
             for (int k = 0; k < 30; k++) {
                 const uint64_t b = R(kBytes);
-                if (stamped[b / kPage]) now[b] = after[b];
+                if (stamped[b / kPage] || late[b / kPage]) now[b] = after[b];
             }
             if (o.kind == 0 || o.kind == 3) {
                 made[i].assign(now.begin() + (int64_t)o.at, now.begin() + (int64_t)(o.at + o.n));
-                a.see(o.at, made[i].data(), o.n);
-                if (o.kind == 0) a.copy(o.at, made[i].data(), o.n, 1);
-                else a.overlay(o.at, made[i].data(), o.n, 1, o.first, o.lim), updates_over(ups, o.at, made[i].data(), o.n, o.first, o.lim);
+                a.see(o.at, made[i].data(), o.n), lefts += left(o.at, o.n);
+                if (o.kind == 0) a.copy(o.at, made[i].data(), o.n, 1, left(o.at, o.n));
+                else a.overlay(o.at, made[i].data(), o.n, 1, o.first, o.lim, left(o.at, o.n)), updates_over(ups, o.at, made[i].data(), o.n, o.first, o.lim);
             } else if (o.kind == 1) {
                 made[i].assign(now.begin() + (int64_t)o.at, now.begin() + (int64_t)(o.at + o.n));
-                a.see(o.at, made[i].data(), o.n), a.word(o.at, made[i].data(), o.n, 1);
+                a.see(o.at, made[i].data(), o.n);
+                if (left(o.at, o.n)) updates_over(ups, o.at, made[i].data(), o.n, 0, o.lim), a.word_left(o.at, made[i].data(), o.n, o.lim), lefts++;
+                else a.word(o.at, made[i].data(), o.n, 1);
             } else if (o.kind == 2) {
                 std::vector<uint8_t> b(o.n, o.v);
                 a.write(o.at, b.data(), o.n);
@@ -90,7 +103,7 @@ int main() {
             } else a.mark((int)i, o.at, o.at + o.n, 5, 6), marks++;
         }
         for (uint64_t b = 0; b < kBytes; b++)   // (nothing the recording writes itself is there before the signal)
-            CHECK(now[b] == before[b] || (stamped[b / kPage] && now[b] == after[b]));
+            CHECK(now[b] == before[b] || ((stamped[b / kPage] || late[b / kPage]) && now[b] == after[b]));
         // the signal
         now = after;
         for (uint64_t p = 0; p < kPages; p++) if (stamped[p]) gen[p] = 2;
@@ -122,12 +135,12 @@ int main() {
             if (o.kind == 4) turned += conds[i] != !std::memcmp(want[i].data(), want[i].data() + 16, 8);
         }
         CHECK(r.changed == wrong && h.wrong_n == wrong && r.turned == turned && h.turned_n == turned);
-        CHECK(r.copies == copies && r.marks == marks && h.marks == marks && h.in_order);
-        all_changed += wrong, all_again += r.again, all_turned += turned, all_seen += r.writes;
+        CHECK(r.copies == copies && r.left == lefts && r.marks == marks && h.marks == marks && h.in_order);
+        all_changed += wrong, all_again += r.again, all_turned += turned, all_seen += r.writes, all_left += r.left;
     }
     const int round = -1;
     printf("%lld words changed, %lld copies made again, %lld conditions turned, %lld writes kept back\n", (long long)all_changed, (long long)all_again, (long long)all_turned, (long long)all_seen);
-    CHECK(all_changed > 500 && all_again > 5000 && all_turned > 40 && all_seen > 5000);
+    CHECK(all_changed > 500 && all_again > 5000 && all_turned > 40 && all_seen > 5000 && all_left > 5000);
     // when a frame may begin early
     Guard g;
     const auto frame = [&](int submits) { bool due = false; for (int i = 0; i < submits; i++) due = g.due(), g.submit(); const bool all = g.due(); g.signal(); return all && !due; };

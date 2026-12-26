@@ -340,6 +340,10 @@ are kept back until the signal. The words the recording itself goes by (texture 
 changed was gone by wrongly for that frame, some two frames in a thousand on v0.8.100's run. Too many of those, or signals that do not come, and it rests for
 a minute.
 
+Before the signal the graphics chip may still write results of the frame before that this one reads on the CPU, uniform blocks above all. v0.9.0 waited for
+them, once a frame: 3.7 of the 4.6 ms won. Such a copy is now made of what is there and made again at the signal (`read_for_copy`); a word is gone by as it is, with
+the stream's own updates over it, and compared at the signal (`read_for_word`). A page whose word was another one by then is waited for from there on.
+
 `vk: an early start` says how much earlier the frames begin and what was put right; `what went wrong` counts the frames with a changed word.
 `HOS_AB=RX_VK_EARLY_START=0` measures it within one run. `tests/test_early_start.py` compares the account with a recording made after the signal, and
 runs the render thread's side against a small model of a late game.

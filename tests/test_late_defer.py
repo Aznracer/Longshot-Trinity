@@ -96,6 +96,11 @@ bool texture_storage_any(uint64_t gpu, uint64_t size) {
         if (p << kPageShift < gpu + size && (p + 1) << kPageShift > gpu) return true;
     return false;
 }
+// (early_start.h: a frame begun before the game's signal may take bytes the GPU still writes as they are)
+bool leaves = false;
+int left_n = 0, told_n = 0;
+bool early_leave_late(uint32_t) { left_n += leaves; return leaves; }
+void early_waited(uint64_t, uint64_t, int64_t) { told_n++; }
 @SECTION@
 namespace {
 bool mirror_on() { return mirrors; }
@@ -164,6 +169,17 @@ int main() {
     range_written = 25;   // (one of those very bytes: waited for, as before)
     late_defer_cpu_read(3, 5, 2, &a, buf.data(), 3 << 12, (3 << 12) + 64);
     CHECK((waited == std::vector<uint64_t>{9, 25}) && copies == 3 && !late_defer_any() && st_ld_beside == 1);
+    // before the game's signal: taken as it is, late still; at the signal the same read waits and copies; a page whose write-back is done is copied at once
+    leaves = true, range_written = 40, late_defer[3] = {5, 2, 40};
+    std::memset(guest + 3 * 4096, 0x77, 4096);
+    late_defer_cpu_read(3, 5, 2, &a, buf.data(), 3 << 12, (3 << 12) + 64);
+    CHECK(waited.size() == 2 && copies == 3 && late_defer_any() && left_n == 1 && st_ld_reads == 3 && buf[2 * 4096] == 0x33);
+    leaves = false;
+    late_defer_cpu_read(3, 5, 2, &a, buf.data(), 3 << 12, (3 << 12) + 64);
+    CHECK((waited == std::vector<uint64_t>{9, 25, 40}) && copies == 4 && !late_defer_any() && told_n == 3 && buf[2 * 4096] == 0x77);
+    leaves = true, late_defer[3] = {5, 2, 40};
+    late_defer_cpu_read(3, 5, 2, &a, buf.data(), 3 << 12, (3 << 12) + 64);
+    CHECK(waited.size() == 3 && copies == 5 && !late_defer_any() && left_n == 1);
     std::puts("PASS: late pages left to their reads: the split by texture storage and write-back, one wait and copy at the read");
     return 0;
 }
