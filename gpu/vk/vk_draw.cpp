@@ -5005,12 +5005,10 @@ thread_local ReadSpan tl_geometry_span{};
     return b;
 }
 
-/// The same where size is all the GPU reads: a copy in a frame's tail (console_order.h)
+/// The same where size is all the GPU reads: a copy in a frame's tail, or where the game changes it too early (console_order.h)
 [[gnu::always_inline]] inline BufferRef geometry_bind(uint64_t addr, uint64_t size) {
-    if (g_co_tail) [[unlikely]] {
-        if (const BufferRef copy = memory_co_bind_slow(addr, size, 16)) return copy;
-        return gpu_buffer_bind(addr, size, false);
-    }
+    if (const BufferRef copy = memory_co_bind(addr, size, 16)) [[unlikely]] return copy;
+    if (g_co_tail) [[unlikely]] return gpu_buffer_bind(addr, size, false);
     return geometry_bind_at(addr, size);
 }
 
@@ -5884,7 +5882,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);
                 if (b && g_co_on) {   // (console_order.h: what is no copy in a frame's tail. The exposure's sums are the renderer's own there: sums_out, below)
                     if (d.is_written) {
-                        if (!(n == 0x1040 && sums_program(p.key) && memory_sums_apart(host->gpu_guest(base)))) memory_co_in_place(kCoWritten, p.key);
+                        // (and one of known size that the CPU does not write: what it reads of it has its own wait)
+                        if (!bare && !wide_n && memory_co_cpu_quiet(base, n)) (void)0;
+                        else if (!(n == 0x1040 && sums_program(p.key) && memory_sums_apart(host->gpu_guest(base)))) memory_co_in_place(kCoWritten, p.key);
                     } else if (bare) {
                         memory_co_in_place(kCoBare, p.key);
                     }

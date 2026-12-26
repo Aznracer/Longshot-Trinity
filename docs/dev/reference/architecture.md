@@ -303,10 +303,18 @@ starts frame k+1 with frame k-1 done on the GPU, as on the console: nothing runs
 
 The tail is what comes after the frame's last work that reads the game's memory where it lies: the passes over the whole picture, the
 interface, the present. Where it begins is taken from the frame before, and a part of the submission ends right there (`co_tail_split`).
-From then on each bind of the game's memory is a copy in the recording's stream (`memory_co_bind`), with the bytes that lie there at that
-moment. What cannot be a copy is noted by its part (`memory_co_in_place`): a program that follows pointers, a storage buffer that is
-written, a range the GPU wrote or the CPU has changed since, a large one. The frame wait ends only past the last such part, so a tail begun
-too early costs time and no picture. The scene's draws, before the tail, bind as they always did. What the main thread does between its wait and `S(k)`:
+From then on each bind of the game's memory is a copy in the recording's stream (`memory_co_bind`), with the bytes as they were submitted.
+What cannot be a copy is noted by its part (`memory_co_in_place`): a program that follows pointers, a storage buffer that is written and that
+the CPU writes too, a range the GPU wrote, a large one. The frame wait ends only past the last such part, so a tail begun too early costs
+time and no picture.
+
+Before the tail, most of the scene binds the game's memory where it lies. But the game changes some of its blocks as soon as it has handed frame
+k over, with frame k-1 still on the GPU here (on the console the GPU has passed those draws by then), and far rocks went black for a frame. Those
+pages are learned at `S(k)` (`memory_co_window`), and a bind that touches one is a copy as well. Its bytes are the ones captured at the submit,
+unless they differ from what lies there now and a program has written there lately (`RecentPages`): a capture does not have those, culled foliage's
+counts and records among them, and the draw reads them where they lie. `vk: the console's order, before the tail` counts both kinds.
+
+What the main thread does between its wait and `S(k)`:
 
 - **Its reads of GPU results** wait for the part that wrote the range, not for the frame (`co_read`). A result of the frame in
   flight is read as it is. With `HOS_GPU_RESULTS=1` three of them take the frame before's instead, through the `wait.*` hook sites

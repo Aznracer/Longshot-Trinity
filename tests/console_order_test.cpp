@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -161,6 +162,60 @@ static void rules() {
     CHECK("twice: that program is left before the tail for a while", frame(4, false) == 21 && frame(4, false) == 0 && frame(4, false) == 0 && frame(4, false) == 0);
     for (int i = 0; i < 1800; i++) frame(1, true);
     CHECK("and tried again after it", frame(4, true) == 21);
+
+    auto pages = std::make_unique<console_order::WindowPages>();
+    using W = console_order::WindowPages;
+    pages->frame_end();   // (the first frame's binds are noted from here on)
+    CHECK("noted at the start", pages->noting() && !pages->any());
+    pages->note(0x100000, 0x100), pages->note(0x205ff0, 0x20), pages->note(0x100000, 0x100);
+    pages->frame_end();
+    const uint32_t wrote[] = {0x300, 0x100, 0x206};
+    CHECK("the pages the frame before had bound are learned, each once", pages->window(wrote, 3) == 2 && pages->learned() == 2 && pages->any());
+    CHECK("a bind that touches one is told", pages->hit(0x100000, 1) && pages->hit(0xff000, 0x1001) && pages->hit(0x206000, 0x10));
+    CHECK("its neighbours are not", !pages->hit(0xff000, 0x1000) && !pages->hit(0x101000, 0x1000) && !pages->hit(0x300000, 0x1000));
+    CHECK("a wide one over 1 GB finds it", pages->hit(0, 1ull << 30) && !pages->hit(0x40000000, 1ull << 31));
+    CHECK("known already: none new", pages->window(wrote, 3) == 0);
+    for (uint64_t i = 0; i < W::kForget + 600; i++) pages->frame_end();
+    CHECK("one not written for a minute is let go", !pages->any() && !pages->hit(0x100000, 1));
+    int noted = 0;
+    for (int i = 0; i < 700; i++) noted += pages->noting(), pages->frame_end();
+    CHECK("one frame in seven noted in steady play", noted >= 99 && noted <= 101);
+
+    auto recent = std::make_unique<console_order::RecentPages>();
+    recent->note(0x44e48b010, 0x100000), recent->note(0x100fff, 2);
+    CHECK("the pages of a range, its last one too", recent->any(0x44e48b000, 1) && recent->any(0x44e58b000, 1) && recent->any(0x44e4c0000, 0x10) && recent->any(0x100000, 1) && recent->any(0x101000, 1));
+    CHECK("not the ones beside it", !recent->any(0x44e48a000, 0x1000) && !recent->any(0x44e58c000, 0x1000) && !recent->any(0xff000, 0x1000) && !recent->any(0x102000, 0x10000));
+    CHECK("a range over it", recent->any(0x44e400000, 0x8c000) && !recent->any(0x44e400000, 0x8b000) && recent->any(0, 1ull << 36));
+    for (int i = 0; i < 63; i++) recent->frame_end();
+    recent->note(0x5000, 1), recent->frame_end();
+    for (int i = 0; i < 63; i++) recent->frame_end();
+    CHECK("kept for 64 frames at least", recent->any(0x5000, 1) && recent->any(0x100000, 1));
+    recent->frame_end();
+    CHECK("and let go after 128", !recent->any(0x5000, 1) && !recent->any(0x44e48b000, 1));
+}
+
+// (vk_internal.h's look before a bind, included as co_bind.inc: which binds go on to the pages' own list)
+struct BufferRef { int buffer = 0; explicit operator bool() const { return buffer != 0; } };
+bool g_co_watch = false, g_co_note = false, g_co_tail = false;
+uint64_t g_co_near[256]{};
+BufferRef memory_co_bind_slow(uint64_t, uint64_t, uint64_t) { return {1}; }
+#include "co_bind.inc"
+static void near_look() {
+    const auto asked = [](uint64_t at, uint64_t n) { return (bool)memory_co_bind(at, n, 16); };
+    CHECK("nothing watched: no look", !asked(0, 1ull << 30));
+    g_co_watch = true;
+    const uint64_t page = 0x12345;
+    g_co_near[page >> 6 & 255] |= 1ull << (page & 63);
+    CHECK("the page itself, by its first and last byte", asked(page << 12, 1) && asked((page << 12) + 4095, 1));
+    CHECK("not its neighbours", !asked((page - 1) << 12, 4096) && !asked((page + 1) << 12, 4096));
+    CHECK("a range that ends on it, or begins on it", asked((page - 3) << 12, 3 * 4096 + 1) && asked((page << 12) + 4000, 300 * 4096));
+    CHECK("ranges beside it", !asked((page - 300) << 12, 300 * 4096) && !asked((page + 1) << 12, 700 * 4096));
+    CHECK("a wide one over it", asked((page - 500) << 12, 1000 * 4096));
+    CHECK("wider than the look: always", asked((page + 1) << 12, (4ull << 20) + 1));
+    g_co_tail = true;
+    CHECK("in a frame's tail: always", asked((page + 1) << 12, 16));
+    g_co_tail = false, g_co_note = true;
+    CHECK("a noted frame's: always", asked((page + 1) << 12, 16));
 }
 
 static void waits() {
@@ -294,6 +349,7 @@ static void waits() {
 
 int main() {
     rules();
+    near_look();
     waits();
     if (failures) return std::printf("%d failed\n", failures), 1;
     std::puts("ok");

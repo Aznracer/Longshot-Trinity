@@ -9492,6 +9492,7 @@ void replay_thread_main() {
 #endif
                 std::lock_guard lk(replay_mu);
                 memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK)
+                memory_co_window();   // (console_order.h: which of what it brings the frame before had bound)
                 memory_take_capture(j.queue, completed());
                 st_resume_captures++;
             }

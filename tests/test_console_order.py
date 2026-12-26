@@ -9,8 +9,9 @@ And the source, for what a run here does not show:
 - the part before a frame's tail goes to the GPU without it: submits held together have one signal, at their end;
 - before a frame's tail every part counts whole; in it, whatever binds the game's memory for reading and is no copy is noted: each bind's own way in,
   and the two that all others go through. So are the programs that follow pointers and the storage buffers they write;
-- a copy has the bytes that lie there, or there is none; a range the GPU writes, or a bind whose real size is not known, is never one;
-- the scene's draws bind as they always did: no copy is made before the tail;
+- a range the GPU is still to write, or a bind whose real size is not known, is never a copy;
+- before the tail a copy is made only of pages the game was seen to change with the frame before still on the GPU, which are looked at at the signal, before
+  its capture is taken; one whose bytes the GPU has changed since they were captured is left where it lies;
 - the host pays after the signal, not before it, with its virtual core given up.
 
 python -I -B tests/test_console_order.py [--cxx g++]
@@ -69,6 +70,9 @@ def check_source(replay, memory, draw, native, internal):
     plain = memory[memory.index("BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {"):]
     need("if (g_co_tail) [[unlikely]] memory_co_read_in_place(" in plain[:400], "a plain buffer read in the tail goes unnoted")
     fast = draw[draw.index("inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {"):]
+    geometry = draw[draw.index("inline BufferRef geometry_bind(uint64_t addr, uint64_t size) {"):]
+    need(order(geometry[:500], "memory_co_bind(addr, size, 16)", "if (g_co_tail) [[unlikely]] return gpu_buffer_bind(addr, size, false);", "geometry_bind_at(addr, size)"),
+         "a vertex or index bind that is no copy goes unnoted in the tail, or never is one")
     need(order(fast[:700], "memory_co_bind(addr, size, co_bind_align())", "tl_read_span_table.lookup("), "a remembered bind comes before the tail's copy")
     at = draw[draw.index("inline BufferRef geometry_bind_at(uint64_t addr, uint64_t size) {"):]
     need(order(at[:700], "if (g_co_tail) [[unlikely]] memory_co_in_place(kCoRead, addr);", "ReadSpanTable::span_matches("), "a bind of no known size goes unnoted in the tail")
@@ -78,11 +82,18 @@ def check_source(replay, memory, draw, native, internal):
          "memory_co_in_place(kCoBare, p.key);" in draw and "memory_co_in_place(kCoTexels, p.key);" in draw,
          "work that reads the game's memory by pointers, or writes storage buffers there, goes unnoted")
     slow = memory[memory.index("BufferRef memory_co_bind_slow("):memory.index("// ---- the exposure's sums, handed to the CPU frame by frame ----")]
-    need(order(slow, "c.writes == g_co_writes", "memory_gpu_written(guest, size)", "memory_read_as_submitted(gpu, was.data(), size) || std::memcmp(live, was.data(), size)", "stream_copy_aligned(was.data()"),
-         "a range the GPU writes may be bound as a copy, or one whose bytes are not those that lie there")
-    need(slow.count("return {};") == 7 and slow.count("memory_co_in_place(") == 4, "a bind in the tail that is no copy may go unnoted")
+    need(order(slow, "if (!co_t.pages->hit(guest, size)) return {};", "c.writes == g_co_writes", "memory_gpu_written(guest, size)", "memory_read_as_submitted(gpu, was.data(), size)",
+               "if (std::memcmp(live, was.data(), size)) {", "const bool own = co_t.gpu.any(guest, size);", "if (own) {", "return {};", "stream_copy_aligned(was.data()"),
+         "a range the GPU writes may be bound as a copy, or one with older bytes than the GPU has written there")
+    need(slow.count("return {};") == 9 and slow.count("memory_co_in_place(") == 5, "a bind in the tail that is no copy may go unnoted")
+    need(order(replay, "co_reset_take();\n", "memory_co_window();", "memory_take_capture(j.queue, completed());"), "the pages a signal brings are not looked at before its capture is taken")
+    need("if (g_co_on) co_gpu_wrote(guest, size);" in memory and "if (g_co_on) co_cpu_wrote(c->pages.data(), c->pages.size());" in memory and
+         "if (b && d.is_written && (bare || wide_n)) memory_note_gpu_write(base, n);" in draw, "who writes where is not kept")
+    wrote = memory[memory.index("void co_gpu_wrote(uint64_t guest, uint64_t size) {"):]
+    need(order(wrote[:300], "co_t.gpu.note(guest, size);", "if (g_co_tail || co_t.pages->hit(guest, size)) g_co_writes++;"), "a copy made before the GPU writes there is used after it")
+    need("if (!bare && !wide_n && memory_co_cpu_quiet(base, n)) (void)0;" in draw, "a storage buffer the CPU writes too may be left out of what the game waits for")
     look = internal[internal.index("inline BufferRef memory_co_bind(uint64_t gpu, uint64_t size, uint64_t align) {"):]
-    need("if (!g_co_tail) [[likely]] return {};" in look[:200], "a draw before the tail may be given a copy")
+    need(order(look[:300], "if (!g_co_tail) [[likely]] {", "if (!g_co_watch) return {};"), "with no page learned a draw before the tail is looked at")
     need("uniform_snapshot_on() || console_order_wanted()" in memory, "the GPU's writes are not noted for the copies")
     pay = native[native.index("static void co_signalled(void) {"):native.index("NV(nvnMemoryPoolInvalidateMappedRange)")]
     draw_at = draw[draw.index("const bool sums = sums_out.buffer"):]
@@ -107,6 +118,8 @@ def main():
     waits = waits[:waits.rindex("    memory_co_log(frames);\n}\n") + len("    memory_co_log(frames);\n}\n")]
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
+        look = internal[internal.index("inline BufferRef memory_co_bind(uint64_t gpu, uint64_t size, uint64_t align) {"):]
+        (t / "co_bind.inc").write_text(look[:look.index("\n}\n") + 3], encoding="utf-8")
 
         def run(name, text):
             (t / "co_waits.inc").write_text(text, encoding="utf-8")

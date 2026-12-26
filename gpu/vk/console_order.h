@@ -18,14 +18,20 @@
 // Step 2 now runs while the GPU finishes N-2's tail: the passes over the whole picture, the interface, the present. A part of the submission
 // ends right before it (Tail, by where the frame before's began), and from there on every bind of the game's memory is a copy made as the
 // work is recorded (vk_memory.cpp memory_co_bind). What cannot be one, or reads by pointers alone, is noted and waited for in step 1. So nothing
-// step 2 writes is under the GPU, wherever the tail was thought to begin: a wrong guess costs time, never a picture. (v0.8.93 let the game
-// on at once and copied only pages seen written under a frame before. The scene's draws were among those with copies, some 800 a frame, and what programs
-// read by pointers, the grass's among them, was not guarded)
+// step 2 writes is under the GPU, wherever the tail was thought to begin: a wrong guess costs time, never a picture.
+// Before the tail there are copies too, for another reason: the game changes some blocks before step 1, as soon as it has handed a frame over (WindowPages),
+// with the frame before still on the GPU here. Far rocks in Hyrule Field went black for a frame as Epona dashed. v0.8.93 copied those pages and the
+// rocks held, but took their bytes as captured alone, without what the GPU itself had written there since: grass and foliage shimmered. v0.8.94 made no copies
+// before the tail, and the rocks were back. Now a copy is made where the captured bytes are the ones that lie there, or where the CPU alone has written since
 #pragma once
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <memory>
+#include <unordered_map>
+#include <vector>
 
 namespace console_order {
 
@@ -87,6 +93,177 @@ private:
     At at_[kKept];
     size_t n_ = 0;
     uint64_t newest_ = 0;
+};
+
+/// The pages the game writes between handing a frame over and its signal, that the frame before had bound: it is still on the GPU then (WindowPages::window). On
+/// the console the GPU has passed those binds by that time; here it is several milliseconds behind, and draws with whatever half of the change it meets. Each is
+/// learned the first time, and bound as a copy from then on (vk_memory.cpp memory_co_bind). The render thread's
+class WindowPages {
+public:
+    static constexpr unsigned kPageShift = 12;
+    static constexpr uint64_t kPages = 1ull << 27;               // (the guest window: 512 GB)
+    static constexpr unsigned kChunkShift = 18;                  // (1 GB of guest memory a chunk: 32 KB of bits)
+    static constexpr size_t kChunks = (size_t)(kPages >> kChunkShift);
+    static constexpr size_t kMostRanges = 1u << 15;              // (a frame's distinct ranges kept: the log is 256 KB at most)
+    static constexpr size_t kMostLearned = 1u << 14;
+    static constexpr uint64_t kForget = 3600;                    // (frames a learned page may go unwritten before it is let go)
+    static constexpr uint64_t kWarm = 240, kEvery = 7;           // (every frame noted this long after a find; one in this many else:
+                                                                 // an odd count, so both halves of double-buffered blocks are looked at)
+
+    /// The frame recorded now is over; the next one's binds follow
+    void frame_end() {
+        frame_++;
+        prev_.swap(cur_), cur_.clear();
+        prev_noted_ = noting_;
+        noting_ = frame_ < warm_until_ || frame_ % kEvery == 0;
+        if (noting_) std::fill(std::begin(filter_), std::end(filter_), ~0ull);
+        if (frame_ % 512 == 0) forget();
+    }
+    bool noting() const { return noting_; }
+    bool any() const { return any_; }
+    size_t learned() const { return learned_.size(); }
+    /// How often the learned pages have changed, and each of them
+    uint64_t changes() const { return changes_; }
+    template <class F>
+    void each_learned(F f) const {
+        for (const auto& [p, at] : learned_) f(p);
+    }
+    uint64_t frame() const { return frame_; }
+
+    /// (while noting()) a range bound where the game keeps it
+    void note(uint64_t guest, uint64_t size) {
+        if (!size || guest >> kPageShift >= kPages) return;
+        const uint64_t a = guest >> kPageShift, b = std::min((guest + size - 1) >> kPageShift, kPages - 1);
+        const uint64_t key = a << 32 | b;
+        uint64_t& f = filter_[(a ^ a >> 7 ^ b << 3) & (kFilter - 1)];
+        if (f == key) return;
+        f = key;
+        if (cur_.size() < kMostRanges) cur_.push_back(key);
+    }
+    /// Whether a learned page is in the range
+    bool hit(uint64_t guest, uint64_t size) const {
+        if (!any_ || !size) return false;
+        uint64_t p = guest >> kPageShift;
+        const uint64_t e = std::min((guest + size - 1) >> kPageShift, kPages - 1);
+        while (p <= e) {
+            const uint64_t* c = chunks_[p >> kChunkShift].get();
+            if (!c) {
+                p = ((p >> kChunkShift) + 1) << kChunkShift;
+                continue;
+            }
+            const uint64_t in = p & ((1ull << kChunkShift) - 1), bit = in & 63, left = e - p;
+            uint64_t w = c[in >> 6] >> bit;
+            if (left < 63 - bit) w &= (2ull << left) - 1;
+            if (w) return true;
+            p += 64 - bit;
+        }
+        return false;
+    }
+    /// Step 2's pages (ascending or not) as the signal brings them: those the frame before bound are learned. How many are new
+    /// (the frame before's binds: its present was recorded before this signal's job, so they are prev_)
+    size_t window(const uint32_t* pages, size_t n) {
+        if (!n) return 0;
+        if (any_)
+            for (size_t i = 0; i < n; i++)
+                if (auto it = learned_.find(pages[i]); it != learned_.end()) it->second = frame_;
+        if (!prev_noted_ || prev_.empty()) return 0;
+        sorted_.assign(pages, pages + n);
+        std::sort(sorted_.begin(), sorted_.end());
+        size_t added = 0;
+        for (const uint64_t key : prev_) {
+            const uint32_t a = (uint32_t)(key >> 32), b = (uint32_t)key;
+            if (b < sorted_.front() || a > sorted_.back()) continue;
+            for (auto it = std::lower_bound(sorted_.begin(), sorted_.end(), a); it != sorted_.end() && *it <= b; ++it) added += learn(*it);
+        }
+        if (added) warm_until_ = frame_ + kWarm;
+        return added;
+    }
+    void clear() {
+        learned_.clear();
+        changes_++;
+        for (auto& c : chunks_) c.reset();
+        any_ = false;
+        warm_until_ = frame_ + kWarm;
+    }
+
+private:
+    static constexpr size_t kFilter = 256;
+
+    bool learn(uint32_t page) {
+        if (page >= kPages) return false;
+        if (learned_.size() >= kMostLearned && !learned_.count(page)) clear();   // (a pool being filled, not a frame's update: start over)
+        const auto [it, fresh] = learned_.try_emplace(page, frame_);
+        if (!fresh) return false;
+        changes_++;
+        auto& c = chunks_[page >> kChunkShift];
+        if (!c) c = std::make_unique<uint64_t[]>((1ull << kChunkShift) / 64);
+        const uint32_t in = page & ((1u << kChunkShift) - 1);
+        c[in >> 6] |= 1ull << (in & 63);
+        any_ = true;
+        return true;
+    }
+    void forget() {
+        for (auto it = learned_.begin(); it != learned_.end();) {
+            if (frame_ - it->second < kForget) { ++it; continue; }
+            const uint32_t in = it->first & ((1u << kChunkShift) - 1);
+            if (auto& c = chunks_[it->first >> kChunkShift]) c[in >> 6] &= ~(1ull << (in & 63));
+            it = learned_.erase(it);
+            changes_++;
+        }
+        any_ = !learned_.empty();
+    }
+
+    std::unique_ptr<uint64_t[]> chunks_[kChunks];
+    std::unordered_map<uint32_t, uint64_t> learned_;   // page -> the frame it was last written in step 2
+    std::vector<uint64_t> cur_, prev_;                 // first page << 32 | last page: this frame's binds, the one before's
+    std::vector<uint32_t> sorted_;
+    uint64_t filter_[kFilter]{};
+    uint64_t frame_ = 0, warm_until_ = kWarm, changes_ = 0;
+    bool noting_ = false, prev_noted_ = false, any_ = false;
+};
+
+/// The guest pages something was noted in lately: for 64 to 128 frames. The render thread's
+class RecentPages {
+public:
+    static constexpr uint64_t kFrames = 64;
+    void note(uint64_t guest, uint64_t size) {
+        each(guest, size, [&](uint64_t chunk, uint64_t word, uint64_t bits) {
+            auto& c = now_[chunk];
+            if (!c) c = std::make_unique<uint64_t[]>(kWords);
+            c[word] |= bits;
+            return false;
+        });
+    }
+    bool any(uint64_t guest, uint64_t size) const {
+        return each(guest, size, [&](uint64_t chunk, uint64_t word, uint64_t bits) {
+            return (now_[chunk] && now_[chunk][word] & bits) || (old_[chunk] && old_[chunk][word] & bits);
+        });
+    }
+    void frame_end() {
+        if (++frame_ % kFrames) return;
+        for (size_t i = 0; i < kChunks; i++) {
+            std::swap(now_[i], old_[i]);
+            if (now_[i]) std::fill_n(now_[i].get(), kWords, 0ull);
+        }
+    }
+
+private:
+    static constexpr unsigned kPageShift = 12, kChunkShift = 18;   // (1 GB of guest memory a chunk)
+    static constexpr uint64_t kPages = 1ull << 27, kWords = (1ull << kChunkShift) / 64;
+    static constexpr size_t kChunks = (size_t)(kPages >> kChunkShift);
+    template <class F>
+    static bool each(uint64_t guest, uint64_t size, F f) {
+        if (!size || guest >> kPageShift >= kPages) return false;
+        const uint64_t e = std::min((guest + size - 1) >> kPageShift, kPages - 1);
+        for (uint64_t p = guest >> kPageShift; p <= e; p = (p | 63) + 1) {
+            uint64_t bits = ~0ull << (p & 63);
+            if (e - (p & ~63ull) < 63) bits &= (2ull << (e & 63)) - 1;
+            if (f(p >> kChunkShift, (p & ((1ull << kChunkShift) - 1)) >> 6, bits)) return true;
+        }
+        return false;
+    }
+    std::unique_ptr<uint64_t[]> now_[kChunks], old_[kChunks];
+    uint64_t frame_ = 0;
 };
 
 /// Where a frame's tail begins: at the program that came first after the last work of the frame before that reads the game's memory where it lies, the
