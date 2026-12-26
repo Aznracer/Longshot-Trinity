@@ -31,8 +31,8 @@ def main():
         raise SystemExit("a vertex set remembers an empty size as empty")
     if "lean_bind_stamp() == vstamp" not in draw:   # (RX_VK_DRAW_OVERHEAD_LEAN: gpu_bind_stamp, or its fast copy)
         raise SystemExit("a vertex set is remembered across a mirror")
-    # (the quads' own indices, an indirect draw's, and a direct draw's two: rebased to the buffer's start, or not)
-    if draw.count("bind_index(") != 4:
+    # (the quads' own indices, an indirect draw's, and a direct draw's two, in bind_index_at: rebased to the buffer's start, or not)
+    if draw.count("bind_index(") != 2 or draw.count("bind_index_at(") != 1 or block(source, "inline uint32_t bind_index_at(").count(" bind_index(") != 2:
         raise SystemExit("an indexed draw binds its index buffer on its own")
     bound = block(source, "void bind_index(")
     if bound.index("index_bind_same(") > bound.index("vkCmdBindIndexBuffer("):

@@ -378,6 +378,8 @@ WIRED = {
     # (each reads its switch at a recording's start, or a draw's, and keeps nothing across: their own tests have the flips)
     "RX_VK_CMD_FAST": "gpu/vk/vk_draw.cpp",
     "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
+    "RX_VK_DRAW_QUICK": "gpu/vk/vk_draw.cpp",
+    "RX_VK_DRAW_RUNS": "gpu/vk/draw_runs.h",
     "RX_VK_PIPE_FAST": "gpu/vk/vk_draw.cpp",
     "RX_VK_PUSH_WORDS_BULK": "gpu/vk/vk_draw.cpp",
     "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",
@@ -482,7 +484,7 @@ def wiring_checks():
     for path in sorted((ROOT / "host").rglob("*.c")) + sorted((ROOT / "game").rglob("*.c")):
         for m in re.finditer(r'hos_ab_value\("([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
             found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
-    for path in sorted((ROOT / "gpu/vk").glob("*.cpp")):   # ((longshot) the renderer's readers: through the host's table)
+    for path in sorted((ROOT / "gpu/vk").glob("*.cpp")) + [ROOT / "gpu/vk/draw_runs.h"]:   # ((longshot) the renderer's readers: through the host's table)
         text = path.read_text(encoding="utf-8")
         for m in re.finditer(r'\bab_value\("([A-Z0-9_]+)"', text):
             found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())

@@ -161,8 +161,9 @@ std::vector<TlsOwned>& tls_owned() {
     static thread_local List list;
     return list.v;
 }
+// (never inlined, and cold: it runs once a thread, and lay in a draw's hot code some fifty times over. The accessor below has why)
 template <class T>
-T& tls_make(T*& slot) {
+[[gnu::noinline, gnu::cold]] T& tls_make(T*& slot) {
     slot = new T();   // (value-initialized: zeroed as a thread_local's static storage was)
     tls_owned().push_back({slot, reinterpret_cast<void**>(&slot), [](void* p) { delete static_cast<T*>(p); }});
     return *slot;
@@ -171,9 +172,26 @@ T& tls_make(T*& slot) {
     thread_local __VA_ARGS__* name##_tls = nullptr;                                   \
     inline __VA_ARGS__& name() {                                                      \
         __VA_ARGS__* p = name##_tls;                                                  \
-        return p ? *p : tls_make(name##_tls);                                         \
+        return *(p ? p : &tls_make(name##_tls));                                      \
     }
+// (a choice between pointers, not between the objects themselves (Longshot Oberon 4.5.0's TURBO5 / LP1): with a play profile, as the console's builds have,
+// clang 18 gives a ?: that names an object no count, so `p ? *p : tls_make()` was compiled as if the object had to be made at every use)
 
+// ---- (quick_words.h, bank_words.h) where the words of the driver's banks lie in the bound state ----
+/// A compute program's c0 is laid out by the program: its words' places, by its serial. The replay's thread's (bank_words_thread)
+struct BankCompute {
+    struct Entry {
+        uint64_t serial = ~0ull;
+        int16_t at[bank_words::kWords]{};
+    };
+    std::unique_ptr<Entry[]> entries{new Entry[256]()};
+    std::unique_ptr<bank_words::Probe<NvnState>> probe{new bank_words::Probe<NvnState>()};
+    int64_t looked = 0, found = 0;
+};
+TLS_OBJECT(bank_compute, BankCompute)
+void bank_words_thread() {
+    if (!bank_compute_tls) [[unlikely]] (void)bank_compute();
+}
 // ---- (longshot) RX_VK_PROF_FINE=1: where a draw's time goes, finer than the frame line's phases, and what each draw does ----
 // Off, each site is a test of one constant. On, a timed site reads the clock twice (~15 ns; the frame line's phases grow by the same, so
 // compare a run with it on to another with it on) and the sums are logged with the frame statistics, "a frame (fine)": the times in ms a
@@ -956,7 +974,13 @@ struct DescTemplate {
     VkDescriptorUpdateTemplate set_tpl = VK_NULL_HANDLE;
     VkDescriptorUpdateTemplate push_tpl[2]{};   // [0] graphics, [1] compute
     size_t data_bytes = 0;
+    uint64_t sig = 0;             // (its entries, one by one: desc_sig_step)
+    mutable int8_t fits = -1;     // (push_packed: whether the program's writes are its entries; -1: not looked at. A thread's copy: desc_tpl_cache)
 };
+/// (push_packed) one entry of a template, or one write, after the others
+inline uint64_t desc_sig_step(uint64_t h, uint32_t binding, uint32_t count, uint32_t type) {
+    return (h ^ ((uint64_t)binding << 40 ^ (uint64_t)count << 8 ^ type)) * 0x9E3779B97F4A7C15ull + 1;
+}
 std::mutex desc_tpl_mu;
 std::unordered_map<const Program*, DescTemplate> desc_tpl_map;
 TLS_OBJECT(desc_tpl_cache, FlatMap<uintptr_t, DescTemplate>)
@@ -1067,6 +1091,7 @@ void ensure_layout(Program& p) {
     dt.layout = layout;
     std::vector<VkDescriptorUpdateTemplateEntry> entries;
     dt.data_bytes = build_desc_template_entries(bindings, entries);
+    for (const VkDescriptorUpdateTemplateEntry& e : entries) dt.sig = desc_sig_step(dt.sig, e.dstBinding, e.descriptorCount, (uint32_t)e.descriptorType);
     if (!entries.empty() && vkCreateDescriptorUpdateTemplate) {
         if (!p.push && vkUpdateDescriptorSetWithTemplate) {
             VkDescriptorUpdateTemplateCreateInfo ti{VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO};
@@ -5034,6 +5059,9 @@ void span_heat_plain_begin_recording() {
     const int v = host && host->ab_value ? host->ab_value("RX_VK_SPAN_HEAT_PLAIN", env) : env;
     span_heat_plain = v != 0;
 }
+// ---- (Longshot Trinity v0.8.96) RX_VK_DRAW_QUICK: a draw's descriptors the short ways of quick_words.h, UniformLean and push_packed ----
+// 1 (on), 0: as v0.8.95; check: each answer compared with the long way's. HOS_AB=RX_VK_DRAW_QUICK=0 measures them within one run
+int g_draw_quick = 1;
 void draw_overhead_lean_begin_recording() {
     static const int env = parse_draw_overhead_lean_env();
     // (HOS_AB=RX_VK_DRAW_OVERHEAD_LEAN=<v>: each recording runs one way whole)
@@ -5242,6 +5270,31 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     return bi;
 }
 
+/// (Longshot Trinity v0.8.96, after Longshot Oberon 4.5.0's TURBO8 / BD1; RX_VK_DRAW_QUICK) uniform_range's plain cases, which nearly all of a draw's are, by
+/// themselves: a uniform buffer bound where the game has it, and a driver bank that stands. false: ask uniform_range
+/// (reach: how far the storage buffers' addresses of a stage that follows pointers lie in it, as uniform_range counts them; ~0: not known)
+[[gnu::always_inline]] inline bool uniform_quick(const NvnState& s, const Stage& st, uint32_t index, VkDescriptorBufferInfo* out, uint32_t reach = ~0u) {
+    static const bool plain = !ub_snapshot_wanted() && desc_reuse_level() != 0;
+    if (index >= 3 + 16 || (unsigned)st.nvn_stage >= (unsigned)kNvnStages || (st.info.uses_global_memory && reach == ~0u) || ubo_ssbo_fast_mode != 1 || !plain) return false;
+    const uint32_t used = std::max(index < Shader::Info::MAX_CBUFS ? st.info.constant_buffer_used_sizes[index] : 0u, st.info.uses_global_memory ? reach : 0u);
+    if (index >= 3) {
+        const nvn_p_bind_buf& u = s.ubo[st.nvn_stage][index - 3];
+        if (!u.addr) return *out = {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}, true;
+        if (index == 3 && ub_prog_key && rec_grass_reach != 1.0f) return false;   // (the Grass distance row)
+        const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
+        const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want), dev.props.limits.maxUniformBufferRange);
+        if (ub_active_may_overlap(u.addr, n)) return false;   // (updates the stream made to it: an overlay)
+        const BufferRef b = fast_read_bind(u.addr, n);
+        if (!b || (b.offset & (std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16) - 1))) return false;
+        return *out = {b.buffer, b.offset, n}, true;
+    }
+    if (index == 1 || st.nvn_stage > 4) return false;
+    const uint32_t n = std::clamp<uint32_t>((used + 15) & ~15u, 16, 0xA00);
+    const BankCache& c = bank_cache()[index == 2][st.nvn_stage];
+    if (c.at == UINT64_MAX || c.bind_gen != (index == 2 ? s.tex_gen : s.ssbo_gen)[st.nvn_stage] || c.size < n || c.checked < n) return false;
+    return *out = {c.buf, c.at, n}, true;
+}
+
 struct DescWriter {
     struct DepthSample {
         Texture* tex;
@@ -5371,6 +5424,79 @@ bool menu_env_on(const char* env_name, const char* ini_key_name, bool def = fals
 /// RX_VK_DESC_REUSE holds the level for the run
 std::atomic<int> desc_reuse_row{-1}, sampler_cache_row{-1};   // (the rows as the menu has them now; -1 before it has loaded)
 } // namespace
+
+int16_t g_bank_places[2][kNvnStages][bank_words::kWords]{};
+namespace {
+int16_t bank_places_all[2][kNvnStages][bank_words::kWords]{};   // (what g_bank_places holds while they are in use)
+int64_t bank_checked = 0, bank_differed = 0;
+}
+#undef driver_bank_word   // (here the word is asked of vk_bank.cpp itself)
+void bank_words_start() {
+    static bool made = false;
+    if (made) return;
+    made = true;
+    bank_words::Probe<NvnState> probe;
+    const auto fix = [](NvnState& s) { s.prog = {}, s.has_prog = false, s.cs_push_n = 0; };
+    int n = 0, zero = 0, ask = 0;
+    for (int b = 0; b < 2; b++)
+        for (int stage = 0; stage < kNvnStages; stage++) {
+            if (!b && stage == 5) continue;   // (by the program: bank_word_ask)
+            for (uint32_t k = 0; k < bank_words::kWords; k++) {
+                // (c0 from 0x880 on is the pointer table, made of what the bound buffers hold: never asked with a marked state)
+                const int16_t at = !b && k * 4 >= 0x880 ? bank_words::kAsk
+                                                        : probe.find(fix, [&](const NvnState& s) { return driver_bank_word(s, b * 2, stage, k * 4); });
+                bank_places_all[b][stage][k] = at;
+                (at > 0 ? n : at == bank_words::kZero ? zero : ask)++;
+            }
+        }
+    logf("vk: the driver banks' words: %d lie in the bound state, %d are always 0, %d are asked for (RX_VK_DRAW_QUICK=0: every one)", n, zero, ask);
+}
+static void bank_words_use(bool on) {
+    for (int b = 0; b < 2; b++)
+        for (int stage = 0; stage < kNvnStages; stage++)
+            for (uint32_t k = 0; k < bank_words::kWords; k++)
+                __atomic_store_n(&g_bank_places[b][stage][k], on ? bank_places_all[b][stage][k] : (int16_t)0, __ATOMIC_RELAXED);
+}
+uint32_t bank_word_ask(const NvnState& s, int bank, int stage, uint32_t offset) {
+    BankCompute* const m = bank_compute_tls;
+    if (!m || !g_draw_quick || seed_cs_control) return driver_bank_word(s, bank, stage, offset);
+    int at = bank_places_all[bank >> 1][stage][offset >> 2];
+    if (!bank && stage == 5) {
+        if (offset >= 0x880) return driver_bank_word(s, bank, stage, offset);
+        BankCompute::Entry& e = m->entries[(size_t)(s.prog.serial * 0x9E3779B97F4A7C15ull >> 56)];
+        if (e.serial != s.prog.serial) e.serial = s.prog.serial, std::memset(e.at, 0, sizeof e.at);
+        int16_t& place = e.at[offset >> 2];
+        if (!place) {
+            place = m->probe->find([&](NvnState& p) { p.prog = s.prog, p.has_prog = s.has_prog, p.cs_push_n = 0; },
+                                   [&](const NvnState& p) { return driver_bank_word(p, 0, 5, offset); });
+            if (place == bank_words::kZero) place = bank_words::kAsk;   // (it may be the dispatch's: its push constants)
+            m->looked++, m->found += place > 0;
+        }
+        at = place;
+    }
+    if (g_draw_quick == 2) [[unlikely]] {
+        const uint32_t is = driver_bank_word(s, bank, stage, offset), v = at > 0 ? bank_words::word(s, at) : at == bank_words::kZero ? 0u : is;
+        if (v != is && ++bank_differed <= 40) logf("vk: quick words (check): c%d+%#x of stage %d is %#x, not %#x", bank, offset, stage, is, v);
+        if (++bank_checked % 5000000 == 0) logf("vk: quick words (check): %lld compared, %lld differed", (long long)bank_checked, (long long)bank_differed);
+        return is;
+    }
+    return at > 0 ? bank_words::word(s, at) : at == bank_words::kZero ? 0u : driver_bank_word(s, bank, stage, offset);
+}
+#define driver_bank_word driver_bank_word_quick
+/// (the replay's thread, as a recording begins)
+void draw_quick_begin_recording() {
+    static const int env = [] {
+        const char* e = getenv("RX_VK_DRAW_QUICK");
+        return !e || !*e ? 1 : !std::strcmp(e, "check") || !std::strcmp(e, "2") ? 2 : env_value_off(e) ? 0 : 1;
+    }();
+    const int v = host && host->ab_value ? std::clamp(host->ab_value("RX_VK_DRAW_QUICK", env), 0, 2) : env;
+    static int used = -1;
+    g_draw_quick = v;
+    if (v == used) return;
+    if (v) bank_words_start(), bank_words_thread();
+    bank_words_use(v == 1);
+    used = v;
+}
 void menu_debug_rows(int descriptor_reuse, int sampler_cache) {   // (vk_draw.h: the menu, when it loads and when either row changes)
     desc_reuse_row.store(descriptor_reuse != 0, std::memory_order_relaxed);
     sampler_cache_row.store(sampler_cache != 0, std::memory_order_relaxed);
@@ -5668,6 +5794,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     const uint64_t salign = storage_binding_align();   // (the translator's: vk_internal.h)
     const uint64_t bd_ub_gen = out.ubo_delta_safe ? ub_generation() : 0;
     const uint64_t bd_cap_view = out.ubo_delta_safe ? memory_capture_view() : 0;
+    const bool quick = g_draw_quick == 1 && !g_fine;
     for (size_t si = 0; si < p.stages.size(); si++) {
         const Stage& st = p.stages[si];
         const Shader::Info& info = st.info;
@@ -5679,7 +5806,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
             for (uint32_t k = 0; k < d.count; k++) {
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 const uint32_t buf_idx = (uint32_t)out.bufs.size();
-                const VkDescriptorBufferInfo bi = uniform_range(s, st, d.index + k);
+                VkDescriptorBufferInfo bi;
+                if (!(quick && uniform_quick(s, st, d.index + k, &bi))) bi = uniform_range(s, st, d.index + k);
                 out.bufs.push_back(bi);
                 if (out.ubo_delta_safe && d.index + k >= 3 && d.index + k < 3 + 16) {
                     const nvn_p_bind_buf& u = s.ubo[ns][d.index + k - 3];
@@ -6396,6 +6524,7 @@ void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uin
     const uint64_t cur_ub_gen = fast ? ub_generation() : 0;
     const uint64_t cur_cap_view = fast ? memory_capture_view() : 0;
     uint64_t cur_bind_stamp = fast ? gpu_bind_stamp() : 0;
+    const bool quick = g_draw_quick == 1 && !g_fine;
     for (DescWriter::UboEntry& e : wr.ubo_entries) {
         // Slot 3 can depend on the live Grass distance when the recording cache is off.
         if (fast && !(e.slot == 3 && ubo_ssbo_fast_mode != 1) && e.slot >= 3 && e.slot < 3 + 16) {
@@ -6406,7 +6535,8 @@ void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uin
             }
         }
         const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        const VkDescriptorBufferInfo bi = uniform_range(s, p.stages[e.st_index], e.slot);
+        VkDescriptorBufferInfo bi;
+        if (!(quick && uniform_quick(s, p.stages[e.st_index], e.slot, &bi))) bi = uniform_range(s, p.stages[e.st_index], e.slot);
         if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", e.slot, bi.range);
         if (fast && e.slot >= 3 && e.slot < 3 + 16) {
             const nvn_p_bind_buf& u = s.ubo[e.nvn_stage][e.slot - 3];
@@ -6438,6 +6568,11 @@ struct Pushed {
     // off freed: a dozen of each a draw)
     std::vector<uint64_t> words;
     std::vector<uint32_t> at;
+    // (push_packed) or as its template's data: its bytes (0: what stands was pushed the other way), its writes and where each one's begin
+    static constexpr size_t kPackedMost = 4096, kPackedWrites = 64;
+    size_t packed_n = 0, packed_writes = 0;
+    uint16_t packed_at[kPackedWrites + 1];
+    alignas(32) uint8_t packed[kPackedMost];
 };
 TLS_OBJECT(pushed, std::array<Pushed, 2>)   // [graphics, compute]
 
@@ -6658,7 +6793,7 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
                     vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)wr.writes.size(), wr.writes.data());
                 }
             }
-            ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size();
+            ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size(), ps.packed_n = 0;
             ps.words.clear(), ps.at.clear();
             for (const VkWriteDescriptorSet& w : wr.writes) ps.at.push_back((uint32_t)ps.words.size()), words_append(w, ps.words);
             return true;
@@ -6808,6 +6943,98 @@ inline void pushed_words_store(Pushed& ps, const std::vector<VkWriteDescriptorSe
     if (push_words_bulk_mode == 2) push_words_bulk_check(ps, ws);
 }
 
+/// (Longshot Trinity v0.8.96, from Longshot Oberon 4.5.0's TURBO5 / PW1 by rimidalv333; RX_VK_DRAW_QUICK) When any of a draw's descriptors changed, all of them go
+/// to the recorder in one piece, as the program's update template takes them. The way below compares every write with the words pushed last, keeps the new
+/// ones and packs each write that differs, to spare the driver some descriptors. The driver copies the whole set for the GPU at each draw that pushed any
+/// of it all the same (radv_flush_push_descriptors), so the GPU's work is what it was; and the thread that calls it, the recorder's, is busy a fifth of the time.
+/// A set whose bytes are those that stand is not pushed
+///
+/// The writes as the template's data, and where each one's begin: the bytes; 0 where they are not its entries
+inline size_t pack_writes(const DescWriter& wr, const DescTemplate& dt, uint8_t* dst, uint16_t* at) {
+    static_assert(sizeof(VkDescriptorBufferInfo) == 24 && sizeof(VkDescriptorImageInfo) == 24);
+    size_t n = 0, i = 0;
+    for (const VkWriteDescriptorSet& w : wr.writes) {
+        at[i++] = (uint16_t)n;
+        if (!w.descriptorCount) continue;
+        const void* src = w.pBufferInfo ? (const void*)w.pBufferInfo : (const void*)w.pImageInfo;
+        const size_t bytes = src ? (size_t)w.descriptorCount * 24 : (size_t)w.descriptorCount * sizeof(VkBufferView);
+        if (!src) src = w.pTexelBufferView;
+        if (!src || n + bytes > dt.data_bytes) return 0;
+        if (w.pImageInfo && !w.pBufferInfo) {   // (a sampler, a view, a layout, and four bytes of nothing: as 0, or a set that stands looked like another)
+            const VkDescriptorImageInfo* im = w.pImageInfo;
+            for (uint32_t k = 0; k < w.descriptorCount; k++) std::memcpy(dst + n + k * 24, &im[k], 20), std::memset(dst + n + k * 24 + 20, 0, 4);
+        } else if (bytes == 24) {
+            std::memcpy(dst + n, src, 24);
+        } else {
+            std::memcpy(dst + n, src, bytes);
+        }
+        n += bytes;
+    }
+    at[i] = (uint16_t)n;
+    if (dt.fits < 0) {   // (a program's writes are the same bindings, counts and types at each build: looked at once)
+        uint64_t h = 0;
+        for (const VkWriteDescriptorSet& w : wr.writes)
+            if (w.descriptorCount) h = desc_sig_step(h, w.dstBinding, w.descriptorCount, (uint32_t)w.descriptorType);
+        dt.fits = h == dt.sig;
+    }
+    return dt.fits > 0 && n == dt.data_bytes ? n : 0;
+}
+bool push_packed_on() {
+    static const bool other = env_on("RX_VK_PUSH_ALL") || (ub_snapshot_wanted() && ub_snap_dedup_mode() == 1);   // (both ask for more than what changed)
+    return g_draw_quick == 1 && !other && cmd_fast_on();
+}
+void push_packed_send(VkCommandBuffer cmd, VkDescriptorUpdateTemplate tpl, Pushed& ps) {
+    FINE_SCOPE(FT_PUSHCALL);
+    rec::g_template_bytes = ps.packed_n;
+    vkCmdPushDescriptorSetWithTemplateKHR(cmd, tpl, ps.layout, 0, ps.packed);
+    rec::g_template_bytes = 0;
+}
+/// false: not pushed this way (no template, or the writes are not its entries)
+bool push_packed(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p, const DescWriter& wr, Pushed& ps) {
+    const DescTemplate* dt = desc_template_for(p);
+    const VkDescriptorUpdateTemplate tpl = dt ? dt->push_tpl[bp == VK_PIPELINE_BIND_POINT_COMPUTE] : VK_NULL_HANDLE;
+    if (!tpl || !dt->fits || !dt->data_bytes || dt->data_bytes > Pushed::kPackedMost || wr.writes.size() > Pushed::kPackedWrites) return false;
+    if (ps.cmd == cmd && ps.layout == p.layout && ps.packed_n == dt->data_bytes) {   // (what stands is this program's: only what changed is copied over it)
+        alignas(32) uint8_t now[Pushed::kPackedMost];
+        uint16_t at[Pushed::kPackedWrites + 1];
+        const size_t n = pack_writes(wr, *dt, now, at);
+        if (!n) return false;
+        if (!std::memcmp(ps.packed, now, n)) {
+            FINE_N(FC_PUSH_NONE, 1);
+            return true;
+        }
+        std::memcpy(ps.packed, now, n);
+    } else {
+        ps.packed_n = 0;
+        const size_t n = pack_writes(wr, *dt, ps.packed, ps.packed_at);
+        if (!n) return false;
+        ps.packed_n = n;
+    }
+    ps.packed_writes = wr.writes.size();
+    ps.cmd = cmd, ps.layout = p.layout, ps.n = SIZE_MAX;   // (n: the words are not known, so the way below pushes all of its own)
+    push_packed_send(cmd, tpl, ps);
+    return true;
+}
+/// The same where only these writes may have changed (update_ubo_descriptors). false: what stands was not pushed this way
+bool push_packed_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p, const DescWriter& wr, Pushed& ps, const std::vector<uint32_t>& writes) {
+    if (!ps.packed_n || ps.cmd != cmd || ps.layout != p.layout || ps.packed_writes != wr.writes.size()) return false;
+    const DescTemplate* dt = desc_template_for(p);
+    const VkDescriptorUpdateTemplate tpl = dt ? dt->push_tpl[bp == VK_PIPELINE_BIND_POINT_COMPUTE] : VK_NULL_HANDLE;
+    if (!tpl || dt->fits <= 0 || ps.packed_n != dt->data_bytes) return false;
+    bool changed = false;
+    for (const uint32_t i : writes) {
+        const VkWriteDescriptorSet& w = wr.writes[i];
+        const size_t bytes = (size_t)ps.packed_at[i + 1] - ps.packed_at[i];
+        if (!w.pBufferInfo || bytes != (size_t)w.descriptorCount * sizeof(VkDescriptorBufferInfo)) return ps.packed_n = 0, false;   // (what was copied so far is not pushed)
+        uint8_t* const at = ps.packed + ps.packed_at[i];
+        if (!std::memcmp(at, w.pBufferInfo, bytes)) continue;
+        std::memcpy(at, w.pBufferInfo, bytes);
+        changed = true;
+    }
+    if (changed) push_packed_send(cmd, tpl, ps);
+    else FINE_N(FC_PUSH_NONE, 1);
+    return true;
+}
 bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("bind_descriptors");
@@ -6825,6 +7052,7 @@ bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Pr
     }
     if (!p.push) return bind_descriptors(cmd, bp, p);
     Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
+    if (push_packed_on() && push_packed(cmd, bp, p, wr, ps)) return true;
     static const bool whole = env_on("RX_VK_PUSH_ALL");
     if (whole || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size()) {
         if (g_fine) {
@@ -6835,7 +7063,7 @@ bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Pr
             FINE_SCOPE(FT_PUSHCALL);
             vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)wr.writes.size(), wr.writes.data());
         }
-        ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size();
+        ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size(), ps.packed_n = 0;
         pushed_words_store(ps, wr.writes);
         return true;
     }
@@ -6886,8 +7114,10 @@ bool bind_descriptors_ubo_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, con
     if (wr.writes.empty()) return true;
     Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
     static const bool whole = env_on("RX_VK_PUSH_ALL");
-    if (whole || !p.push || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size() || p.fallback)
+    if (whole || !p.push || ps.cmd != cmd || ps.layout != p.layout || ps.n != wr.writes.size() || p.fallback) {
+        if (p.push && !p.fallback && draw_overhead_lean_mode && push_packed_on() && push_packed_delta(cmd, bp, p, wr, ps, dirty_writes)) return true;
         return (draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, bp, p);
+    }
     if (dirty_writes.empty()) {
         FINE_N(FC_PUSH_NONE, 1);
         return true;
@@ -8554,6 +8784,7 @@ void cmd_fast_begin_recording() {
 }
 } // namespace
 bool cmd_fast_on() { return g_cmd_fast; }
+namespace { void draw_runs_begin_recording(); }   // (draw_runs.h, below)
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
@@ -8565,6 +8796,8 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
+    draw_quick_begin_recording();        // (RX_VK_DRAW_QUICK read for the recording; HOS_AB flips between recordings)
+    draw_runs_begin_recording();         // (RX_VK_DRAW_RUNS, after the ones it goes by)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
@@ -11117,6 +11350,37 @@ static bool fallback_list_held(uint64_t list) {
         cond_draw_end(cmd, s); \
     } while (0)
 #include "prog_memo.h"   // (v0.8.75: program_for_fast)
+static bool env_temporal_or_fg() {
+    static const bool on = (getenv("RX_VK_DLSS") && atoi(getenv("RX_VK_DLSS")) > 0) || (getenv("RX_VK_FSR4") && atoi(getenv("RX_VK_FSR4")) > 0) ||
+                           (getenv("RX_VK_XESS") && xess_rules::env_mode(getenv("RX_VK_XESS")) > 0) || (getenv("RX_VK_FSR") && atoi(getenv("RX_VK_FSR")) > 0) ||
+                           (getenv("RX_VK_FSR_FG") && atoi(getenv("RX_VK_FSR_FG")) > 0) || dlssg_loaded();
+    return on;
+}
+static bool env_fsr3_inputs() {
+    static const bool on = (getenv("RX_VK_FSR") && atoi(getenv("RX_VK_FSR")) > 0) || (getenv("RX_VK_FSR_FG") && atoi(getenv("RX_VK_FSR_FG")) > 0) || dlssg_loaded();
+    return on;
+}
+/// The scene's camera and depth for the temporal upscalers (draw(), RX_VK_DRAW_OVERHEAD_LEAN=1), of a draw into colour and depth
+static inline void draw_scene_notes(const NvnState& s, const Targets& at) {
+    if (!at.n || !at.color[0] || !at.depth || !draw_overhead_lean::scene_draw_ubo_ready(s.ubo[0][0].addr, s.ubo[0][0].size)) return;
+    if (draw_overhead_lean::temporal_note_scene_needed(env_temporal_or_fg(), opts.dlss, opts.framegen, reshade::depth_requested.load(std::memory_order_relaxed))) [[unlikely]]
+        temporal_note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
+    if (draw_overhead_lean::fsr3_note_scene_needed(env_fsr3_inputs(), opts.dlss, opts.framegen, upscaler_rows::FSR3)) [[unlikely]]
+        fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
+    if (upscale_route::wanted_fast() && route_scene_format(at.color[0]->format) && upscale_route::wanted()) [[unlikely]] upscale_route::note_scene(at.width, at.height);
+}
+/// A plain indexed draw's index buffer bound: at its buffer's start, with the draw's own place given back as its first index
+static inline uint32_t bind_index_at(VkCommandBuffer cmd, const BufferRef& ib, uint32_t unit, VkIndexType itype) {
+    // (a pool's draws share one VkBuffer at their own offsets, so with the offset in the bind nearly every draw rebound it (0.97
+    // binds a draw in the Market on an RX 7900 XTX, each a driver call), and with it in the draw only a new buffer
+    // does. Where the offset is not a whole number of indices, or the first index would not fit, the bind takes it as
+    // before. RX_VK_INDEX_REBASE=0: always in the bind)
+    static const bool rebase = !(getenv("RX_VK_INDEX_REBASE") && !strcmp(getenv("RX_VK_INDEX_REBASE"), "0"));
+    if (rebase && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) return bind_index(cmd, ib.buffer, 0, itype), (uint32_t)(ib.offset / unit);
+    bind_index(cmd, ib.buffer, ib.offset, itype);
+    return 0;
+}
+#include "draw_runs.h"   // (v0.8.96: draws in a row)
 
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
@@ -11129,6 +11393,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     CmdBound& cb = bound();   // (once, as the pass: what the command buffer has bound)
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
+    RunCheck run_check;   // (draw_runs.h)
+    if (DrawRun& run = draw_run(); run.on) {
+        if (draw_run_next(cmd, s, d, run, run_check)) return;
+        run.on = false;
+    }
     static const bool kHasStatsDir = stats_dir() != nullptr;
     if (lean_mode == 1) {
         if (draw_overhead_lean::stats_tick_needed(kHasStatsDir, Shader::Backend::SPIRV::graphics_table_loads, tl_gp_log_div)) [[unlikely]] {
@@ -12159,18 +12428,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ib = geometry_bind(d.ibuf, (uint64_t)std::max(d.count, 1) * unit);
             if (!ib) SKIP_HERE();
             FINE_N(FC_IBIND, 1);
-            // (the index buffer bound at its buffer's start and the draw's own place given as its first index: a pool's
-            // draws share one VkBuffer at their own offsets, so with the offset in the bind nearly every draw rebound it (0.97
-            // binds a draw in the Market on an RX 7900 XTX, each a driver call), and with it in the draw only a new buffer
-            // does. Where the offset is not a whole number of indices, or the first index would not fit, the bind takes it as
-            // before. RX_VK_INDEX_REBASE=0: always in the bind)
-            static const bool rebase = !(getenv("RX_VK_INDEX_REBASE") && !strcmp(getenv("RX_VK_INDEX_REBASE"), "0"));
-            if (rebase && ib.offset % unit == 0 && ib.offset / unit <= 0x7fffffffull) {
-                first_index = (uint32_t)(ib.offset / unit);
-                bind_index(cmd, ib.buffer, 0, itype);
-            } else {
-                bind_index(cmd, ib.buffer, ib.offset, itype);
-            }
+            first_index = bind_index_at(cmd, ib, unit, itype);
         }
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
@@ -12182,6 +12440,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         COND_DRAW(vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance));
     }
     st_draws++, ps.draws++;
+    if (!d.indirect && !depth_fb && !prev_depth_fb && !pre_recorded) draw_run_begin(cmd, s, d, p, pe, pl, topo, at, samples, vertex_complete);
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.

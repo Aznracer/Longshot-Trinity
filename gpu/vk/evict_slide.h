@@ -13,6 +13,7 @@
 // for the view behind. And a budget pass lets go of RX_VK_EVICT_CAP_N live textures (64) or RX_VK_EVICT_CAP_MB (64) at most,
 // oldest first, so a dip doesn't let go of a turn's worth at once; not capped: render targets drawn over, the memory pressure's
 // pass, a sweep, the compaction's hold. RX_VK_EVICT_SLIDE=0: as before.
+// (Longshot Trinity v0.8.96: and with 768 MB more than the keep room free, for RX_VK_EVICT_FAR_PRESENTS, 5400, three minutes: keep_far. 0: 10 s at most, as before)
 //
 // The plain rules, no Vulkan: tests/test_evict_slide.py checks them, and that vk_texture.cpp keeps to them.
 #pragma once
@@ -29,6 +30,16 @@ inline uint64_t keep_presents(uint64_t room, uint64_t lo, uint64_t hi, uint64_t 
     if (room >= hi) return top;
     if (room <= lo) return floor;
     return floor + (uint64_t)((double)(top - floor) * (double)(room - lo) / (double)(hi - lo));
+}
+
+/// (Longshot Trinity v0.8.96) With still more free than `hi`, longer again: `far_top` at `far` bytes and more, linear between. Such memory is nobody's: a PS5 Pro
+/// had 2.5 to 3 GB free through a whole session while the areas behind were let go after 10 seconds, and made again, small first, at each warp back
+inline constexpr uint64_t kFar = 768ull << 20;        // (so much over `hi`)
+inline constexpr uint64_t kKeepArea = 512ull << 20;   // (and with so much over it two seconds after an area is entered, the one behind stays too: the new one is in by then)
+inline uint64_t keep_far(uint64_t presents, uint64_t room, uint64_t hi, uint64_t far, uint64_t far_top) {
+    if (room <= hi || far <= hi || far_top <= presents) return presents;
+    if (room >= far) return far_top;
+    return presents + (uint64_t)((double)(far_top - presents) * (double)(room - hi) / (double)(far - hi));
 }
 
 /// How many presents of this rate make one at 30 fps: 1 to 4 (a rate not yet measured, or under 30: 1)

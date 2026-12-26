@@ -308,6 +308,11 @@ What cannot be a copy is noted by its part (`memory_co_in_place`): a program tha
 the CPU writes too, a range the GPU wrote, a large one. The frame wait ends only past the last such part, so a tail begun too early costs
 time and no picture.
 
+A small range the GPU wrote, read again late in the frame, would hold the tail back to that read. The GPU copies such ranges itself, at the end of
+the last part before the tail (`memory_co_carry`, up to 8 of them and 64 KB each, learned from the frames before), and the tail binds the copies.
+Written again by the GPU after that, a range is read where it lies and noted, and is left alone for 1,800 frames. `tests/test_tail_carry.py` runs it
+against a game that writes over everything the moment it is let on.
+
 Before the tail, most of the scene binds the game's memory where it lies. But the game changes some of its blocks as soon as it has handed frame
 k over, with frame k-1 still on the GPU here (on the console the GPU has passed those draws by then), and far rocks went black for a frame. Those
 pages are learned at `S(k)` (`memory_co_window`), and a bind that touches one is a copy as well. Its bytes are the ones captured at the submit,
@@ -327,6 +332,22 @@ What the main thread does between its wait and `S(k)`:
 longer tail. `nvn: the console's order` names the reads by their place in the game. `HOS_AB=RX_VK_CONSOLE_ORDER=0` measures it against the plain
 wait within one run.
 
+### Draws in a row
+
+Most plain draws follow one of the same program in the same pass, and little changes between the two: a uniform buffer, a vertex stream, the index
+buffer, sometimes a texture. `RX_VK_DRAW_RUNS` ([`draw_runs.h`](../../../gpu/vk/draw_runs.h), after Longshot Oberon) sends such a draw a short way:
+it looks up what each descriptor is once per program, compares the state with the last draw's, and binds only what differs. `draw()` begins a run at
+the end of a whole draw, and tries the short way first. Anything it does not know (another pass, a new submission's textures, a stand-in for a
+texture, the frame's tail, a temporal upscaler) goes the whole way.
+
+It checks itself: the first 2,000 draws of a kind, the first 16 of a program, and one in 64 after that (later one in 256, then 1,024) go the whole
+way too, and what the short way would have bound is compared with what was. Three differences turn that kind off, with a line in the log.
+`vk: draws in a row` says how many draws a frame go which way, and why. `tests/test_draw_runs.py` compares it with draws made from nothing.
+
+`RX_VK_DRAW_QUICK` covers smaller steps of every draw: the words the shaders' constants are read from
+([`quick_words.h`](../../../gpu/vk/quick_words.h)), texture handles ([`handle_eval.h`](../../../gpu/vk/handle_eval.h)), and the descriptor push made as
+one block of bytes. `HOS_AB` can flip both switches within one run.
+
 ### What the log counts
 
 Every 600 presents, `vk: frame overlap (600 presents)` gives the GPU's idle time and upload time per frame, measured with GPU
@@ -339,6 +360,16 @@ frame the GPU waited (`gpu/vk/frame_overlap.h`). The `vk: frame ahead` lines cou
 [`gpu/vk/mem_account.h`](../../../gpu/vk/mem_account.h) is the one place where the renderer's roughly twenty memory pools
 meet. Each pool reports what it holds. One log line sums them beside the driver's count, and one arbiter asks the pools
 for memory back when the card is nearly full. `tests/test_mem_account.py` checks it.
+
+### How long textures stay on a PS5
+
+The console has one memory for everything, so the textures' budget there is less a size than a wait ([`evict_slide.h`](../../../gpu/vk/evict_slide.h)):
+a texture nothing uses goes after 2 seconds with only the reserve (`HOS_PS5_TEX_RESERVE_MB`) free, after 10 with 512 MB more, and after three minutes
+with 1,280 MB more (`RX_VK_EVICT_FAR_PRESENTS`). With 1 GB more than the reserve free two seconds after an area is entered, the area behind stays as
+well, sharp for the way back. A load that takes the memory lets it go at once (`RX_VK_LOAD_RELEASE_MB`).
+
+What the renderer may hold in all follows the free memory: its own and what is free beside `HOS_PS5_RESERVE_MB`, up to 4,608 MB on a Pro
+(`HOS_PS5_RENDER_MAX_MB`) and `HOS_PS5_RENDER_MB` on a base PS5.
 
 ### The budget line
 

@@ -244,3 +244,5 @@ void program_created_forget(uint64_t serial);
 int64_t shader_translated();   // (programs translated so far, by any thread)
 
 } // namespace mkwvk
+
+#include "quick_words.h"   // (last: driver_bank_word and EvaluateHandleProgram, the quick way)

@@ -83,10 +83,13 @@ More: [the PS5 port](docs/PS5.md), [the port's working notes](ps5/README.md), an
 ## Versions and performance
 
 Frame rates are from a PS5 Pro: the game's own frames, without the ones frame generation adds. The cap was 60, with textures up to
-4096 and HDR on. The game's output is 1440p in both setups: on the TV it is shown on a 4K display, over Remote Play on a 1080p one.
+4096 and HDR on. The game's output is 1440p in both setups, unless a row says 1080p: on the TV it is shown on a 4K display, over
+Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v0.8.96 | not measured yet | not measured yet | |
+| v0.8.95 at 1080p | | 48 to 60 fps, 55 on average, over 8 places, Hyrule Field among them | 1080p output |
 | v0.8.95 | 42 to 59 fps, 50 on average, riding by day, at dusk and by night | | TV: 1440p output, 4K display |
 | v0.8.94 (a test, not released) | 43 to 55 fps, 50 on average | not measured | TV: 1440p output, 4K display |
 | v0.8.93 (a test, not released) | 41 to 55 fps, 47 on average, mostly at dusk and by night | 41 to 60 fps, 52 on average | TV: 1440p output, 4K display |
@@ -100,6 +103,8 @@ Frame rates are from a PS5 Pro: the game's own frames, without the ones frame ge
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v0.8.96:** less work for the processor core that holds the busy scenes back; places you just left stay sharp when you warp
+  back, with memory that sat unused; more room to start on the next frame early
 - **v0.8.95:** no more short black flickers on far rocks when Epona dashes, and none on grass and foliage: what the game changes while
   the graphics chip still draws with it is copied first, with the graphics chip's own changes kept
 - **v0.8.94:** the graphics chip starts on the next frame while it finishes the end of the one before, without v0.8.93's copies of the
@@ -126,7 +131,7 @@ The game's own frames, without the ones frame generation adds:
 | | Runs on | Frame rate | Game resolution | Textures | Frame generation |
 | --- | --- | --- | --- | --- | --- |
 | The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | |
-| **Longshot Trinity** v0.8.95 | PS5 Pro | 50 fps on average in Hyrule Field on a 4K TV, 42 to 59; 53 over Remote Play, 47 to 59 (v0.8.91); 55 on average over 14 places (v0.8.88) | 1440p | Up to 4096 | Up to 120 |
+| **Longshot Trinity** v0.8.96 | PS5 Pro | 50 fps on average in Hyrule Field on a 4K TV, 42 to 59 (v0.8.95); 53 over Remote Play, 47 to 59 (v0.8.91); 55 on average over 14 places (v0.8.88). At 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
 | [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 1536 | Up to 120 |
 | [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 2x to 4x |
 
@@ -146,7 +151,7 @@ Trinity is built on other people's work:
 - **KrisEnigma:** HDR10 output on the PS5
 - Eden, Mesa (RADV) and the other projects in [`third_party`](third_party), under their own licenses
 - **[Grapnel Shot Next](https://github.com/hypnotiqphil/PS5_GrapnelShotNext)** by hypnotiqphil (GPL-3.0): the packed shader code's own memory, room made before an image, the faster thread lookups, and klog and the shader cache no longer holding the game (v0.8.85), the GPU's submissions made by one thread (v0.8.86), and a remembered memory pool that answers only for its own addresses (v0.8.90).
-- **[Longshot Oberon](https://github.com/rimidalv333/longshot-oberon)** by rimidalv333 (GPL-3.0): the packed shader code itself, and the frame loop in the console's order, with the game's results of the graphics chip read a frame older (4.5.0; v0.8.93).
+- **[Longshot Oberon](https://github.com/rimidalv333/longshot-oberon)** by rimidalv333 (GPL-3.0): the packed shader code itself, and the frame loop in the console's order, with the game's results of the graphics chip read a frame older (4.5.0; v0.8.93). And from the same version's code, the short way for draws in a row and the quicker ways to a shader's constants, texture handles and descriptors (v0.8.96).
 
 ## License
 

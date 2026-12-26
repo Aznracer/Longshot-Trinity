@@ -145,6 +145,7 @@ struct TextureDescriptor {
     uint32_t secondary_cbuf_offset = 0;
     uint32_t shift_left = 0;
     uint32_t secondary_shift_left = 0;
+    bool shift_single_word = false;
     bool is_depth = false;
     uint32_t count = 1;
 };
@@ -165,6 +166,7 @@ struct Texture {
     uint32_t levels = 1;
     uint32_t touched_epoch = 0;
 };
+inline uint32_t texture_written_generation() { return 1; }   // (no texture's gpu_written changes here)
 }
 """
 
@@ -783,6 +785,8 @@ static uint64_t memory_capture_view() { return g_cap_view; }
 static bool ub_snapshot_wanted() { return false; }
 static int ub_snap_dedup_mode() { return 1; }
 static int ubo_ssbo_fast_mode = 1;
+static int g_draw_quick = 1;   // (RX_VK_DRAW_QUICK: uniform_quick answers as uniform_range does, or leaves it to it)
+constexpr bool g_fine = false;
 
 @DESC_WRITER_STRUCT@
 static DescWriter g_dw;
@@ -795,6 +799,10 @@ static VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, 
     const uint64_t off = (u.addr & 0xFFFu) + (g_ub_gen & 7u) * 16ull;
     const VkBuffer buf = 0x70000000ull + (g_bind_stamp & 0xFFu) + ((g_cap_view & 0xFu) << 16) + (u.addr >> 20);
     return {buf, off, std::max<uint64_t>(u.size, 16)};
+}
+static bool uniform_quick(const NvnState& s, const Stage& st, uint32_t index, VkDescriptorBufferInfo* out) {
+    if (index & 1) return false;
+    return *out = uniform_range(s, st, index), true;
 }
 
 @UPDATE_UBO_DESCRIPTORS@

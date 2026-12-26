@@ -3,7 +3,7 @@
 Cuts real driver_bank_word from gpu/vk/vk_bank.cpp and real handle_of from gpu/vk/vk_draw.cpp, compiles
 gpu/vk/tex_desc_memo.h verbatim against stub runtime types, checks c2_handle_of equivalence across arrays and
 has_secondary, zero/dummy handles, dynamic gpu_written flips, tex_epoch touch + eviction sync, generation
-invalidations, a 3,000-op randomized A/B trace against a slow oracle, source wiring, and 6 broken variants.
+invalidations, a 3,000-op randomized A/B trace against a slow oracle, source wiring, and the broken variants of MUST_FAIL.
 """
 import argparse
 import os
@@ -29,6 +29,8 @@ MUST_FAIL = (
     "ignore_still_resolved",
     "ignore_ssbo_stamp",
     "broken_c2_handle",
+    "stale_written",
+    "wrong_tag",
 )
 
 VK_STATE_STUB = r"""#pragma once
@@ -99,6 +101,7 @@ struct TextureDescriptor {
     uint32_t secondary_shift_left = 0;
     bool is_depth = false;
     uint32_t count = 1;
+    bool shift_single_word = false;
 };
 } // namespace Shader
 
@@ -119,6 +122,9 @@ struct Texture {
     uint32_t levels = 1;
     uint32_t touched_epoch = 0;
 };
+inline uint32_t g_texture_written_gen = 1;   // (bumped wherever a texture's gpu_written changes, as vk_texture.cpp texture_written_set does)
+inline uint32_t texture_written_generation() { return g_texture_written_gen; }
+inline void written_set(Texture& t, bool v) { if (t.gpu_written != v) t.gpu_written = v, g_texture_written_gen++; }
 } // namespace mkwvk
 """
 
@@ -292,8 +298,11 @@ int main() {
     }
     Shader::TextureDescriptor d_single{~0U, 2, 0x20, 3, false, 2, 0, 0, 0, false, 4};
     Shader::TextureDescriptor d_sec{~0U, 2, 0x168, 3, true, 2, 0x568, 0, 20, true, 4};
+    Shader::TextureDescriptor d_shift{~0U, 2, 0x20, 3, false, 2, 0, 20, 0, false, 4, true};
     for (int ns = 0; ns < kNvnStages; ns++) {
         Stage st{ns};
+        CHECK(tex_desc_memo::c2_can_read(ns, d_shift));
+        for (uint32_t k = 0; k < 4; k++) CHECK(tex_desc_memo::c2_handle_of(s, ns, d_shift, k) == handle_of(s, st, d_shift, k));
         CHECK(tex_desc_memo::c2_can_read(ns, d_single));
         CHECK(tex_desc_memo::c2_can_read(ns, d_sec));
         for (uint32_t k = 0; k < 4; k++) {
@@ -355,11 +364,11 @@ int main() {
     CHECK(tex_desc_memo::lookup(*memo, h1, VK_IMAGE_VIEW_TYPE_2D, false, true, g_tex_epoch, g_destroy_gen, true,
                                 kDummy2D, hr_hit, fake_still_resolved, zero_sampler_cb, touch_cb));
     CHECK(hr_hit.sampled_tex == &g_textures[3]);
-    g_textures[3].gpu_written = false;
+    written_set(g_textures[3], false);
     CHECK(tex_desc_memo::lookup(*memo, h1, VK_IMAGE_VIEW_TYPE_2D, false, true, g_tex_epoch, g_destroy_gen, true,
                                 kDummy2D, hr_hit, fake_still_resolved, zero_sampler_cb, touch_cb));
     CHECK(hr_hit.sampled_tex == nullptr);
-    g_textures[3].gpu_written = true;
+    written_set(g_textures[3], true);
 
     // RX_VK_EXACT_STALE: destroy_gen bump for UNRELATED tex_id=99 keeps h1 (and misses h_dum)
     bump_destroy_gen(99);
@@ -442,7 +451,7 @@ int main() {
         if (step % 630 == 0) g_samp_gen++;
         if (step % 90 == 0) {
             int ti = 1 + (int)(xorshift(rng) % 200);
-            g_textures[ti].gpu_written = !g_textures[ti].gpu_written;
+            written_set(g_textures[ti], !g_textures[ti].gpu_written);
         }
         tex_desc_memo::sync_generations(*memo, g_reg_gen, g_samp_gen, fake_slot_ver);
         const uint32_t slot = (xorshift(rng) % 10 == 0) ? 0u : (1u + (xorshift(rng) % 180u));
@@ -519,7 +528,7 @@ def mutate_header(src_text, variant):
     if variant == "skip_samp_sync":
         old = "st.samp_gen != samp_gen"
         assert old in src_text
-        return src_text.replace(old, "((void)samp_gen, false)", 1)
+        return src_text.replace(old, "((void)samp_gen, false)")   # (both places: sync_generations and its slow half)
     if variant == "skip_touch":
         old = "if (e.tex && e.tex_epoch != build_tex_epoch) touch_fn(st, e, build_tex_epoch, defer_ok);"
         assert old in src_text
@@ -532,6 +541,14 @@ def mutate_header(src_text, variant):
         old = "&& e.stamp == stamp"
         assert old in src_text
         return src_text.replace(old, "&& ((void)stamp, true)", 1)
+    if variant == "stale_written":
+        old = "if (e.written_gen != gen) [[unlikely]] {"
+        assert src_text.count(old) == 1
+        return src_text.replace(old, "if (((void)gen, false)) {", 1)
+    if variant == "wrong_tag":
+        old = "st.tag[set][w] = tag_of(handle);"
+        assert src_text.count(old) == 1
+        return src_text.replace(old, "st.tag[set][w] = (uint8_t)(tag_of(handle) + 1u);", 1)
     if variant == "broken_c2_handle":
         old = "uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step);"
         assert old in src_text

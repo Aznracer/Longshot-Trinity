@@ -87,6 +87,9 @@ def main():
     # (the rows' atomics and menu_debug_rows, outside the file's anonymous namespace, then the level and the sampler cache's switch)
     start = draw.index("std::atomic<int> desc_reuse_row{-1}")
     level = draw[start:draw.index(block(draw, "int desc_reuse_level() {"))] + block(draw, "int desc_reuse_level() {")
+    # (the driver banks' quick words, RX_VK_DRAW_QUICK, lie between: not of this)
+    words = level.index("int16_t g_bank_places[2]")
+    level = level[:words] + level[level.index("void menu_debug_rows("):]
     level = level.replace("} // namespace\n", "").replace("namespace {\n", "") + "\n" + block(draw, "bool sampler_cache_on() {")
     with tempfile.TemporaryDirectory(prefix="menu-env-on-") as tmp:
         work = Path(tmp)

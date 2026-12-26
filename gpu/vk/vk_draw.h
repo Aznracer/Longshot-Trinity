@@ -130,6 +130,7 @@ int64_t draw_desc_reused();
 int64_t draw_slotgen_saves();
 /// RX_VK_FLASH_RECORD=<key>,...: the last frames' draws of those programs, written to the log for frames around a flash
 void draw_records_log(uint64_t frame_lo, uint64_t frame_hi);
+void draw_runs_log(double frames);   // (draw_runs.h: how many draws went the short way since the last call)
 void pass_traces_log(uint64_t frame_lo, uint64_t frame_hi);   // (RX_VK_PASS_TRACE=1)
 /// (longshot) The latest Linux memory-pressure shortfall (bytes) and sample number from texture_frame() without holding pools_mu
 uint64_t linux_pressure_shortfall(uint64_t* seq = nullptr);

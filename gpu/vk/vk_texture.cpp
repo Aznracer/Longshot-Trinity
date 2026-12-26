@@ -106,6 +106,13 @@ extern "C" uint64_t hos_ps5_direct_room_fresh(void);   // (counted now, not at m
 #endif
 
 namespace mkwvk {
+std::atomic<uint32_t> g_texture_written_gen{1};
+/// Texture::gpu_written, wherever it changes (vk_texture.h texture_written_generation)
+static void texture_written_set(Texture& t, bool written) {
+    if (t.gpu_written == written) return;
+    t.gpu_written = written;
+    g_texture_written_gen.fetch_add(1, std::memory_order_release);
+}
 #ifdef __PROSPERO__
 // (PS5) The game's memory, the renderer's and the textures share the title's 13.2 GB, and a request of the game's that fails
 // ends the title: it writes to the page it did not get (Hyrule Castle Town on arrival, twice in three runs, and after a while
@@ -115,6 +122,11 @@ namespace mkwvk {
 uint64_t ps5_tex_reserve() {   // (vk_vma.cpp asks too)
     static const uint64_t v = (uint64_t)(getenv("HOS_PS5_TEX_RESERVE_MB") ? atoi(getenv("HOS_PS5_TEX_RESERVE_MB")) : 1024) << 20;
     return v;
+}
+/// (evict_slide.h) How long, in presents at 30 fps, a texture not used is kept with memory to spare
+static uint64_t evict_far_presents() {
+    static const uint64_t n = getenv("RX_VK_EVICT_FAR_PRESENTS") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_EVICT_FAR_PRESENTS"))) : 5400;
+    return n;
 }
 // (Longshot Trinity) what the renderer gives back of its own memory now: with less than HOS_PS5_GIVE_BACK_MB (512) of direct
 // memory free, the shortfall and 64 MiB more; 0 above it, or with HOS_PS5_GIVE_BACK_MB=0. Its blocks do not shrink when a
@@ -5906,7 +5918,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
         tex->uploaded = true;
         tex->upload_gen = gen;
-        tex->gpu_written = false;
+        texture_written_set(*tex, false);
         tex->released = false;
         tex->retry_frame = 0;
         tex->retry_dirty.clear();   // (taken: the image is whole from memory)
@@ -6822,7 +6834,7 @@ int texture_flush_to_guest(uint64_t lo, uint64_t size) {
         done++, bytes += t->guest_size;
         if (t->gpu < lo || t->gpu + t->guest_size > hi) continue;   // (a part of it: the rest is still only in the image)
         // (its memory is its content now: CPU writes to it count again, and an image made over it uploads it)
-        t->gpu_written = false;
+        texture_written_set(*t, false);
         t->uploaded = true;
         t->upload_gen = memory_generation();
         watch_tex(t, "written back into its memory");
@@ -6872,7 +6884,7 @@ void texture_written(Texture* tex, const char* why) {
         texture_dirty(*tex, 0, mapped);
     }
     tex->last_written = frame_no;
-    tex->gpu_written = true;
+    texture_written_set(*tex, true);
     tex->gpu_gen = memory_generation();
     // (what a failed upload over the GPU's texels had to take is older than this write: not taken, nor waited for)
     if (!tex->retry_dirty.empty()) tex->retry_dirty.clear(), tex->retry_frame = 0;
@@ -8758,6 +8770,13 @@ void texture_frame(uint64_t completed) {
         const uint64_t at = area_entered_frame();
         if (!on || !at || at == done || frame_no < at + 120) return 0;
         done = at;
+#ifdef __PROSPERO__
+        // (v0.8.96: not with memory to spare: the area behind is kept for the way back, by its textures' ages, below)
+        if (const uint64_t room = hos_ps5_direct_room(); evict_far_presents() && room >= evict_slide::keep_room(getenv("RX_VK_EVICT_KEEP_ROOM_MB"), ps5_tex_reserve()) + evict_slide::kKeepArea) {
+            logf("vk: an area entered at frame %llu: the one behind is kept (%llu MiB free; RX_VK_EVICT_FAR_PRESENTS=0: let go)", (unsigned long long)at, (unsigned long long)(room >> 20));
+            return 0;
+        }
+#endif
         logf("vk: an area entered at frame %llu: the textures not used since frame %llu let go (RX_VK_AREA_RELEASE; %llu MB "
              "held)", (unsigned long long)at, (unsigned long long)(at > 60 ? at - 60 : 1), (unsigned long long)(total_bytes >> 20));
         return at > 60 ? at - 60 : 1;
@@ -8934,7 +8953,8 @@ void texture_frame(uint64_t completed) {
             }();
             (void)caps;
             const uint64_t room = hos_ps5_direct_room(), lo = ps5_tex_reserve();
-            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, min_unused, top),
+            const uint64_t near_keep = evict_slide::keep_presents(room, lo, hi, min_unused, top);
+            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_far(near_keep, room, hi, hi + evict_slide::kFar, evict_far_presents()),
                                                                     evict_slide::rate_scale(slide_rate.per_s)));
             slide_cap = room > lo;
             if (!slide_told_at || frame_no - slide_told_at >= 600) {
@@ -9571,7 +9591,7 @@ void texture_texels_written(const nvn_tex* t) {
     const uint64_t guest = host->gpu_guest(t->gpu);
     if (guest) memory_stamp(guest, t->L.size);
     auto [a, b] = by_gpu.equal_range(t->gpu);
-    for (auto it = a; it != b; ++it) it->second->gpu_written = false, it->second->checked_epoch = 0;
+    for (auto it = a; it != b; ++it) texture_written_set(*it->second, false), it->second->checked_epoch = 0;
 }
 
 void texture_btree_fast_close() {

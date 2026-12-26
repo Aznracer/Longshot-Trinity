@@ -148,6 +148,9 @@ bool texture_touch_quick(Texture* tex, bool for_sampling);
 uint32_t texture_epoch();
 /// Changes whenever a texture is destroyed (pointers to textures kept elsewhere go stale)
 uint64_t texture_destroy_generation();
+/// (Longshot Trinity v0.8.96) Changes whenever some texture's gpu_written does: what is kept of the flag is read again (tex_desc_memo.h)
+extern std::atomic<uint32_t> g_texture_written_gen;
+inline uint32_t texture_written_generation() { return g_texture_written_gen.load(std::memory_order_acquire); }
 /// (RX_VK_EXACT_STALE) Whether what was resolved to the texture of creation number `id` at generation `since`
 /// still stands at generation `now` (texture_destroy_generation()): no generation between the two is that texture's going
 /// or one that makes every resolved view stale. False for id 0 (nothing was resolved) and past what the log holds.

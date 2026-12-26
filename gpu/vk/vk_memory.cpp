@@ -8745,6 +8745,9 @@ struct {
     // (what the GPU wrote lately, by the ranges programs write through, guessed ones whole; and the CPU, by its captures)
     console_order::RecentPages gpu, cpu;
     std::unique_ptr<console_order::WindowPages> pages;
+    // (the newest frame's last works that read in place, and how many works had come by then, for the log)
+    struct Near { CoWhy why; uint64_t at; int64_t work; } near[6]{}, near_last[6]{};
+    int64_t near_n = 0, near_last_n = 0, works_now = 0, works_last = 0;
     int64_t windows = 0, window_pages = 0, early = 0, early_gpu = 0, early_cpu = 0;   // (copies before the tail; binds there left to what the GPU wrote; copies older than what lies there)
 } co_t;
 void co_watch_update() {
@@ -8767,13 +8770,99 @@ bool co_quiet(uint64_t guest, uint64_t size) {
         if (p >= kPages || page_gen(p) > old) return false;
     return true;
 }
+// ---- (v0.8.96) small ranges the GPU wrote, carried into the tail ----
+// A block the GPU fills and a pass over the whole picture reads late in the frame (0xfff4bda00 in Hyrule Field) held the tail back to that pass: its bytes are not
+// in guest memory yet, so no copy could be made of it here, and the game writes the same page at a frame's end. The GPU makes the copy: at the end of the last part
+// before the tail, for the ranges the frames before read there. The tail binds that copy, unless the GPU has written the range since: then it is read where it
+// lies, noted as such, and waits for the pass again for a while
+struct CoCarry {
+    uint64_t gpu = 0, guest = 0, size = 0;
+    uint32_t seen = 0, failed = 0;   // (co_t.frame: when it was bound last; when its copy was too old for a bind, 0 never)
+    bool live = false;               // (this frame's copy is made and stands)
+    VkDeviceSize at = 0;
+};
+constexpr uint64_t kCarryMost = 64ull << 10;
+constexpr uint32_t kCarries = 8, kCarryFrames = 6, kCarryHeld = 1800;   // (at most two frames are on the GPU: the sixth one back is long done)
+struct {
+    CoCarry c[kCarries];
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    bool tried = false;
+    int64_t made = 0, binds = 0, late = 0;
+} co_carry;
+CoCarry* carry_of(uint64_t guest, uint64_t size) {
+    for (CoCarry& c : co_carry.c)
+        if (c.size && guest >= c.guest && guest + size <= c.guest + c.size) return &c;
+    return nullptr;
+}
+bool carry_trusted(const CoCarry& c) { return !c.failed || co_t.frame - c.failed > kCarryHeld; }
+/// A bind of a range the GPU has written since guest memory had it. Its copy in the tail; else none, and quiet says whether it holds the tail back no more
+BufferRef carry_bind(uint64_t gpu, uint64_t guest, uint64_t size, uint64_t align, bool* quiet) {
+    *quiet = false;
+    if (size > kCarryMost || (guest & 3) || (size & 3)) return {};
+    CoCarry* c = carry_of(guest, size);
+    if (!c) {   // (learned: from the next frame on)
+        c = &co_carry.c[0];
+        for (CoCarry& o : co_carry.c)
+            if (!o.size || (c->size && co_t.frame - o.seen > co_t.frame - c->seen)) c = &o;
+        if (c->size && co_t.frame - c->seen < 4) return {};   // (all in use)
+        *c = {gpu, guest, size, co_t.frame, 0, false, 0};
+        return {};
+    }
+    const bool known = c->seen != co_t.frame || c->live;
+    c->seen = co_t.frame;
+    if (!g_co_tail) return *quiet = known && carry_trusted(*c) && gpu - guest == c->gpu - c->guest, BufferRef{};
+    const VkDeviceSize at = c->at + (guest - c->guest);
+    if (c->live && !(at & (align - 1))) {
+        co_carry.binds++;
+        return {co_carry.buffer, at, size, 0};
+    }
+    c->failed = std::max(1u, co_t.frame), co_carry.late++;
+    return {};
+}
 } // namespace
+/// (vk_replay.cpp co_tail_split: right before the frame's tail, in the last part before it) the copies made
+void memory_co_carry(VkCommandBuffer cmd) {
+    const CoCarry* todo[kCarries];
+    uint32_t n = 0;
+    for (CoCarry& c : co_carry.c) {
+        c.live = false;
+        if (c.size && co_t.frame - c.seen < 4 && carry_trusted(c) && memory_gpu_written(c.guest, c.size)) todo[n++] = &c;
+    }
+    if (!n) return;
+    if (!co_carry.tried) {
+        co_carry.tried = true;
+        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                         VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+        if (!create_buffer(kCarryMost * kCarries * kCarryFrames, usage, false, co_carry.buffer, co_carry.alloc, nullptr)) co_carry.buffer = VK_NULL_HANDLE;
+        logf("vk: the console's order: what the GPU wrote and a frame's tail reads is copied right before the tail%s", co_carry.buffer ? "" : ": no memory for the copies, not done");
+    }
+    if (!co_carry.buffer) return;
+    bool open = false;
+    for (uint32_t i = 0; i < n; i++) {
+        CoCarry& c = const_cast<CoCarry&>(*todo[i]);
+        const BufferRef src = gpu_buffer_bind(c.gpu, c.size, false);
+        if (!src) continue;
+        if (!open) end_pass(cmd), full_barrier(cmd, "barrier (the tail's copies, before)"), open = true;
+        c.at = ((uint64_t)(co_t.frame % kCarryFrames) * kCarries + (uint64_t)(&c - co_carry.c)) * kCarryMost;
+        const VkBufferCopy r{src.offset, c.at, c.size};
+        vkCmdCopyBuffer(cmd, src.buffer, co_carry.buffer, 1, &r);
+        c.live = true, co_carry.made++;
+    }
+    if (open) full_barrier(cmd, "barrier (the tail's copies, after)");
+}
+void memory_co_carry_drop() {
+    for (CoCarry& c : co_carry.c) c.live = false;
+}
 void co_part_begins(uint64_t part) {   // (before a frame's tail every bind may be in place: the part counts whole)
     std::lock_guard lk(co_t.mu);
     co_t.parts.note(part);
 }
 void co_gpu_wrote(uint64_t guest, uint64_t size) {
     co_t.gpu.note(guest, size);
+    if (g_co_tail)
+        for (CoCarry& c : co_carry.c)
+            if (c.live && guest < c.guest + c.size && c.guest < guest + size) c.live = false;   // (written after its copy)
     if (g_co_tail || co_t.pages->hit(guest, size)) g_co_writes++;
 }
 void co_cpu_wrote(const uint32_t* pages, size_t n) {
@@ -8836,7 +8925,14 @@ void memory_co_tail_begin(bool began) {
 }
 void memory_co_work(uint64_t serial, bool in_place) {
     co_t.tail.work(serial, in_place);
-    if (in_place) co_t.last_why = co_t.why, co_t.last_at = co_t.at;
+    co_t.works_now++;
+    if (in_place) {
+        co_t.last_why = co_t.why, co_t.last_at = co_t.at;
+        auto& n = co_t.near[co_t.near_n % (int64_t)std::size(co_t.near)];
+        const auto& was = co_t.near[(co_t.near_n + (int64_t)std::size(co_t.near) - 1) % (int64_t)std::size(co_t.near)];
+        if (co_t.near_n && was.why == co_t.why && was.at == co_t.at) const_cast<int64_t&>(was.work) = co_t.works_now;   // (the same again: one entry)
+        else n = {co_t.why, co_t.at, co_t.works_now}, co_t.near_n++;
+    }
 }
 void memory_co_recorded(uint64_t value) {
     std::lock_guard lk(co_t.mu);
@@ -8849,6 +8945,9 @@ bool memory_co_tail_part(uint64_t value, uint64_t* part) {
 void memory_co_frame_end() {
     if (!g_co_on) return;
     g_co_tail = false;
+    memory_co_carry_drop();
+    if (co_t.works_now) std::copy(std::begin(co_t.near), std::end(co_t.near), std::begin(co_t.near_last)), co_t.near_last_n = co_t.near_n, co_t.works_last = co_t.works_now;
+    co_t.near_n = co_t.works_now = 0;
     co_t.gens[++co_t.frame % std::size(co_t.gens)] = gen_now;
     co_t.gpu.frame_end(), co_t.cpu.frame_end();
     co_t.pages->frame_end();
@@ -8892,7 +8991,9 @@ BufferRef memory_co_bind_slow(uint64_t gpu, uint64_t size, uint64_t align) {
         return {};
     }
     if (memory_gpu_writes_any() && memory_gpu_written(guest, size)) {   // (its bytes are not in guest memory yet)
-        memory_co_in_place(kCoGpuOwn, guest);
+        bool quiet;
+        if (const BufferRef r = carry_bind(gpu, guest, size, align, &quiet)) return r;
+        if (!quiet) memory_co_in_place(kCoGpuOwn, guest);
         return {};
     }
     // (as submitted. Where that is not what lies there now, either the CPU has written it since, for a later frame, and the copy is right; or the GPU has, through
@@ -9031,6 +9132,15 @@ void memory_co_log(double frames) {
     logf("vk: the console's order, a frame's tail: %.1f of its %.1f works come after the last that reads the game's memory where it lies, begun in %lld frames; that work:%s; in the "
          "whole frame %.1f binds from %.1f copies (%.1f KB), in the tail %.1f of meshes nothing writes, and all the same in place:%s", co_t.after / frames, co_t.works / frames, (long long)co_t.begins,
          n ? last : " none", co_t.binds / frames, co_t.copies / frames, co_t.bytes / 1024.0 / frames, co_t.quiet / frames, m ? tail : " none");
+    n = 0, last[0] = 0;
+    const int64_t kept = (int64_t)std::size(co_t.near_last), have = std::min(co_t.near_last_n, kept);
+    for (int64_t i = 0; i < have && n < 340; i++) {
+        const auto& w = co_t.near_last[(co_t.near_last_n - 1 - i) % kept];
+        n += snprintf(last + n, sizeof last - (size_t)n, "%s %s %#llx, %lld from its end", n ? ";" : "", kWhy[w.why], (unsigned long long)w.at, (long long)(co_t.works_last - w.work));
+    }
+    logf("vk: the console's order, the last works of the newest frame that read in place, the last first:%s; ranges of the GPU's own copied for the tail %.1f a frame, bound there %.1f, "
+         "written again by then %.2f", n ? last : " none", co_carry.made / frames, co_carry.binds / frames, co_carry.late / frames);
+    co_carry.made = co_carry.binds = co_carry.late = 0;
     co_t.binds = co_t.copies = co_t.bytes = co_t.quiet = co_t.works = co_t.after = co_t.begins = 0, co_t.nseen = 0;
     std::fill(std::begin(co_t.in_tail), std::end(co_t.in_tail), 0);
 }

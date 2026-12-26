@@ -21,6 +21,7 @@ constexpr size_t kSsboWays = 2;
 enum : uint8_t {
     kOutDepth = 1u << 0,
     kOutDummy = 1u << 1,
+    kOutWritten = 1u << 2,   // (Texture::gpu_written, as of written_gen)
 };
 
 [[gnu::always_inline]] inline uint8_t pack_key_flags(VkImageViewType vt, bool is_depth, bool defer_ok) {
@@ -32,7 +33,8 @@ struct Entry {
     VkImageView view;
     Texture* tex;
     uint64_t destroy_gen;
-    uint64_t reg_checked;
+    uint32_t reg_checked;   // (State::reg_gen's low half)
+    uint32_t written_gen;   // (texture_written_generation when its texture was last asked whether the GPU wrote it)
     uint32_t handle;
     uint32_t gen_tag;
     uint32_t slot_ver;
@@ -57,11 +59,26 @@ struct State {
     uint32_t gen_tag;
     uint32_t slot0_ver;
     VkSampler zero_sampler[2];
+    // (Longshot Trinity v0.8.96, after Longshot Oberon 4.5.0's TURBO8 / TG1) a byte of each entry's handle, by themselves: 8 KB that stay in the nearest
+    // cache. A look read up to four lines of a table as big as the core's second one to find the entry it wanted, five times a draw
+    alignas(64) uint8_t tag[kSets][kWays];
     Entry ways[kSets][kWays];
     uint8_t next_victim[kSets];
     SsboEntry ssbo_ways[kSsboSets][kSsboWays];
     uint8_t ssbo_mru[kSsboSets];
 };
+
+[[gnu::always_inline]] inline uint8_t tag_of(uint32_t handle) { return (uint8_t)((handle * 0x9E3779B1u) >> 13); }   // (bits the set is not made of)
+
+/// Whether the GPU wrote the entry's texture: read of the texture again only when some texture's has changed, not a line of it at each look
+[[gnu::always_inline]] inline bool entry_written(Entry& e) {
+    const uint32_t gen = texture_written_generation();
+    if (e.written_gen != gen) [[unlikely]] {
+        e.written_gen = gen;
+        e.out_flags = (uint8_t)((e.out_flags & ~kOutWritten) | (e.tex && e.tex->gpu_written ? kOutWritten : 0u));
+    }
+    return e.out_flags & kOutWritten;
+}
 
 struct HitResult {
     VkDescriptorImageInfo img;
@@ -96,7 +113,8 @@ struct PeekResult {
     return (unsigned)ns < (unsigned)kNvnStages && d.handle_program == ~0U && d.cbuf_index == 2 &&
            d.size_shift < 32u &&
            (!d.has_secondary ||
-            (d.secondary_cbuf_index == 2 && d.shift_left < 32u && d.secondary_shift_left < 32u));
+            (d.secondary_cbuf_index == 2 && d.shift_left < 32u && d.secondary_shift_left < 32u)) &&
+           (d.has_secondary || !d.shift_single_word || d.shift_left < 32u);
 }
 
 [[gnu::always_inline]] inline uint32_t c2_handle_of(const NvnState& s, int ns, const Shader::TextureDescriptor& d,
@@ -105,6 +123,8 @@ struct PeekResult {
     uint32_t h = c2_read_word(s, ns, d.cbuf_offset + k * step);
     if (d.has_secondary) {
         h = (h << d.shift_left) | (c2_read_word(s, ns, d.secondary_cbuf_offset + k * step) << d.secondary_shift_left);
+    } else if (d.shift_single_word) {   // (as vk_draw.cpp's handle_of; from PC Longshot: those textures were looked up unshifted)
+        h <<= d.shift_left;
     }
     return h;
 }
@@ -171,14 +191,16 @@ template <typename StillResolvedFn, typename ZeroSampFn, typename TouchFn, typen
     }
     const uint8_t kf = pack_key_flags(vt, is_depth, defer_ok);
     const uint32_t set = ((handle * 0x9E3779B1u) >> 21) & (uint32_t)(kSets - 1);
+    const uint8_t tag = tag_of(handle);
     for (uint8_t w = 0; w < kWays; w++) {
+        if (st.tag[set][w] != tag) continue;
         Entry& e = st.ways[set][w];
         if (e.handle == handle && e.gen_tag == st.gen_tag && e.key_flags == kf) {
-            if (e.reg_checked != st.reg_gen) {
+            if (e.reg_checked != (uint32_t)st.reg_gen) {
                 if (slot_ver_fn((int)(handle & 0xFFFFFu)) != e.slot_ver) {
                     return false;
                 }
-                e.reg_checked = st.reg_gen;
+                e.reg_checked = (uint32_t)st.reg_gen;
             }
             if (e.destroy_gen != cur_destroy_gen) {
                 if ((e.out_flags & kOutDummy) == 0 && exact_stale && e.tex_id != 0 &&
@@ -201,7 +223,7 @@ template <typename StillResolvedFn, typename ZeroSampFn, typename TouchFn, typen
             const bool depth_img = (e.out_flags & kOutDepth) != 0;
             out.img = {e.sampler, e.view,
                        depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
-            out.sampled_tex = (e.tex && e.tex->gpu_written) ? e.tex : nullptr;
+            out.sampled_tex = entry_written(e) ? e.tex : nullptr;
             out.depth_tex = depth_img ? e.tex : nullptr;
             out.fp_word = ((uint64_t)e.slot_ver << 20) | (handle & 0xFFFFFu);
             out.fp_dummy = false;
@@ -243,7 +265,7 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
     for (uint8_t w = 0; w < kWays; w++) {
         const Entry& e = st.ways[set][w];
         if (e.handle == handle && e.gen_tag == st.gen_tag && e.key_flags == kf) {
-            if (e.reg_checked != st.reg_gen && slot_ver_fn((int)(handle & 0xFFFFFu)) != e.slot_ver) {
+            if (e.reg_checked != (uint32_t)st.reg_gen && slot_ver_fn((int)(handle & 0xFFFFFu)) != e.slot_ver) {
                 return r;
             }
             if (e.destroy_gen != cur_destroy_gen) {
@@ -311,14 +333,16 @@ inline PeekResult peek(const State& st, uint32_t handle, VkImageViewType vt, boo
     e.view = is_dummy ? VK_NULL_HANDLE : raw_view;
     e.tex = is_dummy ? nullptr : tex;
     e.destroy_gen = destroy_gen;
-    e.reg_checked = st.reg_gen;
+    e.reg_checked = (uint32_t)st.reg_gen;
+    e.written_gen = texture_written_generation();   // (read before the flag it is for, below)
     e.handle = handle;
     e.gen_tag = st.gen_tag;
     e.slot_ver = slot_ver;
     e.tex_epoch = tex_epoch;
     e.tex_id = (tex && !is_dummy) ? tex->id : 0;
     e.key_flags = kf;
-    e.out_flags = is_dummy ? kOutDummy : (depth_img ? kOutDepth : 0);
+    e.out_flags = is_dummy ? kOutDummy : (uint8_t)((depth_img ? kOutDepth : 0u) | (tex && tex->gpu_written ? kOutWritten : 0u));
+    st.tag[set][w] = tag_of(handle);
     std::memset(e.pad, 0, sizeof e.pad);
 }
 

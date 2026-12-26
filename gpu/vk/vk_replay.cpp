@@ -2247,6 +2247,16 @@ bool op_is_work(uint32_t op) {
            op == NOP_DISPATCH_INDIRECT;
 }
 
+/// (Longshot Oberon 4.5.0's TURBO5 / RL1) The ops that only set the stream's state (s): three in four of them, a dozen a draw. They write no memory, record nothing
+/// and end no part, and what they do does not depend on where the replay is: replay() asks none of those questions for them
+constexpr uint64_t kStateOps = 1ull << NOP_VIEWPORTS | 1ull << NOP_SCISSOR | 1ull << NOP_DEPTH_RANGE | 1ull << NOP_BIND_PROGRAM | 1ull << NOP_BIND_STATE |
+                               1ull << NOP_BIND_VATTR | 1ull << NOP_BIND_VSTREAM | 1ull << NOP_BIND_VBUF | 1ull << NOP_BIND_BUFS | 1ull << NOP_BIND_UBO |
+                               1ull << NOP_BIND_SSBO | 1ull << NOP_BIND_TEX | 1ull << NOP_BIND_SAMP | 1ull << NOP_BIND_IMG | 1ull << NOP_STENCIL |
+                               1ull << NOP_POLY_OFFSET | 1ull << NOP_BLEND_COLOR | 1ull << NOP_PRIMITIVE_RESTART | 1ull << NOP_DEPTH_CLAMP |
+                               1ull << NOP_RASTER_DISCARD;
+static_assert(NOP_COUNT_ <= 64);
+bool op_sets_state(uint32_t op) { return op < 64 && (kStateOps >> op & 1); }
+
 /// One the state lets through (console_order.h: the work a frame's tail is counted in)
 bool op_is_recorded(uint32_t op, const NvnState& s) {
     return op_is_work(op) && s.render_enabled && (!s.raster_discard || op == NOP_DISPATCH || op == NOP_DISPATCH_INDIRECT);
@@ -2257,9 +2267,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
     for (;;) {
         if (p == end) return;
+        __builtin_prefetch(p + 640);   // (the stream itself, two or three draws on: the game's threads wrote it on other cores)
         nvn_op_hdr h;
         std::memcpy(&h, p, sizeof h);
-        if (note_ops) memory_writer_note(h.op, 0);
+        const bool state_op = op_sets_state(h.op);
+        if (note_ops && !state_op) memory_writer_note(h.op, 0);
         bool split_after = false;   // (RX_VK_READBACK_EARLY: an update of uniforms the CPU reads back: its part ends after it)
         const uint8_t* a = p + 8;
         const uint32_t avail = h.size - 8;
@@ -2269,7 +2281,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             s.render_enabled && !s.raster_discard)
             split_part(cmd);
         // (console_order.h: the frame's tail begins with this work, in a part of its own)
-        const bool co_work = g_co_on && op_is_recorded(h.op, s);
+        const bool co_work = !state_op && g_co_on && op_is_recorded(h.op, s);
         const uint64_t co_noted = co_work ? memory_co_in_place_n() : 0;
         if (co_work && !g_co_tail && memory_co_tail_due(s.prog.serial)) co_tail_split(cmd);
         switch (h.op) {
@@ -2785,6 +2797,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         default: break;
         }
+        if (state_op) {
+            p += h.size;
+            continue;
+        }
         if (co_work) memory_co_work(s.prog.serial, memory_co_in_place_n() != co_noted);
         if (op_is_work(h.op)) {
             if (rb_writers) memory_count_work();
@@ -2960,10 +2976,13 @@ void split_part(VkCommandBuffer& cmd) {
 void co_tail_split(VkCommandBuffer& cmd) {
     if (part_ends_before_draw() || !co_ab_side()) return;   // (Intel: the tail may begin with a dispatch)
     const uint64_t part = rec_cur ? rec_cur->part : 0;
+    if (rec_cur) memory_co_carry(cmd);   // (in the part that ends here, which the game waits for)
     g_co_tail = co_send_part = true;   // (before the next part begins: it is not one that counts whole)
     split_part(cmd);
     co_send_part = false;
-    memory_co_tail_begin(rec_cur && rec_cur->part != part);
+    const bool began = rec_cur && rec_cur->part != part;
+    if (!began) memory_co_carry_drop();
+    memory_co_tail_begin(began);
 }
 
 /// (RX_VK_READBACK_EARLY) The part ends after a writer of a range a read has waited for (replay(), at least
@@ -9013,6 +9032,7 @@ void bh_log() {
     bh_st.held = 0;
     fo_log(frames);
     co_log(frames);   // (the frame loop in the console's order)
+    draw_runs_log(frames);
 }
 int presents_ahead() {   // (RX_VK_PRESENTS_AHEAD=<n>: how many presents the game may hand over ahead of the replay; 1)
     static const int n = std::clamp(getenv("RX_VK_PRESENTS_AHEAD") ? atoi(getenv("RX_VK_PRESENTS_AHEAD")) : 1, 1, 8);
