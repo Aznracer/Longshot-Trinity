@@ -128,6 +128,8 @@ bool jobs_wait_for(const std::atomic<bool>& ready, double) {
 }
 uint64_t texture_frame_no() { return 1; }
 bool targets_persistent(const Targets& at) { return at.persistent; }
+template <class S, class D, class P>
+bool may_be_left_out(const S&, const D&, const Targets& at, const P&) { return targets_persistent(at); }   // (kept_draws.h: tests/test_kept_draws.py)
 bool exposure_log_on() { return false; }
 void exposure_note(NvnState&, const Program&) {}
 void ensure_layout(Program&) {}

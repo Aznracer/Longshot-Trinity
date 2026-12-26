@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.3.1 (a test, not released) | | not measured yet | |
 | v1.3.0 (a test, not released) | | not measured yet | |
 | v1.2.0 (a test, not released) | | not measured yet | |
 | v1.1.0 (a test, not released) | | not measured yet | |
@@ -113,6 +114,8 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.3.1:** a test: Link no longer flashes white when he goes into water, nor the screen when an effect is first drawn: neither is left out
+  of a frame while its shaders are fetched (after Longshot Oberon)
 - **v1.3.0:** a test: what is hidden behind walls and trees is no longer drawn, as on the Switch 2: the game asks the graphics chip what can be
   seen, and gets its answer now. The picture stays the same. On a PC it saved 8% of Kokiri Forest's objects and 16% of the market's (measured by
   PC Longshot)

@@ -47,6 +47,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
+#include "kept_draws.h"  // (the draws never left out of a frame: a character's, one over the whole picture)
 #include "occ_trust.h"   // (kSide: the square the chip's counts are checked with)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
@@ -5769,6 +5770,9 @@ thread_local SumsOut sums_out;
 constexpr bool sums_program(uint64_t key) {
     return key == 0x592079442d7129daull || key == 0x6e36cb36b062d2e2ull || key == 0x435a0138b9013040ull || key == 0xb8a28daf94f69a23ull || key == 0x3130c9aa31eae439ull;
 }
+/// (kept_draws.h) The stage by which its new textures may be put off to a later frame: a dispatch's never are, nor a character's draw's
+thread_local bool draw_of_character = false;
+VkShaderStageFlagBits texture_stage(VkShaderStageFlagBits stage) { return draw_of_character ? VK_SHADER_STAGE_COMPUTE_BIT : stage; }
 void build_descriptors(const NvnState& s, const Program& p) {
     if (sums_out.buffer) [[unlikely]] sums_out = {};
 #ifdef TRACY_ENABLE
@@ -6256,7 +6260,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
         uint32_t tm_epoch = 0;
         std::vector<uint64_t>* tm_fp = nullptr;
         std::vector<const Texture*>* tm_sampled = nullptr;
-        const bool tm_defer = st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT;
+        const bool tm_defer = texture_stage(st.vk_stage) != VK_SHADER_STAGE_COMPUTE_BIT;
         const bool tm_frag_has_sb =
             (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) && !info.storage_buffers_descriptors.empty();
         if (tm_mode != 0) {
@@ -6402,7 +6406,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (is_table && have_prev && handle == prev_handle) {   // (a table repeats entries: unused ones are 0)
                     view = prev_view, tex = prev_tex;
                 } else {
-                    upload_defer_ok = st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT;   // (a draw's: its new ASTC textures may wait a frame)
+                    upload_defer_ok = texture_stage(st.vk_stage) != VK_SHADER_STAGE_COMPUTE_BIT;   // (a draw's: its new ASTC textures may wait a frame)
                     view = handle ? texture_view_of(handle, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex) : VK_NULL_HANDLE;
                     upload_defer_ok = false;
                     // (Lichii bd0171f7) A depth-compare sample of a colour texture is undefined and differs between vendors: a
@@ -7598,6 +7602,29 @@ bool targets_persistent(const Targets& at) {
     for (int i = 0; i < at.n; i++)
         if (at.color[i] && at.color[i]->first_render_frame && at.color[i]->first_render_frame < now) return true;
     return at.depth && at.depth->first_render_frame && at.depth->first_render_frame < now;
+}
+
+/// (kept_draws.h, v1.3.1) RX_VK_KEEP_DRAWS
+int kept_draws_mode() {
+    static const int mode = getenv("RX_VK_KEEP_DRAWS") ? atoi(getenv("RX_VK_KEEP_DRAWS")) : kept_draws::kCharacters | kept_draws::kPicture;
+    return mode;
+}
+bool character_draw(const NvnState& s, const DrawArgs& d) {
+    if (!(kept_draws_mode() & kept_draws::kCharacters)) return false;
+    const nvn_p_bind_buf &b3 = s.ubo[0][3], &b4 = s.ubo[0][4];
+    return kept_draws::character(d.mesh, d.indexed, s.nvattr, kept_draws::bones(b3.addr, b3.size), kept_draws::bones(b4.addr, b4.size),
+                                 s.nvattr >= 7 && reinterpret_cast<const nvn_va_st*>(&s.vattr[6])->fmt != 0);
+}
+/// Whether a draw whose pipeline is not there may be missing from this frame: its targets hold an earlier one's picture, and it is not one of kept_draws.h's
+bool may_be_left_out(const NvnState& s, const DrawArgs& d, const Targets& at, const Program& p) {
+    if (!targets_persistent(at)) return false;
+    const bool character = character_draw(s, d);
+    if (!character && !((kept_draws_mode() & kept_draws::kPicture) && kept_draws::picture(d.mesh, d.indirect != 0, d.count, at.n, at.width, at.height))) return true;
+    static std::atomic<int> told[2] = {0, 0};
+    if (told[character].fetch_add(1, std::memory_order_relaxed) < 6)
+        logf("vk: %s (program %016llx, %ux%u, %d vertices) gets its pipeline now and is not left out of the frame (RX_VK_KEEP_DRAWS=0: left out until it is there)",
+             character ? "a character's draw" : "a draw over the whole picture", (unsigned long long)p.key, at.width, at.height, (int)d.count);
+    return false;
 }
 
 VkImageLayout depth_attachment_layout(bool samples_depth, bool writes_depth, bool open_read_only) {
@@ -11835,7 +11862,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
-        const bool may_skip = !always_wait && targets_persistent(at) && !writes_memory(p);
+        const bool may_skip = !always_wait && may_be_left_out(s, d, at, p) && !writes_memory(p);
         // (longshot, from Mako) one to draw with until the full build is done: from the caches, or quick (quick_pipeline). Else a
         // draw that may be left out first waits briefly for its build, moved to the queue's front (RX_VK_PIPE_WAIT_MS, off unless
         // set), and one that may not waits for it, running it here if no worker has (jobs_wait). RX_VK_PIPE_SKIP=0 waits for
@@ -12009,6 +12036,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
+        draw_of_character = character_draw(s, d);   // (its new textures are not put off: texture_stage)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
         ub_prog_key = 0;
         if (twin_to_read) [[unlikely]] end_pass(cmd), depth_twin_read(cmd, twin_to_read), twin_to_read = 0;
