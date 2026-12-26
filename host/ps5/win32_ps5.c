@@ -403,6 +403,13 @@ int hos_ps5_unit_backed(uintptr_t addr) {
     return __atomic_load_n(&unit_state[(addr - HOS_PS5_GUEST_LO) / UNIT], __ATOMIC_ACQUIRE) == U_COMMITTED;
 }
 
+/* (Trinity v1.2.0) Whether a guest address's 64 KiB unit has no memory yet: it reads as zeros, and a read of it would back it. 0 too where the window does not hold
+   the address. No lock: a write that comes after the look is a later one's, as it is for a look that read the unit */
+int hos_ps5_unit_untouched(uintptr_t addr) {
+    if (!window_reserved || !in_window(addr, addr + 1)) return 0;
+    return __atomic_load_n(&unit_state[(addr - HOS_PS5_GUEST_LO) / UNIT], __ATOMIC_ACQUIRE) == U_RESERVED;
+}
+
 static uint32_t secs_now(void) { return (uint32_t)(now_ms() / 1000.0) + 1; }
 /* Guest pages backed now, whatever their size (the lazy rule above is for the runtime's own commits). (v38) Pinned while the
    kernel or the GPU may write them, so the zero units' reclaim (hos_ps5_reclaim_start) leaves them be: the renderer's pools

@@ -221,6 +221,14 @@ struct ProgMemo {
 };
 TLS_OBJECT(prog_memo, ProgMemo)
 
+/// (v1.2.0) What is bound for the pick program_for is making on this thread, for program_pick_decides (vk_draw.cpp): how many of a program's kept variants have
+/// to be read for it
+thread_local const NvnState* pick_for = nullptr;
+struct PickFor {
+    explicit PickFor(const NvnState& s) { pick_for = &s; }
+    ~PickFor() { pick_for = nullptr; }
+};
+
 [[gnu::always_inline]] inline bool memo_usable(const Program* p) {
     return p && p->ready.load(std::memory_order_acquire) && !p->failed;
 }
@@ -289,6 +297,7 @@ const Program* program_for_fast(const NvnState& s, ProgramKind kind, const uint8
         }
         if (hit && mode == 1) [[likely]] return hit;
     }
+    const PickFor picking(s);
     const Program* p = program_for(s, kind, color_types);
     if (hit) {   // (RX_VK_PROG_MEMO=check)
         m.checked++;

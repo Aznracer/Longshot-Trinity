@@ -129,6 +129,20 @@ int main() {
             expect(shares_joined(several, n, &largest) == several, "shares: several extents, each byte once, any thread count");
         expect(shares_joined(Extents{}, 8, &largest).empty() && largest == 0, "shares: no data, nothing to read");
         expect(guest_holes::share(one, 0, 0) == one, "shares: no thread count is one thread");
+        {   // (the PS5's: units of 64 KB, some with no memory; the range may begin within one)
+            constexpr uint64_t U = 65536;
+            const auto units = [&](uint64_t off, uint64_t len, std::vector<int> backed, size_t most = 1024) {
+                Extents out;
+                guest_holes::unit_extents([&](uint64_t at) { return !backed[(off + at) / U]; }, off, len, U, out, most);
+                return out;
+            };
+            expect(units(0, 4 * U, {0, 0, 0, 0}).empty(), "units: none has memory, nothing to read");
+            expect(units(0, 4 * U, {1, 1, 1, 1}) == Extents{{0, 4 * U}}, "units: all have, one extent");
+            expect(units(0, 4 * U, {0, 1, 1, 0}) == Extents{{U, 3 * U}}, "units: two in the middle");
+            expect(units(100, 2 * U, {1, 0, 1}) == Extents{{0, U - 100}, {2 * U - 100, 2 * U}}, "units: a range that begins and ends within one");
+            expect(units(0, U + 5, {0, 1}) == Extents{{U, U + 5}}, "units: the range's last bytes");
+            expect(units(0, 6 * U, {1, 0, 1, 0, 1, 0}, 2) == Extents{{0, U}, {2 * U, 6 * U}}, "units: past the most extents, the rest whole");
+        }
     }
 #if defined(__linux__)
     {   // (the kernel's own: a memfd, as the guest window's, MAP_SHARED and MAP_NORESERVE)

@@ -1358,6 +1358,42 @@ bool program_cache_complete_unshared(Program& p, FILE* in) {
     return complete_from(p, in, nullptr);
 }
 
+namespace {
+/// (Longshot Trinity v1.2.0) The kept variants of key read for a pick one after another, in the file's order, until the list holds the one the pick stops at.
+/// The load at a program's create call reads the variant its pipelines were noted for (vk_programs.cpp load_work); the first draw then read all the others
+/// after it, on the render thread, 1.9 ms each, for a pick that stopped at the first: 750 to 830 of them in every session on a PS5 Pro, 1.5 seconds in all, 190 ms
+/// of the 302 ms frame Hyrule Field began with. What is not read stays in the file, and is read when a pick gets past what is there
+void load_until_decided(uint64_t key, std::vector<std::unique_ptr<Program>>& variants) {
+    size_t asked = 0;   // (the variants the pick goes past)
+    for (;;) {
+        bool decided = false;
+        for (; asked < variants.size() && !decided; asked++) decided = program_pick_decides(*variants[asked]);
+        DiskRecord d;
+        {
+            std::lock_guard lk(disk_mu);
+            const auto it = disk_records.find(key);
+            if (it == disk_records.end() || it->second.empty()) return;
+            if (decided) {   // (the rest: not needed for this one)
+                static std::unordered_set<uint64_t> counted;   // (once a program; under disk_mu)
+                if (counted.insert(key).second) census.play_left += (int64_t)it->second.size();
+                return;
+            }
+            d = it->second.front();
+            it->second.erase(it->second.begin());
+            if (it->second.empty()) disk_records.erase(it);
+            disk_taken[key].push_back(d);
+        }
+        PROF_EXACT();
+        if (d.kind & 1)   // (a compute program's, without its code: below)
+            if (std::unique_ptr<Program> p = program_cache_read_light(disk_in, &disk_mu, key, d)) {
+                variants.push_back(std::move(p));
+                st_cache_hits++;
+                continue;
+            }
+        program_cache_read(disk_in, &disk_mu, key, {d}, variants);
+    }
+}
+}   // namespace
 /// (shader_mu held) the kept variants of key go to its list, ready, once
 void program_cache_load(uint64_t key, std::vector<std::unique_ptr<Program>>& variants, bool keep) {
     disk_init();
@@ -1365,6 +1401,9 @@ void program_cache_load(uint64_t key, std::vector<std::unique_ptr<Program>>& var
     // (a load the game's create call queued for this key (vk_programs.cpp) is run or waited for here, and what it read is in the
     // list before the rest is looked for: its records are not read twice, and its program is not translated a second time)
     if (!keep) programs_load_wait(key);
+    // (RX_VK_LOAD_ONE=0: all of them, as before)
+    static const bool one = env_on_or("RX_VK_LOAD_ONE", 1) && !env_on("RX_VK_LOAD_ALL_VARIANTS");
+    if (!keep && one) return load_until_decided(key, variants);
     std::vector<DiskRecord> recs;
     {
         std::lock_guard lk(disk_mu);

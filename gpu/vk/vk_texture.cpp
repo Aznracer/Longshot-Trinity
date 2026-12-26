@@ -103,6 +103,7 @@
 
 #ifdef __PROSPERO__
 extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
+extern "C" int hos_ps5_unit_untouched(uintptr_t addr);   // (a guest address's 64 KiB unit has no memory yet: zeros)
 extern "C" uint64_t hos_ps5_direct_room_fresh(void);   // (counted now, not at most every 50 ms)
 #endif
 
@@ -3463,6 +3464,19 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
         const int mode = zero_untouched_mode();
         if (in_window && mode) holes_used = untouched_extents(p, (uint64_t)(p - base), total, scan, mode == 2);
         if (!holes_used) scan.assign(1, {0, total});
+    }
+#elif defined(__PROSPERO__)
+    // (Longshot Trinity v1.2.0) The PS5's window gives a unit of 64 KB its memory at the first touch, and a read is one: the shadow map's check at each warp backed
+    // 288 MB of zeros, 4,608 faults, 90 ms of the frame a place begins with and the memory that is shortest just then; the reclaim gave it back ten seconds later.
+    // The units with no memory are not read. RX_VK_ZERO_UNTOUCHED=0: read
+    {
+        static const bool on = env_on_or("RX_VK_ZERO_UNTOUCHED", 1);
+        if (on) {
+            guest_holes::unit_extents([p](uint64_t at) { return hos_ps5_unit_untouched((uintptr_t)p + at) != 0; }, (uint64_t)(uintptr_t)p % 65536, total, 65536, scan);
+            holes_used = true;
+        } else {
+            scan.assign(1, {0, total});
+        }
     }
 #else
     scan.assign(1, {0, total});

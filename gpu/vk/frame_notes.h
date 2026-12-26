@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
+// (Longshot Trinity v1.2.0) What the log says of a load and of the long frames after it.
+// A warp fades to black, and while the place behind it loads the game draws a handful of things a frame (5 to 7 in OoT, against 800 and more in a place).
+// A load is such a stretch; how long it was, and how the first ten seconds of the new place ran, is one line. A long frame in play is a line of its own, with
+// what the render thread and the game's main thread did meanwhile: the stutters no other line gave a reason for. vk_replay.cpp status_tick feeds it once a present.
+//
+// No Vulkan: tests/test_frame_notes.py
+#pragma once
+#include <algorithm>
+#include <cstdint>
+
+namespace mkwvk::frame_notes {
+
+constexpr int64_t kFew = 40, kMany = 200;             // (draws in a frame: of a black screen at most; of a place at least)
+constexpr int64_t kLoadNs = 700'000'000;              // (a stretch shorter than this is a cut, not a load)
+constexpr int64_t kWatchNs = 10'000'000'000;          // (how long a new place is watched)
+constexpr int64_t kLongNs = 33'000'000;
+
+struct Loads {
+    int64_t black_from = 0;     // (since when nearly nothing is drawn; 0: it is not so)
+    int64_t arrived = 0;        // (when the place came; 0: none watched)
+    int64_t load_ns = 0, first_ns = 0, longest_ns = 0;
+    int64_t frames = 0, longs = 0;
+    enum What { kNothing, kArrived, kWatched };
+
+    /// A frame came at `now`, `took` after the one before, of so many draws. kArrived: the first of a place (load_ns, first_ns: how long that frame was);
+    /// kWatched: ten seconds of it are over, or another load began in them (longest_ns, longs, frames: the frames after its first)
+    What frame(int64_t now, int64_t took, int64_t draws) {
+        if (draws < kFew) {
+            if (!black_from) black_from = now;
+            if (arrived) return arrived = 0, kWatched;
+            return kNothing;
+        }
+        if (black_from && draws >= kMany) {
+            const int64_t was = now - black_from;
+            black_from = 0;
+            if (was >= kLoadNs) return arrived = now, load_ns = was, first_ns = took, longest_ns = frames = longs = 0, kArrived;
+        }
+        if (!arrived) return kNothing;
+        frames++, longest_ns = std::max(longest_ns, took), longs += took >= kLongNs;
+        if (now - arrived < kWatchNs) return kNothing;
+        return arrived = 0, kWatched;
+    }
+};
+
+/// Whether a frame is one to say something of: long, of a place, and the log not full of them
+struct Longs {
+    int64_t said = 0, all = 0;
+    int64_t most;
+    explicit Longs(int64_t most_lines) : most(most_lines) {}
+    bool frame(int64_t took, int64_t draws) {
+        if (took < kLongNs || draws < kMany) return false;
+        return all++, said < most && ++said;
+    }
+};
+
+}  // namespace mkwvk::frame_notes

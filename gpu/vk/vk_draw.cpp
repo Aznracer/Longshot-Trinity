@@ -11432,6 +11432,19 @@ static inline uint32_t bind_index_at(VkCommandBuffer cmd, const BufferRef& ib, u
     return 0;
 }
 #include "draw_runs.h"   // (v0.8.96: draws in a row)
+/// (v1.2.0, vk_progcache.cpp program_cache_load) Whether the pick being made on this thread stops at p when it comes to it in its program's list: p is being
+/// translated, failed, or answers for what is bound (program_pick and mesh_program_locked, vk_shader.cpp). False where it goes on, or where that is not known
+bool program_pick_decides(const Program& p) {
+    const NvnState* const s = pick_for;
+    if (!s || prog_memo_mode() == 0) return false;
+    if (p.mesh || p.fallback) {   // (the ones made for the other kind of mesh stages are passed over: where one kind is all there is, none is)
+        const bool all_fallback = dev.mesh_fallback, no_fallback = !dev.mesh_fallback && !dev.task_mesh_fallback;
+        if (!(all_fallback ? p.fallback && !p.mesh : no_fallback && p.mesh && !p.fallback)) return false;
+    }
+    if (!p.ready.load(std::memory_order_acquire) || p.failed || p.answers.empty()) return true;   // (its answers are not read while it is being made)
+    const MemoAnswers* const m = memo_answers_of(p);
+    return !m->skip && memo_answers_hold(*s, p, *m, registrations_generation());
+}
 
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE

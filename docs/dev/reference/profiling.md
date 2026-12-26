@@ -102,6 +102,12 @@ Texture step columns `create_ms`, `reuse_ms`, `astc_stage_ms`, `astc_record_ms`,
   (capture late pages, read-backs, recording fences, sparse binds); pacing and the driver blocking in submit or present
   are not in it. It is thread wall time: it can overlap across threads and exceed
   a frame. A low value does not prove the GPU is idle; read it with GPU timestamps, present intervals and CPU profiles.
+- `vk: a load of <s>` marks a place's first frame after a black stretch (fewer than 40 draws a frame for 0.7 s or more) and says how long
+  it took; `vk: the first seconds after that load` sums up the ten seconds from there. `vk: a long frame` is a frame of 33 ms or more in
+  play: the render thread's work and what it went to, and the game's main thread on a core, waiting for one, and blocked
+  ([`frame_notes.h`](../../../gpu/vk/frame_notes.h); at most 400 lines a run).
+- `vk: programs at a first use` counts the kept variants the render thread read itself, and those it left in the file because an earlier one
+  answered (`RX_VK_LOAD_ONE`).
 - The pass-timing block's `by kind` lines group spans by their label's first word. Where task and mesh programs run as
   compute shaders (`vk: mesh shaders:` says the compute path), the work before each fallback draw is kind `fallback`
   (`fallback prog <key>` among the labels), and an indirect mesh draw's argument conversion is kind `meshconv`: neither

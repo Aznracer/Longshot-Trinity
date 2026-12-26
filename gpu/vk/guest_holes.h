@@ -45,6 +45,28 @@ bool data_extents(Seek&& seek, uint64_t off, uint64_t len, Extents& out, size_t 
     return true;
 }
 
+/// (Longshot Trinity v1.2.0, the PS5) The same where the host itself keeps which units of the window have memory: untouched(at) says of the unit that holds
+/// offset `at` that it has none, `unit` bytes each and off the range's place against their boundaries. One with none reads as zero, and a read of it gives it memory
+template <class Untouched>
+void unit_extents(Untouched&& untouched, uint64_t off, uint64_t len, uint64_t unit, Extents& out, size_t max_extents = 1024) {
+    for (uint64_t at = 0; at < len;) {
+        const uint64_t next = std::min(len, ((off + at) / unit + 1) * unit - off);
+        if (untouched(at)) {
+            at = next;
+            continue;
+        }
+        if (!out.empty() && out.back().second == at) {
+            out.back().second = next;
+        } else if (out.size() + 1 >= max_extents) {   // (the rest read whole)
+            out.push_back({at, len});
+            return;
+        } else {
+            out.push_back({at, next});
+        }
+        at = next;
+    }
+}
+
 /// Thread t of n's part of the extents' bytes, taken end to end: bytes t * per .. (t + 1) * per of the data, per the ceiling
 /// of the data over n rounded up to a page. The n parts cover all of it once, however it lies in the range: split by the
 /// range instead, data at one end (the shadow map's 16 MB of its 288) was one thread's to read while the others found none.

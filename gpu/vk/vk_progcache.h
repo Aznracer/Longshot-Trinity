@@ -69,6 +69,7 @@ bool program_cache_payload(const uint8_t* stored, size_t stored_size, uint32_t k
                            const uint8_t** payload, size_t* payload_size);
 /// (shader_mu held) the kept variants of key go to its list, ready, once (keep: borrowed, still on disk for play)
 void program_cache_load(uint64_t key, std::vector<std::unique_ptr<Program>>& variants, bool keep = false);
+bool program_pick_decides(const Program& p);   // (vk_draw.cpp: whether the pick being made on this thread stops at p; false where that is not known)
 /// The kept variants of key read from the file (in: a handle on it, used under mu when given) and made ready, to variants
 void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vector<DiskRecord>& recs,
                         std::vector<std::unique_ptr<Program>>& variants);

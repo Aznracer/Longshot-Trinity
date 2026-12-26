@@ -73,6 +73,7 @@
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
 #include "early_start.h"      // (v0.9.0: a frame's recording begun before the game's signal)
+#include "frame_notes.h"   // (v1.2.0: how long a load was, what a long frame did)
 #include "draw_stretches.h"   // (v0.8.99: how much of a frame other cores could record)
 #include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
@@ -6034,16 +6035,51 @@ void log_frame_stats() {
     }
 }
 
+/// (Longshot Trinity v1.2.0) A load's length and the first ten seconds after it, and each long frame of play with what the threads did in it (frame_notes.h).
+/// The render thread's times are its phases' over the frame, the game's main thread's as the host has them
+void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
+    static frame_notes::Loads loads;
+    static frame_notes::Longs longs(400);
+    static int64_t first_at = 0, l_prof[PROF_COUNT] = {}, l_wait = 0, l_main[3] = {}, l_loads = 0, l_uploads = 0, l_bytes = 0;
+    if (!first_at) first_at = now_ns;
+    int64_t prof[PROF_COUNT], main[3] = {}, up = 0, astc = 0, bytes = 0;
+    std::memcpy(prof, prof_ns, sizeof prof);
+    const int64_t wait = st_wait_ns, read = census.play_loads.load(std::memory_order_relaxed);
+    if (host->main_thread_times) host->main_thread_times(main);
+    texture_stats(&up, &astc, &bytes);
+    const double at = (now_ns - first_at) / 1e9;
+    switch (loads.frame(now_ns, took_ns, draws)) {
+    case frame_notes::Loads::kArrived:
+        logf("vk: a load of %.1f s, at %.0f s: the place's first frame took %.0f ms", loads.load_ns / 1e9, at, loads.first_ns / 1e6);
+        break;
+    case frame_notes::Loads::kWatched:
+        logf("vk: the first seconds after that load: %lld frames, the longest %.0f ms, %lld of 33 ms or more", (long long)loads.frames, loads.longest_ns / 1e6, (long long)loads.longs);
+        break;
+    default: break;
+    }
+    if (longs.frame(took_ns, draws)) {
+        const auto ms = [&](int phase) { return (prof[phase] - l_prof[phase]) / 1e6; };
+        logf("vk: a long frame: %.0f ms, at %.1f s, %lld draws; the render thread: %.0f ms of work (programs %.0f with %lld read, pipelines %.0f, %lld uploads of %.0f MB %.0f, "
+             "memory %.0f), the GPU waited for %.0f; the game's main thread: %.0f on a core, %.0f waiting for one, %.0f blocked",
+             took_ns / 1e6, at, (long long)draws, ms(PROF_SUBMIT) + ms(PROF_PRESENT), ms(PROF_PROGRAM), (long long)(read - l_loads), ms(PROF_PIPE), (long long)(up - l_uploads),
+             (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
+    }
+    std::memcpy(l_prof, prof, sizeof prof), std::memcpy(l_main, main, sizeof main);
+    l_wait = wait, l_loads = read, l_uploads = up, l_bytes = bytes;
+}
+
 /// (longshot) Once a game frame: every 600 a status line (the video memory, DLSS's details while it draws), and every 60
 /// a look at the driver's allowance, warned of once when the use passes it (again only after it was back under)
 void status_tick() {
     namespace sl = status_line;
+    int64_t frame_draws = 0;
     {   // (longshot, RX_VK_TEX_AHEAD: a light frame, one of few draws, lets the next one prepare textures)
         static int64_t l_draws = 0;
         int64_t draws = 0, sk = 0, di = 0, pl = 0;
         draw_stats(&draws, &sk, &di, &pl);
         texture_ahead_frame(draws - l_draws);
         temporal_note_frame(draws - l_draws);   // (and RX_VK_DLSS_PREWARM's)
+        frame_draws = draws - l_draws;
         l_draws = draws;
     }
     static uint64_t frames = 0;
@@ -6051,7 +6087,7 @@ void status_tick() {
     // around it, such as DLSS's feature made again)
     static int64_t last_ns = 0, slowest_ns = 0;
     const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (last_ns) slowest_ns = std::max(slowest_ns, now_ns - last_ns);
+    if (last_ns) slowest_ns = std::max(slowest_ns, now_ns - last_ns), frame_notes_tick(now_ns, now_ns - last_ns, frame_draws);
     // (RX_VK_FRAME_TRACE=1: every frame a line of longshot_frames.csv beside the game, present to present and what the frame did,
     // so that each stutter can be matched to its cause: waits for shaders or pipelines, translation, uploads, the memory sync,
     // pipeline compiles, the GPU behind. RX_VK_FRAME_LOG has the frame times alone)

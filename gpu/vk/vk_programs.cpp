@@ -838,6 +838,8 @@ void programs_census_log(const char* when) {
          n(c.used_codes_differ), n(c.after_16), n(c.after_100), n(c.after_1000), n(c.after_more), n(c.needy), n(c.needy_after_100),
          n(c.needy_in_load), n(c.play_loads), c.play_load_ns.load() / 1e6, n(c.play_pipes_new), n(c.play_from_driver),
          n(c.play_from_start), n(c.play_compiled), (long long)skips, (long long)waits, wait_ms);
+    logf("vk: programs at a first use (%s): %lld kept variants read by the render thread (%.0f ms), %lld left in the file, not needed there (RX_VK_LOAD_ONE)", when, n(c.play_loads),
+         c.play_load_ns.load() / 1e6, n(c.play_left));
     if (!programs_load_at_create()) return;
     double median = 0, p99 = 0, worst = 0;
     {

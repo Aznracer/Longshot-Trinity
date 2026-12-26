@@ -61,7 +61,7 @@ FIXTURE = r'''#include <algorithm>
 typedef uint32_t VkFlags;
 enum VkImageType { VK_IMAGE_TYPE_2D = 1, VK_IMAGE_TYPE_3D = 2 };
 enum VkFormat { VK_FORMAT_D16_UNORM = 124 };
-enum VkImageLayout { VK_IMAGE_LAYOUT_GENERAL = 1 };
+enum VkImageLayout { VK_IMAGE_LAYOUT_GENERAL = 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7 };
 enum : VkFlags { VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_ASPECT_DEPTH_BIT = 2, VK_IMAGE_ASPECT_STENCIL_BIT = 4 };
 #define VK_REMAINING_MIP_LEVELS (~0U)
 #define VK_REMAINING_ARRAY_LAYERS (~0U)
@@ -85,6 +85,7 @@ struct Texture {
     uint32_t width = 4096, height = 8192, nvn_format = 0x37;
 };
 using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+struct UploadLayoutGuard { UploadLayoutGuard(VkCommandBuffer, Texture*, VkImageLayout, bool) {} };
 static bool is_bc(VkFormat) { return false; }
 static bool is_astc(VkFormat) { return false; }
 static bool memory_has_shadow(uint64_t, uint64_t) { return false; }
