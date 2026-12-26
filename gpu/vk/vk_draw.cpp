@@ -6603,6 +6603,9 @@ struct Pushed {
     size_t packed_n = 0, packed_writes = 0;
     uint16_t packed_at[kPackedWrites + 1];
     alignas(32) uint8_t packed[kPackedMost];
+    // (v1.1.0, draw_runs.h) the command buffer a set was bound in last, and of which layout
+    VkCommandBuffer set_cmd = VK_NULL_HANDLE;
+    VkPipelineLayout set_layout = VK_NULL_HANDLE;
 };
 TLS_OBJECT(pushed, std::array<Pushed, 2>)   // [graphics, compute]
 
@@ -6779,6 +6782,7 @@ void pipe_fast_close() { pipe_fast_log("close"); }
 void push_constants_disturbed();
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
+    pushed()[0].set_cmd = pushed()[1].set_cmd = VK_NULL_HANDLE;
     push_constants_disturbed();
 }
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
@@ -6787,6 +6791,42 @@ bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
 bool mesh_args_ready();             // (below: the task programs' firsts)
 extern uint64_t mesh_args_address;
 namespace {
+
+/// A set of a program's layout from the recording's pool, or from another where that is used up; null: none to be had
+VkDescriptorSet pool_set_take(const Program& p) {
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = cur->extra.empty() ? cur->pool : cur->extra.back();
+    if (!ai.descriptorPool) return VK_NULL_HANDLE;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &p.set_layout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(dev.device, &ai, &set) != VK_SUCCESS) {
+        const VkDescriptorPool pool = extra_pool_take();
+        if (!pool) return VK_NULL_HANDLE;
+        ai.descriptorPool = pool;
+        if (vkAllocateDescriptorSets(dev.device, &ai, &set) != VK_SUCCESS) {
+            vkDestroyDescriptorPool(dev.device, pool, nullptr);
+            return VK_NULL_HANDLE;
+        }
+        try {
+            cur->extra.push_back(pool);
+        } catch (const std::exception&) {
+            vkDestroyDescriptorPool(dev.device, pool, nullptr);
+            return VK_NULL_HANDLE;
+        }
+    }
+    return set;
+}
+/// (v1.1.0, draw_runs.h) Such a set filled with these bytes, as the program's template takes them, and bound for draws
+void pool_set_send(VkCommandBuffer cmd, const Program& p, VkDescriptorSet set, VkDescriptorUpdateTemplate tpl, const uint8_t* data, size_t bytes) {
+    if (rec::on()) {
+        call_count(CK_BindDescriptorSets);
+        rec::update_and_bind_descriptor_set(dev.device, set, tpl, cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, bytes, [&](uint8_t* dst) { std::memcpy(dst, data, bytes); });
+    } else {
+        vkUpdateDescriptorSetWithTemplate(dev.device, set, tpl, data);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &set, 0, nullptr);
+    }
+}
 
 bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
 #ifdef TRACY_ENABLE
@@ -6866,27 +6906,9 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
         fine_n[FC_POOL_SETS]++;
         for (const VkWriteDescriptorSet& w : wr.writes) fine_n[FC_POOL_DESCS] += w.descriptorCount;
     }
-    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = cur->extra.empty() ? cur->pool : cur->extra.back();
-    if (!ai.descriptorPool) return false;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &p.set_layout;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if (vkAllocateDescriptorSets(dev.device, &ai, &set) != VK_SUCCESS) {
-        const VkDescriptorPool pool = extra_pool_take();
-        if (!pool) return false;
-        ai.descriptorPool = pool;
-        if (vkAllocateDescriptorSets(dev.device, &ai, &set) != VK_SUCCESS) {
-            vkDestroyDescriptorPool(dev.device, pool, nullptr);
-            return false;
-        }
-        try {
-            cur->extra.push_back(pool);
-        } catch (const std::exception&) {
-            vkDestroyDescriptorPool(dev.device, pool, nullptr);
-            return false;
-        }
-    }
+    const VkDescriptorSet set = pool_set_take(p);
+    if (!set) return false;
+    ps.set_cmd = cmd, ps.set_layout = p.layout;
     cur->pool_sets++;
     for (auto& w : wr.writes) {
         w.dstSet = set;
@@ -11423,9 +11445,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     RunCheck run_check;   // (draw_runs.h)
-    if (DrawRun& run = draw_run(); run.on) {
+    if (RunBook& run = run_book(); run.on) {
         if (draw_run_next(cmd, s, d, run, run_check)) return;
-        run.on = false;
+        run.cur = nullptr;
     }
     static const bool kHasStatsDir = stats_dir() != nullptr;
     if (lean_mode == 1) {
@@ -12470,7 +12492,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         COND_DRAW(vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance));
     }
     st_draws++, ps.draws++;
-    if (!d.indirect && !depth_fb && !prev_depth_fb && !pre_recorded) draw_run_begin(cmd, s, d, p, pe, pl, topo, at, samples, vertex_complete);
+    if (!d.indirect && !depth_fb && !prev_depth_fb && !pre_recorded) draw_run_begin(cmd, s, d, p, pe, pl, topo, at, samples, writes);
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.

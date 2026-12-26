@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.1.0 (a test, not released) | | not measured yet | |
 | v1.0.0 | | 49 to 60 fps, 57.5 on average, half of the time a full 60; 55 in the busiest scenes, 5 more than v0.8.98. Over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard, Kakariko and Kokiri Forest (measured as v0.9.2) | Remote Play: 1440p output, 1080p display |
 | v0.9.1 (a test, not released) | | 55 fps on average, half of the time 58 or more, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko: as v0.9.0 | Remote Play: 1440p output, 1080p display |
 | v0.9.0 (a test, not released) | | 56 fps on average, half of the time 58 or more; 51 to 52 in the busiest scenes, 2 more than v0.8.99 | Remote Play: 1440p output, 1080p display |
@@ -110,6 +111,8 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.1.0:** a test: most of a busy scene's objects take a short way to the graphics chip. Before, only those like the one right before them
+  did, and in Kokiri Forest's heaviest view more than half took the long one
 - **v1.0.0:** 5 fps more in the busiest scenes: each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last
   data. After a warp fewer textures start out blurred, and what is on the screen gets sharp first. A pair of slow frames that came now and then in
   Hyrule Field is gone (from PC Longshot, by Veix). Newer movie libraries. Tried out as v0.8.99 to v0.9.2

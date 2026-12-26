@@ -356,11 +356,15 @@ runs the render thread's side against a small model of a late game.
 
 Most plain draws follow one of the same program in the same pass, and little changes between the two: a uniform buffer, a vertex stream, the index
 buffer, sometimes a texture. `RX_VK_DRAW_RUNS` ([`draw_runs.h`](../../../gpu/vk/draw_runs.h), after Longshot Oberon) sends such a draw a short way:
-it looks up what each descriptor is once per program, compares the state with the last draw's, and binds only what differs. `draw()` begins a run at
-the end of a whole draw, and tries the short way first. Anything it does not know (another pass, a new submission's textures, a stand-in for a
-texture, the frame's tail, a temporal upscaler) goes the whole way.
+it looks up what each descriptor is once per program, compares the state with the last draw's, and binds only what differs. `draw()` keeps how each
+whole draw was made (`DrawRun`: its program, state, pipeline, descriptors and what those were made from) until the pass ends, and tries the short way
+first. A draw like the last one goes on from it. One like an earlier draw of the pass jumps back to what was kept for that one: its pipeline, state,
+constants and all its descriptors are bound again, with what changed since brought up to date by the same code. A program with more descriptors than can be
+pushed gets a set from the recording's pool. A draw may read a target of its pass that it does not write, where `draw_hazards` has nothing to say for it.
+Anything else it does not know (another pass, a new submission's textures, a stand-in for a texture, the frame's tail, a temporal upscaler) goes the
+whole way, and the log says how many went for which reason.
 
-It checks itself: the first 2,000 draws of a kind, the first 16 of a program, and one in 64 after that (later one in 256, then 1,024) go the whole
+It checks itself: the first 2,000 draws of a kind (a jump is a kind of its own), the first 16 of a program, and one in 64 after that (later one in 256, then 1,024) go the whole
 way too, and what the short way would have bound is compared with what was. Three differences turn that kind off, with a line in the log.
 `vk: draws in a row` says how many draws a frame go which way, and why. `tests/test_draw_runs.py` compares it with draws made from nothing.
 

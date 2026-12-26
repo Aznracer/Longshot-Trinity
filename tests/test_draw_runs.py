@@ -1,35 +1,97 @@
-"""gpu/vk/draw_runs.h: a draw the short way binds what a draw made from nothing binds, over random streams of draws, textures, uniform updates, evictions, clears, passes and
-recordings; the comparison it makes of itself finds no difference; and variants with one of its questions left out are caught. No GPU, no game. Also where draw() calls it."""
+"""gpu/vk/draw_runs.h: a draw the short way, like the one before it or back to one kept, binds what a draw made from nothing binds and does to its pass what that one may, over random
+streams of draws, programs, textures, uniform updates, evictions, clears, passes and recordings; the comparison it makes of itself finds no difference; and variants with one of its questions left out are caught. No GPU, no game. Also where draw() calls it."""
 import argparse
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 BROKEN = {
-    "uniform updates": (" && updates == r.updates", ""),
-    "captures": (" && view == r.view", ""),
-    "the submission": ("const bool stands = stamp == r.stamp && updates", "const bool stands = updates"),
-    "the GPU's writes": (" && writes == r.writes", ""),
-    "a stream's address": ("if (stands && v.address == r.vbuf[b].address && v.size == r.vbuf[b].size) continue;", "if (stands) continue;"),
-    "the strides of another state": ("    r.vb_stamp = ~0ull;   // (the strides may be others: every stream looked at)\n", ""),
-    "another program": ("return run_no(kRunProgram);", "run_no(kRunProgram);"),
-    "another pass": ("cmd != r.cmd || st_passes != r.pass) return run_no(kRunPass);", "cmd != r.cmd || st_passes != r.pass) run_no(kRunPass);"),
+    "uniform updates": (" && updates == o.updates", ""),
+    "captures": (" && view == o.view", ""),
+    "the submission": ("return stamp == o.stamp && updates", "return updates"),
+    "the GPU's writes": (" && writes == o.writes", ""),
+    "a stream's address": ("if (stands && v.address == bk.vbuf[b].address && v.size == bk.vbuf[b].size && (uint32_t)s.vstream[b].stride == bk.strides[b]) continue;", "if (stands) continue;"),
+    "the strides of another state": ("if (stands && strides && ", "if (stands && "),
+    "another program": (" && run_prog_same(s, gen, *r);", ";"),
+    "another pass": [("if (cmd != bk.cmd || st_passes != bk.pass || ", "if ("), ("if (buffers < 0 || !ps.open || st_passes != bk.pass) return", "if (buffers < 0) return")],
     "a pipeline bound by others": ("cb.pipeline != r.pipeline || ", ""),
-    "streams bound by others": (" || !cb.vb_valid || pd.cmd", " || pd.cmd"),
-    "dynamic state set by others": (" || !cb.dyn_valid || !cb.vb_valid", " || !cb.vb_valid"),
-    "descriptors pushed by others": ("pd.cmd != cmd || pd.layout != p.layout || pd.packed_n != r.n * 24 ||\n", "\n"),
-    "another state": ("!(restate = run_restate(s, r)))\n        return run_no(kRunState);", "!(restate = run_restate(s, r)))\n        run_no(kRunState);"),
-    "textures registered anew": ("        return run_no(kRunSlots);", "        run_no(kRunSlots);"),
-    "a texture of another type": (" || run_answer(known, h) != run_answer(known, b.handle)) return -1;\n        const VkImageViewType", ") return -1;\n        const VkImageViewType"),
-    "a handle read from memory": ("(r.ask || std::memcmp(s.tex_gen", "(std::memcmp(s.tex_gen"),
-    "a storage buffer's bank": (" && from == b.from && from_size == b.from_size", ""),
+    "streams bound by others": (" || !cb.vb_valid) return run_no(bk, kRunKept);", ") return run_no(bk, kRunKept);"),
+    "dynamic state set by others": ("if (!ps.open || !cb.dyn_valid || ", "if (!ps.open || "),
+    "descriptors pushed by others": ("pd.cmd == cmd && pd.layout == p.layout && pd.packed_n == r.n * 24 :", "true :"),
+    "a set bound by others": (": pd.set_cmd == cmd && pd.set_layout == p.layout;", ": true;"),
+    "another state": ("if (!alike || !run_state_same(state, *r)) {", "if (!alike) {"),
+    "textures registered anew": ("        return run_no(bk, kRunSlots);", "        run_no(bk, kRunSlots);"),
+    "a texture of another type": (" || run_answer(known, h) != run_answer(known, was)) return -1;\n        const VkImageViewType", ") return -1;\n        const VkImageViewType"),
+    "a handle read from memory": ("(sh.from_memory || std::memcmp(s.tex_gen", "(std::memcmp(s.tex_gen"),
+    "what a handle is read through": ("return same(b.through[0], at.addr, at.size) && same(b.through[1], at.from, at.from_size);", "return true;"),
+    "a handle written since": ("if (!stands || !bound || ", "if (!bound || "),
+    "the bank a handle's buffer is in": (" || r.banks[i] != s.ssbo_gen[b.ns]", ""),
+    "a handle not taken": ("return -1;\n        const VkImageViewType", "return run_through(s, b, r, i), -1;\n        const VkImageViewType"),
+    "a storage buffer's bank": (" && from == at.from && from_size == at.from_size", ""),
     "how far a uniform buffer is read": ("uniform_quick(s, *b.st, b.index, &now, b.offset)", "uniform_quick(s, *b.st, b.index, &now, 0)"),
+    "what ends a pass": ("    if (jump && run_hazard(*r, ps)) return run_no(bk, kRunHazard);\n", ""),
+    "all the descriptors of a jump": ("if ((jump || images | buffers) && ", "if ((images | buffers) && "),
+    "the constants of a jump": ("        push_constants(cmd, p, &cached_targets);\n", ""),
+    "the state of a jump": ("    if (jump || restate) {\n", "    if (restate) {\n"),
+    "a way whose texture went": ("        if (known) r->prim = -1;   // (it is not found again)\n", ""),
+    "a set not to be had": ("    if (!set) return false;\n    cur->pool_sets++", "    if (!set) return true;\n    cur->pool_sets++"),
 }
+
+
+# where a texture's handle lies in the state (run_word), against the read it stands for (tex_desc_memo.h): every offset of the bank, every stage
+WORDS = r"""
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+constexpr int kNvnStages = 8;
+struct NvnState { int before[7]; uint64_t tex[kNvnStages][128], samp[kNvnStages][128], img[kNvnStages][32]; };
+namespace Shader { struct TextureDescriptor { uint32_t handle_program = ~0u, cbuf_index = 2, cbuf_offset = 0, size_shift = 3; bool has_secondary = false; uint32_t secondary_cbuf_index = 2,
+    secondary_cbuf_offset = 0, shift_left = 0, secondary_shift_left = 0; bool shift_single_word = false; }; }
+struct RunBuf { static constexpr uint32_t kNoWord = ~0u; };
+%s
+int main() {
+    auto s = std::make_unique<NvnState>();
+    uint64_t n = 1;
+    for (auto* p : {&s->tex[0][0], &s->samp[0][0]}) for (int i = 0; i < kNvnStages * 128; i++) p[i] = n++ << 32 | n * 2654435761u % 0xffffffffu;
+    for (int i = 0; i < kNvnStages * 32; i++) s->img[0][i] = n++ << 32 | n * 2654435761u % 0xffffffffu;
+    int direct = 0;
+    for (int ns = 0; ns < 5; ns++)
+        for (uint32_t off = 0; off < 0xB00; off++)
+            for (int k = 0; k < 3; k++) {
+                Shader::TextureDescriptor t;
+                t.cbuf_offset = off, t.has_secondary = k == 1, t.secondary_cbuf_offset = 0x20, t.secondary_shift_left = 20, t.shift_single_word = k == 2, t.shift_left = k == 2 ? 4 : 0;
+                const uint32_t at = run_word(ns, t);
+                if (at == RunBuf::kNoWord) continue;
+                uint32_t h;
+                std::memcpy(&h, reinterpret_cast<const uint8_t*>(s.get()) + at, 4), direct++;
+                if (at + 4 > sizeof *s || h != c2_handle_of(*s, ns, t, 0)) return printf("stage %%d, offset %%#x: %%#x\n", ns, off, h), 1;
+            }
+    return direct == 5 * (32 + 128 + 128) ? 0 : (printf("%%d words\n", direct), 1);
+}
+"""
+
+
+def words(cxx, d):
+    memo = (ROOT / "gpu/vk/tex_desc_memo.h").read_text(encoding="utf-8")
+    runs = (ROOT / "gpu/vk/draw_runs.h").read_text(encoding="utf-8")
+    cut = [block(memo, "[[gnu::always_inline]] inline uint32_t c2_read_word("), block(memo, "[[gnu::always_inline]] inline uint32_t c2_handle_of("), block(runs, "uint32_t run_word(")]
+    (Path(d) / "words.cpp").write_text(WORDS.replace("%s", "\n".join(cut)).replace("%%", "%"), encoding="utf-8")
+    exe = Path(d) / ("words.exe" if sys.platform == "win32" else "words")
+    subprocess.run([cxx, "-std=c++20", "-O1", "-w", str(Path(d) / "words.cpp"), "-o", str(exe)], check=True)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, "a texture's handle is not where it is looked for: " + r.stdout
 
 
 def main():
@@ -46,27 +108,29 @@ def main():
     whole = draw[draw.index("\nvoid draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {"):]
     whole = whole[:whole.index("\n}\n")]
     assert whole.index("RunCheck run_check;") < whole.index("draw_run_next(cmd, s, d, run, run_check)") < whole.index("Targets at ="), "the short way comes first, its check outlives the draw"
-    assert whole.rstrip().endswith("draw_run_begin(cmd, s, d, p, pe, pl, topo, at, samples, vertex_complete);"), "a run begins with a whole draw's end"
+    assert whole.rstrip().endswith("draw_run_begin(cmd, s, d, p, pe, pl, topo, at, samples, writes);"), "a run begins with a whole draw's end"
     assert "if (!d.indirect && !depth_fb && !prev_depth_fb && !pre_recorded) draw_run_begin(" in whole
 
     def run(d, name, change=None):
         w = Path(d) / name
         w.mkdir()
         t = body
-        if change:
-            assert t.count(change[0]) == 1, "%s: %r is there %d times" % (name, change[0], t.count(change[0]))
-            t = t.replace(*change)
+        for old, new in change if isinstance(change, list) else [change] if change else []:
+            assert t.count(old) == 1, "%s: %r is there %d times" % (name, old, t.count(old))
+            t = t.replace(old, new)
         (w / "draw_runs.h").write_text(t, encoding="utf-8")
         exe = w / ("t.exe" if sys.platform == "win32" else "t")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-w", "-I", str(w), str(ROOT / "tests/draw_runs_test.cpp"), "-o", str(exe)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True, timeout=600)
 
     with tempfile.TemporaryDirectory() as d:
+        words(a.cxx, d)
         r = run(d, "good")
         print(r.stdout[-1500:], end="")
         assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs"
         if not a.quick:
-            missed = [name for i, (name, change) in enumerate(BROKEN.items()) if run(d, "broken%d" % i, change).returncode == 0]
+            with ThreadPoolExecutor(2) as pool:
+                missed = [name for name, r in zip(BROKEN, pool.map(lambda x: run(d, "broken%d" % x[0], x[1]), enumerate(BROKEN.values()))) if r.returncode == 0]
             assert not missed, "not caught: " + ", ".join(missed)
     print("PASS: draws in a row" + ("" if a.quick else ", and %d broken variants caught" % len(BROKEN)))
 
