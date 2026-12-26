@@ -1872,8 +1872,8 @@ static void hos_ps5_reclaim_start(void) {
 
 /* ---- HOS_PS5_CPU=1: the whole process's CPU use every 5 s (every thread, the ones the sampler cannot see too) ----
    (Longshot Trinity v1.3.2) What the heap has in use needs every block of it walked, each arena's lock held for its part (13 to 153 ms for
-   1.3 GiB on a PC, by the size of the blocks), every thread that allocates waiting: most likely the frame of 40 to 60 ms that every ten seconds of a run
-   with this line on had. HOS_PS5_CPU=2: with it */
+   1.3 GiB on a PC, by the size of the blocks), every thread that allocates waiting: a frame of 40 to 60 ms each time, in
+   every run with this line on (v1.3.1: 144 of 220 long frames on its 5.045 s beat). HOS_PS5_CPU=2: with it */
 #include <sys/resource.h>
 static int cpu_meter_heap;   /* (HOS_PS5_CPU=2) */
 static void *cpu_meter(void *unused) {

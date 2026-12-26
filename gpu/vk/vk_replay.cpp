@@ -75,6 +75,7 @@
 #include "early_start.h"      // (v0.9.0: a frame's recording begun before the game's signal)
 #include "frame_notes.h"   // (v1.2.0: how long a load was, what a long frame did)
 #include "occ_trust.h"     // (v1.3.0: when the GPU's occlusion counts are believed)
+#include "occ_words.h"     // (v1.3.3: which conditions are on such a count)
 #include "draw_stretches.h"   // (v0.8.99: how much of a frame other cores could record)
 #include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
@@ -87,6 +88,13 @@ extern std::recursive_mutex menu_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
 extern std::atomic<int64_t> world_drawn_at, wheel_drawn_at;   // (vk_draw.cpp)
+/// (v1.3.3, occ_words.h) The words that hold the counts written here, and the conditions on one of them: read, and not drawn under. RX_VK_COND_COUNTS=0: as any other condition
+OccWords occ_words;   // (the replay thread's)
+int64_t st_cond_counts[2] = {};
+bool cond_on_a_count(uint64_t addr) {
+    static const bool on = env_on_or("RX_VK_COND_COUNTS", 1);
+    return on && cond_gpu_mode() < 2 && occ_words.decides(addr, presents_now);
+}
 /// (Longshot Trinity) whether the render condition at addr has read differently lately: its reading now, against the last one
 /// there; a change starts RX_VK_COND_WINDOW presents (240) in which its draws go by the GPU (cond_gpu_eval). RX_VK_COND_GPU=2: all
 bool cond_wanted_on_gpu(uint64_t addr, bool reading) {
@@ -2574,6 +2582,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (flag_written) guest_cpu_write(c.addr + 8, rec + 1, 8);
             else guest_cpu_write(c.addr, rec, sizeof rec);
             memory_cpu_owned(host->gpu_guest(c.addr), sizeof rec);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
+            if (samples && !flag_written) occ_words.mark(c.addr, presents_now);   // (occ_words.h)
+            else occ_words.forget(c.addr);
             // (longshot) the GPU's count over it once its queries are done (occ_collect); a run whose count is not known is only
             // freed. The slot's report sequence moves on with every report
             occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);
@@ -2877,7 +2887,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 // (v36: and every condition one time in 16 at its address, its GPU result read back and set against the CPU's
                 // reading: an address where they once differ goes by the GPU from then on. A reading that never changes can be
                 // wrong all the same: the clouds still blinked with the CPU's reading steady)
-                if (!always && !r.snapped && cond_gpu_mode() && cond_wanted_on_gpu(r.addr, s.render_enabled) &&
+                // (v1.3.3: a condition on a count that was written here is right as read: occ_words.h)
+                if (!always && !r.snapped && cond_on_a_count(r.addr)) st_cond_counts[0]++, st_cond_counts[1] += !s.render_enabled;
+                else if (!always && !r.snapped && cond_gpu_mode() && cond_wanted_on_gpu(r.addr, s.render_enabled) &&
                     cond_gpu_eval(cmd, s, r.addr, (int)r.mode, s.render_enabled, (uint64_t)std::max<int64_t>(presents_now, 0)))
                     cond_state(s).cpu = s.render_enabled, s.render_enabled = true;
             }
@@ -6085,6 +6097,10 @@ void log_frame_stats() {
             if (light[3] + light[4] + light[5])
                 logf("vk: a frame: render conditions on the GPU (RX_VK_COND_LIGHT): %.1f within their pass and no drain, %.1f after one "
                      "barrier, %.1f with two drains", light[3] / 120.0, light[4] / 120.0, light[5] / 120.0);
+            if (st_cond_counts[0])
+                logf("vk: a frame: render conditions on what is hidden: %.1f, read where they were counted (RX_VK_COND_COUNTS); under %.1f of them nothing was drawn",
+                     st_cond_counts[0] / 120.0, st_cond_counts[1] / 120.0);
+            st_cond_counts[0] = st_cond_counts[1] = 0;
             if (light[0] + light[1] + light[2])
                 logf("vk: a frame: mesh draws by compute (RX_VK_MESH_LIGHT): %.1f within their pass and no drain, %.1f after one barrier, "
                      "%.1f with a drain at each step", light[0] / 120.0, light[1] / 120.0, light[2] / 120.0);

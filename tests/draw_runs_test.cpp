@@ -109,7 +109,7 @@ uint64_t texture_destroy_generation() { return w_destroy; }
 uint64_t sampler_registrations_generation() { return w_samp; }
 uint32_t texture_epoch() { return w_epoch; }
 uint64_t storage_binding_align() { return 16; }
-struct Cur { VkBuffer stream = 5; void* mapped = nullptr; uint64_t used = 0; uint32_t pool_sets = 0, pool_descs[6] = {}; } cur_; Cur* cur = &cur_;
+struct Cur { VkBuffer stream = 5; void* mapped = nullptr; uint64_t used = 0; struct Strm { VkBuffer buffer; void* mapped; uint64_t size; }; std::vector<Strm> streams; size_t si = 0; uint32_t pool_sets = 0, pool_descs[6] = {}; } cur_; Cur* cur = &cur_;
 /// (where a read of an address is bound now: by the submission, and by what was copied since)
 BufferRef place(uint64_t addr, uint64_t n) { return {1000 + (addr >> 30) + (w_stamp << 32), (addr & 0x3fffffff) ^ (g_co_writes << 12 & 0xfff000), n, 0}; }
 bool lies_in_place(uint64_t addr) { return (addr >> 12) % 7 == 3; }
@@ -408,7 +408,24 @@ void change_kind() {
     else if (under(2)) s.blend[0].v[0] ^= 1;
     else s.poly.v[0] ^= 1;
 }
+/// A copy in a stream the recording outgrew is the same as one in the stream it went on in, by their bytes (run_same_range)
+void same_ranges() {
+    uint8_t one[320], two[320], three[64];   // (the bytes past an end are alike too: only the bounds say no)
+    for (int i = 0; i < 320; i++) one[i] = two[i] = three[i & 63] = (uint8_t)((i & 63) * 7);
+    const Cur was = cur_;
+    cur_.streams = {{5, one, 256}, {6, two, 256}, {7, three, 64}}, cur_.si = 1, cur_.stream = 6, cur_.mapped = two, cur_.used = 128;
+    CHECK(run_same_range(5, 32, 64, 6, 32, 64) && run_same_range(6, 32, 64, 5, 32, 64) && run_same_range(5, 200, 32, 5, 200, 32));
+    CHECK(!run_same_range(5, 32, 64, 6, 48, 64) && !run_same_range(5, 32, 64, 6, 32, 32));   // (other bytes; another size)
+    CHECK(!run_same_range(5, 100, 64, 6, 100, 64));    // (past what the stream in use has)
+    CHECK(!run_same_range(5, 256, 64, 6, 0, 64));      // (past the old one's end)
+    CHECK(!run_same_range(5, 0, 32, 9, 0, 32) && !run_same_range(9, 0, 32, 5, 0, 32) && !run_same_range(0, 0, 16, 5, 0, 16));   // (the game's memory: not to be compared)
+    CHECK(!run_same_range(5, 0, 32, 7, 0, 32) && !run_same_range(5, 0, VK_WHOLE_SIZE, 6, 0, VK_WHOLE_SIZE));   // (a stream not come to yet)
+    two[40] ^= 1;
+    CHECK(!run_same_range(5, 32, 64, 6, 32, 64));
+    cur_ = was;
+}
 int main(int, char**) {
+    same_ranges();
     for (uint32_t i = 0; i < 12; i++) {
         for (int variant = 0; variant < 2; variant++) {
             auto p = std::make_unique<Program>();

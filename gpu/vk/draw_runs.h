@@ -498,12 +498,27 @@ struct RunCheck {
     void compare() const;
     ~RunCheck() { if (armed) [[unlikely]] compare(); }
 };
-/// Two bound ranges the same: the same place, or two copies in the recording's stream with the same bytes (one is made anew each time it is asked for)
+/// The bytes [at, at + n) of one of the recording's streams: the one in use, or (v1.3.3) one it outgrew, whose copies stand until its end. null: not a stream's
+const uint8_t* run_stream_bytes(VkBuffer b, VkDeviceSize at, VkDeviceSize n) {
+    if (!cur || !b || n == VK_WHOLE_SIZE) return nullptr;
+    if (b == cur->stream) return at + n <= cur->used ? static_cast<const uint8_t*>(cur->mapped) + at : nullptr;
+    for (size_t i = 0; i < cur->si && i < cur->streams.size(); i++)
+        if (const auto& s = cur->streams[i]; s.buffer == b) return at + n <= s.size ? static_cast<const uint8_t*>(s.mapped) + at : nullptr;
+    return nullptr;
+}
+/// Two bound ranges the same: the same place, or two copies in the recording's streams with the same bytes (one is made anew each time it is asked for)
 bool run_same_range(VkBuffer a, VkDeviceSize ao, VkDeviceSize az, VkBuffer b, VkDeviceSize bo, VkDeviceSize bz) {
     if (az != bz) return false;
     if (a == b && ao == bo) return true;
-    if (a != b || !cur || a != cur->stream || az == VK_WHOLE_SIZE || ao + az > cur->used || bo + az > cur->used) return false;
-    return !std::memcmp(static_cast<const uint8_t*>(cur->mapped) + ao, static_cast<const uint8_t*>(cur->mapped) + bo, az);
+    const uint8_t* const x = run_stream_bytes(a, ao, az);
+    const uint8_t* const y = x ? run_stream_bytes(b, bo, bz) : nullptr;
+    return x && y && !std::memcmp(x, y, az);
+}
+/// Where a range lies, for the line that says two differ
+const char* run_where(VkBuffer b, VkDeviceSize at, VkDeviceSize n, char (&out)[96]) {
+    const char* const in = !b ? "nothing" : cur && b == cur->stream ? "the recording's copy" : run_stream_bytes(b, at, 0) ? "a copy in a stream it outgrew" : "the game's memory";
+    snprintf(out, sizeof out, "%s at %#llx (%lld bytes)", in, (unsigned long long)at, n == VK_WHOLE_SIZE ? -1ll : (long long)n);
+    return out;
 }
 /// The descriptors the whole way has just bound, as the program's template takes them; null: not known
 const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
@@ -530,6 +545,7 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
     alignas(32) uint8_t space[RunShape::kMost * 24];
     const uint8_t* const whole = what ? nullptr : run_whole_packed(*p, n, space);
     uint32_t at = 0;
+    char where[2][96] = {"", ""};
     if (what) {
     } else if (!ps.open || st_passes != which_pass || ps.draws != draws + 1) what = "its pass";
     else if (bk.whole_entry != entry) what = "its pipeline";
@@ -537,7 +553,10 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
     else if (!cb.dyn_valid || (!restated && !jump && std::memcmp(&cb.dyn, &dyn, sizeof dyn))) what = "its dynamic state";
     else if (!jump && p->uses_push && (!cb.push_valid || std::memcmp(cb.push_data, push, sizeof push))) what = "its push constants";
     else if (!whole) what = "how many descriptors it has";
-    else if (indexed && (cb.ib.type != (uint32_t)itype || (VkBuffer)(uintptr_t)cb.ib.buffer != ib.buffer)) what = "its indices";
+    else if (indexed && (cb.ib.type != (uint32_t)itype || ((VkBuffer)(uintptr_t)cb.ib.buffer != ib.buffer && !(run_stream_bytes((VkBuffer)(uintptr_t)cb.ib.buffer, 0, 0) && run_stream_bytes(ib.buffer, 0, 0))))) {
+        what = "its indices";
+        run_where(ib.buffer, ib.offset, ib_bytes, where[0]), run_where((VkBuffer)(uintptr_t)cb.ib.buffer, 0, 0, where[1]);
+    }
     for (uint32_t i = 0; i < n && !what; i++) {
         if (textures >> i & 1) {   // (a sampler, a view, a layout, and four bytes of nothing)
             if (std::memcmp(packed + i * 24, whole + i * 24, 20)) what = "a texture", at = i;
@@ -545,7 +564,10 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
         }
         VkDescriptorBufferInfo a, b;
         std::memcpy(&a, packed + i * 24, 24), std::memcpy(&b, whole + i * 24, 24);
-        if (!run_same_range(a.buffer, a.offset, a.range, b.buffer, b.offset, b.range)) what = "a buffer", at = i;
+        if (!run_same_range(a.buffer, a.offset, a.range, b.buffer, b.offset, b.range)) {
+            what = "a buffer", at = i;
+            run_where(a.buffer, a.offset, a.range, where[0]), run_where(b.buffer, b.offset, b.range, where[1]);
+        }
     }
     for (uint32_t i = 0; i < 16 && !what; i++)
         if (vb.s[i] != cb.vb.s[i] || !run_same_range(vb.b[i], vb.o[i], vb.z[i], cb.vb.b[i], cb.vb.o[i], cb.vb.z[i])) what = "a vertex stream", at = i;
@@ -556,9 +578,10 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
         return;
     }
     run_st.broken[kind] = ++run_st.differ[kind] >= 3;
-    logf("vk: draws in a row: after %lld equal ones, a draw of program %016llx%s%s%s%s would have differed the short way in %s (%u of %u)%s", (long long)run_st.all_equal[kind],
+    logf("vk: draws in a row: after %lld equal ones, a draw of program %016llx%s%s%s%s would have differed the short way in %s (%u of %u)%s%s%s%s%s", (long long)run_st.all_equal[kind],
          (unsigned long long)p->key, moved ? " with textures of its own" : "", restated ? " in another state" : "", jump ? " back to a way kept" : "",
          of == kRunSets ? " with a set" : of == kRunReads ? " that reads a target" : "", what, at, n,
+         where[0][0] ? ": " : "", where[0], where[0][0] ? ", the whole way " : "", where[1],
          run_st.broken[kind] ? ": the third; every draw of its kind goes the whole way from here on" : "");
 }
 

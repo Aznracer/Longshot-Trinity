@@ -43,6 +43,9 @@ BROKEN = {
     "the constants of a jump": ("        push_constants(cmd, p, &cached_targets);\n", ""),
     "the state of a jump": ("    if (jump || restate) {\n", "    if (restate) {\n"),
     "a way whose texture went": ("        if (known) r->prim = -1;   // (it is not found again)\n", ""),
+    "copies in two streams taken unseen": ("return x && y && !std::memcmp(x, y, az);", "return x && y;"),
+    "past a stream's end": ("return at + n <= s.size ? static_cast<const uint8_t*>(s.mapped) + at : nullptr;", "return static_cast<const uint8_t*>(s.mapped) + at;"),
+    "a stream not come to yet": ("i < cur->si && i < cur->streams.size()", "i < cur->streams.size()"),
     "a set not to be had": ("    if (!set) return false;\n    cur->pool_sets++", "    if (!set) return true;\n    cur->pool_sets++"),
 }
 
