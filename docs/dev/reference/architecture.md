@@ -397,6 +397,15 @@ in that room, and each warp then ran short: the governor (`RX_VK_TEX_GOV`) had t
 seconds later. So the area behind goes before the new one comes: in a load's black frames, or as soon as the new area shows by its textures, when
 less than `RX_VK_LOAD_ROOM_MB` (2560) is free.
 
+One image of the area behind did not go: the far shadows' 12288 x 12288 depth, 288 MB. The GPU drew it, so its image is its only copy, and such a one stays for
+600 presents unused. Every map but Hyrule Field draws it anew as it loads; Hyrule Field never touches it, and its textures came in while the 288 MB lay there. The
+free memory does not tell a new map from a cutscene on the same one, so the game's own name of the map does ([`map_left.h`](../../../gpu/vk/map_left.h)): once it
+is another, an image of 256 MB or more last used before that goes (`RX_VK_MAP_LEFT=0`: it stays).
+
+The governor makes a texture small by where the free memory will be: a second ahead, 300 ms ahead from half way between its lines up (`RX_VK_TEX_GOV_FAR_MB`). A
+warp's fall of 1.5 GB a second lasts half a second, so the longer look saw the floor where the memory never went: 17 of the 33 times the textures went small in three
+runs. The longer look now has what nothing uses let go first.
+
 What the renderer may hold in all (`HOS_PS5_RENDER_MB`, 2560) is under what it holds in play, on purpose: "VRAM critical" in the log is its usual
 state there. It keeps drawn textures the game has left for 600 presents, not 3,600, and has the textures' blocks compacted every 120 presents. With
 4,608 MB allowed (v0.8.96 and v0.8.97) 400 MB more of old render targets stayed, a third of the compactions ran, and 550 to 780 MiB were left free

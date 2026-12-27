@@ -43,6 +43,19 @@ constexpr bool whole(unsigned long long mib, long long fall) { return step(Gov{0
 static_assert(whole(1151, 846) && whole(1328, 1000) && whole(1352, 904) && whole(1955, 1555) && whole(1905, 1578) && whole(1078, 642), "v1.0.0: a warp with over 1,000 MiB free keeps its textures whole");
 static_assert(step(Gov{0, 0}, 999 * M, 846 * MS, 5000, W).level == 3 && step(Gov{0, 0}, 869 * M, 559 * MS, 5000, W).level == 3, "v1.0.0: under it a second ahead, as before");
 static_assert(step(Gov{0, 0}, 1000 * M, 1900 * MS, 5000, W).level == 3 && step(Gov{0, 0}, 1050 * M, 1300 * MS, 5000, W).level == 1, "v1.0.0: and what gets there in 300 ms is answered at once");
+// v1.4.3: 300 ms ahead from half way between the lines up, and what nothing uses asked for by the second's look. The PS5's lines (longshot_env.txt)
+constexpr Lines P{500 * M, 800 * M, 192 * M, 1000, 8, 1104 * M, 1, 300, 650 * M}, O{500 * M, 800 * M, 192 * M, 1000, 8, 1104 * M, 1, 300};
+constexpr bool freed(unsigned long long mib, long long fall) {   // (went small, now what is unused goes instead)
+    return step(Gov{0, 0}, mib * M, fall * MS, 5000, P).level == 0 && step(Gov{0, 0}, mib * M, fall * MS, 5000, O).level > 0 && make_room(mib * M, fall * MS, P);
+}
+static_assert(freed(785, 711) && freed(718, 274) && freed(746, 502) && freed(781, 626) && freed(681, 434) && freed(750, 490) && freed(779, 577), "v1.4.3: what three runs said in play");
+static_assert(step(Gov{0, 0}, 875 * M, 1526 * MS, 5000, P).level == 1 && step(Gov{0, 0}, (875 + 288) * M, 1526 * MS, 5000, P).level == 0 &&
+              step(Gov{0, 0}, 755 * M, 1558 * MS, 5000, P).level == 3 && step(Gov{0, 0}, (755 + 288) * M, 1558 * MS, 5000, P).level == 0,
+              "v1.4.3: a warp into Hyrule Field, and the same with the map before's shadows gone (map_left.h)");
+static_assert(step(Gov{0, 0}, 649 * M, 400 * MS, 5000, P).level == 3 && step(Gov{0, 0}, 600 * M, 50 * MS, 5000, P).level == 0 && step(Gov{0, 0}, 260 * M, 0, 5000, P).level == 4,
+              "v1.4.3: under it a second ahead, as before");
+static_assert(!make_room(1500 * M, 900 * MS, P) && !make_room(700 * M, -400 * MS, P) && make_room(499 * M, 0, P) && make_room(900 * M, 5000 * MS, P), "v1.4.3: nothing asked for with room to spare");
+static_assert(step(Gov{0, 0}, 799 * M, 400 * MS, 5000, O).level == 1 && step(Gov{0, 0}, 800 * M, 400 * MS, 5000, O).level == 0, "with no line of its own the look changes at the high line");
 static_assert(cap_of(0) == 0 && cap_of(1) == 512 && cap_of(2) == 256 && cap_of(3) == 128 && cap_of(4) == 32, "the levels' caps");
 static_assert(larger(256, 128) && larger(0, 512) && !larger(128, 128) && !larger(128, 256) && !larger(0, 0), "made again larger only above the cap it was made under");
 static_assert(smaller(128, 0, 4 * M, 1) && smaller(128, 512, 1 * M, 1) && smaller(32, 128, 80 * 1024, 1), "a larger one is made again under the cap");

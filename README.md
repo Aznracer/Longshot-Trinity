@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.4.3 (a test, not released) | | not measured yet | |
 | v1.4.2 (a test, not released) | | not measured yet | |
 | v1.4.1 (a test, not released) | | never ran: it did not build | |
 | v1.4.0 (a test, not released) | | never ran: it did not build | |
@@ -119,6 +120,9 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.3:** a test: new areas come in at full texture quality more often. A 288 MB shadow image of the area you left stayed for ten seconds after a warp to Hyrule Field, and
+  the new area's textures were made small to save memory. It now goes as soon as you are on the new map. And a short dip in free memory clears what nothing uses, where it made
+  textures small before.
 - **v1.4.2:** a test: the first that builds with what v1.4.0 and v1.4.1 brought. And fewer single slow frames: the game's memory was opened to the graphics chip again and
   again, some 3,500 times in 13 minutes of play, up to 67 ms of one frame as a menu closed, though it is open from the start. That is no longer done. The clean-up
   of unused memory every ten seconds steps aside for a frame that waits, and a shadow map read before it is drawn costs less

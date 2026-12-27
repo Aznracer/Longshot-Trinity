@@ -35,11 +35,13 @@ struct Lines {
     long long far_ms = 0;          // (v1.0.0: and from `high` free on, in ms; 0: the same. A warp takes 1 to 2 GB in a second or two and then nothing more: at 1,151 to
                                    // 1,955 MiB free the fall of its first moment, a second ahead, was danger, and the new area's textures were made at 128 texels
                                    // for the second that followed. The free memory is read every 100 ms: under `high` the longer look is back at the next reading)
+    unsigned long long far_from = 0;   // (v1.4.3: and from this much free on, not `high`; 0: `high`. 17 of the 33 times the textures went small in three runs
+                                       // (v1.0.0, v1.3.1, v1.3.3) it was the second's look alone, with 650 to 1,000 MiB free, at a fall that ended within that second)
 };
 constexpr unsigned cap_of(unsigned level) { return level == 0 ? 0u : level == 1 ? 512u : level == 2 ? 256u : level == 3 ? 128u : 32u; }
 /// The governor's next state: room bytes free, falling by `fall` bytes a second (negative: coming back), at now_ms
 constexpr Gov step(Gov g, unsigned long long room, long long fall, long long now_ms, Lines l) {
-    const unsigned long long look_ms = l.far_ms > 0 && room >= l.high ? (unsigned long long)l.far_ms : (unsigned long long)l.ahead_s * 1000;
+    const unsigned long long look_ms = l.far_ms > 0 && room >= (l.far_from ? l.far_from : l.high) ? (unsigned long long)l.far_ms : (unsigned long long)l.ahead_s * 1000;
     const unsigned long long drop = fall > 0 ? (unsigned long long)fall * look_ms / 1000 : 0;
     const unsigned long long ahead = room > drop ? room - drop : 0;   // (where it will be in kAheadS seconds)
     const unsigned long long span = l.low > l.floor ? l.low - l.floor : 0;
@@ -55,6 +57,11 @@ constexpr Gov step(Gov g, unsigned long long room, long long fall, long long now
         now_ms - g.since_ms >= l.up_ms)
         return Gov{l.full && room >= l.full ? 0u : g.level - 1, now_ms};
     return g;
+}
+/// (v1.4.3) Whether what nothing uses is to go now: under the line, or there within the longer look. The textures' size follows only by step()
+constexpr bool make_room(unsigned long long room, long long fall, Lines l) {
+    const unsigned long long drop = fall > 0 ? (unsigned long long)fall * (unsigned long long)l.ahead_s : 0;
+    return room < l.low || room - (drop < room ? drop : room) < l.low;
 }
 /// Whether one made under the cap `made` is made again now that the cap is `now` (0: none)
 constexpr bool larger(unsigned now, unsigned made) { return made && (!now || now > made); }

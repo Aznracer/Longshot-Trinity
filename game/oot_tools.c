@@ -310,6 +310,10 @@ static void oot_inventory_refresh(Ctx *c, int64_t now) {
                      game_flag_bool(game_flags_mgr(), 0xcea220d3u, &child) ? (child ? "child" : "adult") : "age not known");
             if (strcmp(line, logged)) {
                 hos_log("map: %s", line), snprintf(logged, sizeof logged, "%s", line);
+#ifdef __PROSPERO__   /* (the renderer lets go of what only the map before used: gpu/vk/map_left.h) */
+                void rx_vk_map(const char *map);
+                rx_vk_map(map);
+#endif
                 AcquireSRWLockExclusive(&map_lock);   /* (the performance summary's map: hos_perf_info) */
                 snprintf(map_now, sizeof map_now, "%s", line);
                 ReleaseSRWLockExclusive(&map_lock);

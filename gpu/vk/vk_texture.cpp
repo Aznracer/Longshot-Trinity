@@ -96,6 +96,7 @@
 #include "cxx_escape.h"   // (fork_join: a helper that cannot be started at the commit limit leaves its part to the caller)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 #include "tex_restore.h"   // (PS5: which of the textures made small come back first)
+#include "map_left.h"   // (PS5: a large image of the map before, RX_VK_MAP_LEFT)
 #include "tex_gov.h"   // (PS5: the textures' governor, RX_VK_TEX_GOV)
 #include "fast_release.h"  // (PS5: the release while free memory runs out, v0.8.71)
 #include "room_ahead.h"    // (PS5: the free memory looked at before an image is made)
@@ -148,6 +149,20 @@ extern "C" void rx_vk_memory_short(void) {
     static const bool on = [] { const char* e = getenv("RX_VK_SHORT_RELEASE"); return !e || atoi(e) != 0; }();
     if (on) ps5_short_asked.store(true, std::memory_order_relaxed);
 }
+// (v1.4.3, map_left.h) the game's name of the map Link is in, told when it is another (game/oot_tools.c). RX_VK_MAP_LEFT=0: not heard
+static std::atomic<uint32_t> map_told{0};         // (how often; 0: the first map after the title has nothing behind it)
+static std::atomic<uint32_t> map_wait{0};
+extern "C" void rx_vk_map(const char* map) {
+    static std::mutex mu;
+    static char was[80];
+    std::lock_guard<std::mutex> lk(mu);
+    if (!map || !map_left::other(map, was)) return;
+    const bool first = !was[0];
+    snprintf(was, sizeof was, "%s", map);
+    if (first || !map[0]) return;
+    map_wait.store((uint32_t)map_left::wait(map), std::memory_order_relaxed);
+    map_told.fetch_add(1, std::memory_order_release);
+}
 // (tex_gov.h, RX_VK_TEX_GOV=1) the governor's state: the memory free is read at most every 100 ms and its fall is taken
 // over the last second (ten readings back: over 100 ms the game's own taking and giving back reads as 600 MiB/s)
 static bool ps5_gov_on() {
@@ -186,6 +201,8 @@ static uint32_t ps5_gov_cap() {
         l.ahead_s = ah && *ah ? std::max(0ll, atoll(ah)) : 1;
         const char* fa = getenv("RX_VK_TEX_GOV_FAR_MS");   // (v1.0.0: from the high line up; 0: as below it)
         l.far_ms = fa && *fa ? std::max(0ll, atoll(fa)) : 300;
+        const char* ff = getenv("RX_VK_TEX_GOV_FAR_MB");   // (v1.4.3: from half way between the lines; the high line's own size: as before)
+        l.far_from = ff && *ff ? (uint64_t)std::max(1ll, atoll(ff)) << 20 : (l.low + l.high) / 2;
         logf("vk: textures' governor (RX_VK_TEX_GOV): own size above %llu MiB free, back up from %llu (a level each %lld ms, "
              "straight to its own size from %llu), the floor at %llu",
              (unsigned long long)(l.low >> 20), (unsigned long long)(l.high >> 20), l.up_ms, (unsigned long long)(l.full >> 20),
@@ -205,7 +222,8 @@ static uint32_t ps5_gov_cap() {
     ps5_gov_fall.store(fall, std::memory_order_relaxed);
     const tex_gov::Gov was = g;
     g = tex_gov::step(g, room, fall, now, lines);
-    if (g.level >= 3 && was.level < 3) rx_vk_memory_short();   // (danger ahead: the textures not in use go now, v0.8.60)
+    // (danger ahead: the textures not in use go now, v0.8.60; v1.4.3: as soon as the longer look has it under the line, before any is made small for it)
+    if ((g.level >= 3 && was.level < 3) || (g.level < 3 && tex_gov::make_room(room, fall, lines))) rx_vk_memory_short();
     if (g.level != was.level) {
         static uint64_t changes;
         if (++changes <= 40 || changes % 50 == 0)
@@ -8304,10 +8322,19 @@ void texture_frame(uint64_t completed) {
     if (fast_line && ps5_gov_on()) (void)ps5_gov_cap();   // (the fall read again, every 100 ms at most)
     const bool fast = fast_line && fast_release::wanted(hos_ps5_direct_room(), ps5_gov_fall.load(std::memory_order_relaxed), fast_line);
     const bool fast_now = fast && frame_no > 60 && fast_release::due(frame_no, short_at, true);
+    // (v1.4.3, map_left.h) a pass once Link is on another map, for the large image the map before drew
+    static const bool map_left_on = [] { const char* e = getenv("RX_VK_MAP_LEFT"); return !e || atoi(e) != 0; }();
+    static uint32_t map_heard = 0;
+    static uint64_t map_at = 0, map_due = 0;
+    if (const uint32_t told = map_told.load(std::memory_order_acquire); told != map_heard)
+        map_heard = told, map_at = frame_no, map_due = map_left_on ? frame_no + map_wait.load(std::memory_order_relaxed) : 0;
+    const bool map_now = map_due && frame_no >= map_due;
+    if (map_now) map_due = 0;
 #else
-    constexpr bool fast_now = false;
+    constexpr bool fast_now = false, map_now = false;
+    constexpr uint64_t map_at = 0;
 #endif
-    if (!dead_targets::pass_due(frame_no) && !fast_now) {
+    if (!dead_targets::pass_due(frame_no) && !fast_now && !map_now) {
         // (longshot) the dead transient targets on the presents between the passes (dead_targets.h)
         static const bool evicting = !env_on("RX_VK_NO_EVICT");
         if (dead_targets::sweep_due(frame_no, dead_every_presents(), evicting)) dead_targets_sweep(completed);
@@ -8824,7 +8851,7 @@ void texture_frame(uint64_t completed) {
     // chosen in 0.2 (RTX 5070, Ryzen 7 9800X3D). This pass itself runs at every tenth present only (dead_targets.h): on the
     // presents between, dead_targets_sweep above lets them go
     static const uint64_t dead_every = dead_every_presents();
-    if (no_evict || (sweep && frame_no % dead_every)) return;
+    if (no_evict || (sweep && frame_no % dead_every && !map_now)) return;
     std::vector<std::pair<uint64_t, Texture*>> order;
     order.reserve(textures.size());
     for (auto& kv : textures) order.push_back({__atomic_load_n(&kv.second->last_frame, __ATOMIC_RELAXED), kv.second.get()});
@@ -9016,7 +9043,21 @@ void texture_frame(uint64_t completed) {
             if (frame_no - last < need_unused && !shifted) continue;
             if (shifted || drawn_over(tex)) hold_dead += tex->bytes + tex->pad;
         }
+    Texture* left_behind = nullptr;   // (v1.4.3, map_left.h: the map before's; the largest where there are more, the others wait as before)
+    if (map_now)
+        for (auto& [last, tex] : order)
+            if (tex->gpu_written && !tex->sparse && !tex->retiring && tex->last_value <= completed && map_left::behind(tex->bytes, last, map_at) &&
+                (!left_behind || tex->bytes > left_behind->bytes))
+                left_behind = tex;
+    if (left_behind) {
+        logf("vk: another map: #%u %#llx %ux%u NVN %#x (%llu MB) of the one before let go, unused for %llu presents (RX_VK_MAP_LEFT)", left_behind->id,
+             (unsigned long long)left_behind->gpu, left_behind->width, left_behind->height, left_behind->nvn_format, (unsigned long long)(left_behind->bytes >> 20),
+             (unsigned long long)(frame_no - left_behind->last_frame));
+        evict.push_back({left_behind, false, false, false});
+        pending_bytes += left_behind->bytes + left_behind->pad;
+    }
     for (auto& [last, tex] : order) {
+        if (tex == left_behind) continue;
         // (total_bytes can have drifted below the textures' sum (destroy_later clamps it): the chosen ones' bytes past it mean the
         // budget is met, not a wrapped difference that never is)
         if (!area_from && !sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))

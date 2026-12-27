@@ -54,7 +54,7 @@ def main():
     tex = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
     frame = tex[tex.index("void texture_frame(uint64_t completed) {"):]
     asked = frame.index("const bool fast_now = fast && frame_no > 60 && fast_release::due(frame_no, short_at, true);")
-    gate = frame.index("if (!dead_targets::pass_due(frame_no) && !fast_now) {")
+    gate = frame.index("if (!dead_targets::pass_due(frame_no) && !fast_now && !map_now) {")
     if not asked < gate < frame.index("load_now || fast_now ||"):
         raise SystemExit("FAIL: the release waits for the pass of every tenth present")
     if frame[:gate].count("ps5_gov_cap()") != 1:
