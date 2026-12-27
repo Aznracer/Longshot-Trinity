@@ -164,6 +164,7 @@ struct Device {
     // (longshot) present_image's frame slots while frame generation runs, as create_swapchain made the chain for frame
     // generation's sets (present_slots_for: 3, or a slot per frame of two sets where the chain is made for two)
     std::atomic<uint32_t> swap_slots{3};
+    bool swap_storage = false;             // (Longshot Trinity v1.5.0) a compute shader may write the swapchain's images through swap_views (framegen_present_hdr)
     std::vector<VkImageView> swap_views;   // (longshot) a view of each, for Dear ImGui's overlays (VK_NULL_HANDLE: none)
     VkFormat swap_view_format = VK_FORMAT_UNDEFINED;   // (their format: the UNORM one of an sRGB swapchain when it can be)
     bool swap_mutable = false;   // (VK_KHR_swapchain_mutable_format: an sRGB swapchain's images viewed as UNORM)

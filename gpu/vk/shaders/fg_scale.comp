@@ -3,10 +3,19 @@
 // stretched over the picture's pixels one window pixel covers when the picture is the larger), then
 // a contrast-adaptive sharpen in the manner of AMD FidelityFX RCAS that cannot go past the light around the pixel, so it adds no halos,
 // no clipping and no flashes
+#ifdef FG_SCALE_HDR
+#extension GL_GOOGLE_include_directive : require
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
 // (FG_SCALE_PQ, compiled into fg_scale_pq_comp_spv.h: the game's own HDR10 picture (Native HDR, PQ codes) into RGB10A2, which
 // keeps the codes' 10 bits; vk_framegen.cpp framegen_scale's pq)
+// (FG_SCALE_HDR, compiled into fg_scale_hdr_comp_spv.h: Longshot Trinity v1.5.0, the picture scaled, sharpened and expanded to HDR10 (hdr_expand.glsl) in one step
+// and written into the screen's own image; vk_framegen.cpp framegen_present_hdr. No menu sides and no split there)
+#ifdef FG_SCALE_HDR
+layout(binding = 1, rgb10_a2) uniform writeonly image2D dst;
+const float kSteps = 255.0;
+#else
 #ifdef FG_SCALE_PQ
 layout(binding = 1, rgb10_a2) uniform writeonly image2D dst;
 const float kSteps = 1023.0;   // (the destination's steps: the dither below)
@@ -14,11 +23,20 @@ const float kSteps = 1023.0;   // (the destination's steps: the dither below)
 layout(binding = 1, rgba8) uniform writeonly image2D dst;
 const float kSteps = 255.0;
 #endif
+#endif
 // (and ultrawide's menus: while a menu shows, the picture's sides outside the middle 16:9, x0..x1 of its width, out of focus
 // (side 1) or black (side 2), with a short soft edge; vk_framegen.cpp wide_sides. Side 3: this dispatch makes the picture at
 // 1/8 for side 1's blur instead, into dst; side 1 then reads it as small)
 layout(binding = 2) uniform sampler2D small;
-layout(push_constant) uniform P { int mode; float sharp; float x0; float x1; int side; int crop_x; int crop_y; int crop_w; int crop_h; } pc;
+layout(push_constant) uniform P { int mode; float sharp; float x0; float x1; int side; int crop_x; int crop_y; int crop_w; int crop_h;
+#ifdef FG_SCALE_HDR
+    float white; float peak; float knee; float contrast; } pc;   // (hdr_encode.comp's, by their names)
+#include "hdr_expand.glsl"
+#define SHOWN(c) hdr_expanded(c)
+#else
+} pc;
+#define SHOWN(c) c
+#endif
 // (the filter: 0 linear, 1 Catmull-Rom, 2 Lanczos 2, 3 FSR 1; and mode's bit 8, RX_VK_UPSCALE_SPLIT: it and Sharpness on the left
 // half only, the plain linear copy on the right, a white line between)
 int filter_mode() { return pc.mode & 255; }
@@ -233,5 +251,5 @@ void main() {
         c = sharpen(c, n, s, w, r, pc.sharp);
     }
     if (outside > 0.0) c = mix(c, pc.side == 2 ? vec3(0.0) : side_fill(uv) + dither(g), outside);
-    imageStore(dst, g, vec4(c, 1.0));
+    imageStore(dst, g, vec4(SHOWN(c), 1.0));
 }

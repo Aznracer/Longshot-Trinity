@@ -446,6 +446,21 @@ What cannot be worked out is tried, in play and in turn, there and back, so that
 and logs the render thread's time for a draw under each; [`network_trial.h`](../../../gpu/vk/network_trial.h) (`RX_VK_NETWORK_TRIAL`) times the game's upscaler two ways and compares
 pictures made both ways.
 
+### The picture to the screen
+
+An SDR picture went to an HDR10 screen in three steps, each over the whole screen: scaled and sharpened into an RGBA8 image (`fg_scale.comp`), expanded to HDR10 into an RGB10A2 one
+(`hdr_encode.comp`), copied into the screen's. At 4K that is 33 MB written or read again five times for a picture shown, and with frame generation at 120 Hz two are shown for a frame of the game. The
+passes' timing does not hold it, since the present has a command buffer of its own; `vk: frame overlap` had it as idle time, 1.0 to 1.7 ms a frame.
+
+`framegen_present_hdr` (v1.5.0, `RX_VK_PRESENT_ONE`) does it in one: `fg_scale.comp` compiled with `FG_SCALE_HDR` scales, sharpens, expands ([`hdr_expand.glsl`](../../../gpu/vk/shaders/hdr_expand.glsl),
+`hdr_encode.comp`'s own words) and stores into the swapchain's image, which the console's driver makes in the same tiles with storage usage or without. The menu's overlays are drawn over it as
+before. The game's own HDR picture, black bars, the colour vision correction, ultrawide's menu sides, the split view and a CRT filter keep the three steps, and so does a swapchain that is
+refused with storage usage. `tests/test_present_one.py` runs both ways on a software Vulkan device: with the picture between the steps kept in floats they are the same to 1 of 1,023 steps;
+what differs from the three steps as they were is their 8 bits in between, up to 38 steps in the darkest tones.
+
+[`end_times.h`](../../../gpu/vk/end_times.h) (`RX_VK_END_TIMES`, on in a test build) times frame generation and each picture's way to the screen all the time, by two time stamps each, and tries the
+two ways in turn for 8 s.
+
 ### The game's upscaler, two sums at a time
 
 The game's own upscaler is a network: program `9dc98871eb7fc101` over the whole 2560x1440, 3.0 to 3.1 ms of every frame on a PS5 Pro, the longest single piece of it. Most of

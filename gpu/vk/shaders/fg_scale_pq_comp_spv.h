@@ -1,4 +1,4 @@
-// fg_scale.comp sha256 54eb2af64eed0ae836bb375f11827c2ed1d513123ed6ea2ae141fb2a5403b3e2 (tests/test_fg_scale_sharpen.py --write: glslangValidator -V --target-env vulkan1.2 -DFG_SCALE_PQ --vn FG_SCALE_PQ_COMP_SPV)
+// fg_scale.comp sha256 354450aa022ed9d90e925d15ce1459d81913a5654c188041705e7266587717da (tests/test_fg_scale_sharpen.py --write: glslangValidator -V --target-env vulkan1.2 -DFG_SCALE_PQ --vn FG_SCALE_PQ_COMP_SPV)
 	// 1115.1.0
 	 #pragma once
 const uint32_t FG_SCALE_PQ_COMP_SPV[] = {

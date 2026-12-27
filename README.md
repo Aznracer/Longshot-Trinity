@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.5.0 (a test, not released) | | not measured yet | |
 | v1.4.9 (a test, not released) | | not measured yet | |
 | v1.4.8 (a test, not released) | 59 fps on average, 52 to 57 riding Epona where the most is in view | 59.4 fps on average over all places, at 55 or more for 97% of the time: 60 in the Sacred Grove and Kokiri Forest, 59 in the Graveyard and Kakariko. A full 60 in Kokiri Forest's heaviest view | TV: 1440p output, 4K display |
 | v1.4.7 (a test, not released) | | stopped with an error on arriving at Lake Hylia: fixed in v1.4.8 | |
@@ -126,6 +127,10 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.5.0:** a test: the picture goes to an HDR screen in one step instead of three. It was scaled and sharpened, then made HDR, then copied to the screen, each over the whole 4K picture, and
+  with frame generation twice for every frame of the game. One step does all of it, which leaves the graphics chip more room where the most is in view, and frees 66 MB. The picture is the
+  same but for the darkest tones, which are smoother: in between, it was kept in 8 bits. The test times both ways, compares two pictures made both ways, and says for the first time what
+  frame generation costs the graphics chip.
 - **v1.4.9:** a test: less work for the graphics chip and the busiest processor thread, where riding Epona through Hyrule Field still falls under 60. The game's own upscaler, 3 ms of
   every frame, does its sums two at a time, which a PS5's graphics chip can and its shaders did not. The sums stay right to the format's own rounding, and the test compares four
   pictures made both ways. The upscaler and its picture size are the same as before. A thing drawn before is found again by a number for its state, not by comparing the whole of it. The test tries

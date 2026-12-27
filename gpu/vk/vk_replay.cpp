@@ -87,6 +87,7 @@
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+#include "end_times.h"
 #ifdef __PROSPERO__
 extern "C" void hos_ps5_frame_draws(int draws);   // (host/ps5/win32_ps5.c)
 extern "C" int hos_ps5_raise_thread(int steps);
@@ -8460,6 +8461,72 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
 }
 
 namespace {
+/// (Longshot Trinity v1.5.0, end_times.h) The picture's way to the screen by the GPU's clock, and a test build's trial of the one step against the three: times in turn, and two pictures made
+/// both ways and compared. Under present_image_mu, as its caller is
+struct PresentEnd {
+    end_times::Clock clock;
+    end_times::Plan plan;
+    VkBuffer buffers[2] = {};
+    VmaAllocation memory[2] = {};
+    void* mapped[2] = {};
+    uint32_t wide = 0, high = 0;
+    bool counted = false;   // (this present could take the one step)
+    /// Whether this present takes the one step, if it can
+    bool one(bool can) {
+        counted = can;
+        return can && (!end_times::on() || plan.one());
+    }
+    void copy_out(VkCommandBuffer cmd, VkImage image, int which) {
+        full_barrier(cmd);
+        const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {wide, high, 1}};
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_GENERAL, buffers[which], 1, &c);
+        full_barrier(cmd);
+    }
+    /// The two pictures of one present: the screen's image as the one step wrote it, and the three steps' (made: their image, or none)
+    template <class Three>
+    void picture(VkCommandBuffer cmd, VkImage shown, uint32_t w, uint32_t h, Three three) {
+        if (!end_times::on() || !counted || !plan.picture()) return;
+        wide = w, high = h;
+        for (int k = 0; k < 2; k++)
+            if (!create_buffer(uint64_t{w} * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, buffers[k], memory[k], &mapped[k])) {
+                if (k) destroy_buffer(buffers[0], memory[0]);
+                return wide = 0, void();
+            }
+        copy_out(cmd, shown, 0);
+        if (const VkImage image = three()) copy_out(cmd, image, 1);
+        else wide = 0;
+    }
+    void finish(VkCommandBuffer cmd, int way) {
+        clock.end(cmd, way);
+        std::array<end_times::Sum, 2> s;
+        if (end_times::on() && counted) {
+            if (plan.starts() || plan.said()) {
+                clock.take(0, s);
+                if (plan.said() && s[0].spans && s[1].spans)
+                    logf("vk: the end of a frame, the picture to the screen, timed in turn: %.2f ms in three steps, %.2f ms in one: %.2f ms %s for each picture shown (%u of each)", s[0].mean(), s[1].mean(),
+                         std::fabs(s[0].mean() - s[1].mean()), s[1].mean() < s[0].mean() ? "less" : "MORE", std::min(s[0].spans, s[1].spans));
+            }
+            if (plan.picture_due() && wide) {
+                const VkBuffer b[2] = {buffers[0], buffers[1]};
+                const VmaAllocation m[2] = {memory[0], memory[1]};
+                void* const at[2] = {mapped[0], mapped[1]};
+                const uint32_t w = wide, h = high;
+                wide = 0;
+                jobs_push([=] {
+                    const end_times::Apart d = end_times::compare((const uint32_t*)at[0], (const uint32_t*)at[1], uint64_t{w} * h);
+                    const double n = d.texels ? (double)d.texels / 100 : 1;
+                    logf("vk: the end of a frame, one picture both ways (%ux%u, of 1,023 steps): %.2f %% the same, %.2f %% within 2, %.3f %% within 8, %.4f %% more (at most %u)", w, h,
+                         (double)d.same / n, (double)d.close / n, (double)d.some / n, (double)d.far / n, d.largest);
+                    for (int k = 0; k < 2; k++) destroy_buffer(b[k], m[k]);
+                });
+            }
+            plan.n++;
+        }
+        if (!plan.timed() && clock.take(2400, s))
+            logf("vk: the end of a frame, the picture to the screen: %.2f ms of the GPU's time for each one shown, in %s", s[way].mean(), way ? "one step" : "three steps");
+    }
+};
+
 void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view,
                               bool source_srgb, bool allow_scale, OutputTrialSource trial, VkFormat framegen_format) {
 #ifdef TRACY_ENABLE
@@ -8677,6 +8744,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     if (vkBeginCommandBuffer(f.cmd, &bi) == VK_ERROR_DEVICE_LOST) device_lost();
     VkImage dst = dev.swap_images[index];
     full_barrier(f.cmd);   // (after the game's work for the frame: earlier submits on this queue)
+    static PresentEnd ending;   // (v1.5.0; under present_image_mu)
+    if (src) ending.clock.begin(f.cmd);
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const PresentAspect aspect{src && host && host->aspect_ratio ? host->aspect_ratio() : 0.0f};
     const PresentRect rect = present_rect(sw, sh, crop, dev.swap_extent.width, dev.swap_extent.height, aspect);
@@ -8697,18 +8766,35 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     const bool native_pq = framegen_format == VK_FORMAT_UNDEFINED
         ? present_native_pq.load(std::memory_order_relaxed)
         : framegen_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-    const VkImage scaled = allow_scale && src && view ? framegen_scale(f.cmd, view, src, sw, sh, crop, rect.w, rect.h, native_pq) : VK_NULL_HANDLE;
-    // (longshot) the Insert menu's HDR: the picture (scaled, or the game's own with its crop) to HDR10, copied in as the SDR one is
     const int colour = menu_colour_vision_mode();
+    // (Longshot Trinity v1.5.0: an SDR picture expanded to HDR10 goes to the screen in one step where nothing else is asked of it: framegen_present_hdr. On a TV at 4K it had three, each
+    // over the whole screen: scaled and sharpened into an image, expanded into a second, copied into the screen's; for every picture shown, 120 a second with frame generation)
+    const bool one = ending.one(dev.hdr && dev.swap_storage && allow_scale && src && view && !native_pq && !has_bars && !colour_vision::enabled(colour) &&
+                                index < dev.swap_views.size() && dev.swap_views[index]);
+    bool direct = false;
+    if (one) {
+        image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        direct = framegen_present_hdr(f.cmd, view, sw, sh, crop, dev.swap_views[index], rect.w, rect.h);
+        if (direct) ending.picture(f.cmd, dst, rect.w, rect.h, [&] {
+            const VkImage three = framegen_scale(f.cmd, view, src, sw, sh, crop, rect.w, rect.h, false);
+            return three ? framegen_hdr(f.cmd, framegen_scaled_view(), rect.w, rect.h, nullptr, rect.w, rect.h, false, colour)
+                         : framegen_hdr(f.cmd, view, sw, sh, crop, rect.w, rect.h, false, colour);
+        });
+        image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    }
+    const VkImage scaled = !direct && allow_scale && src && view ? framegen_scale(f.cmd, view, src, sw, sh, crop, rect.w, rect.h, native_pq) : VK_NULL_HANDLE;
+    // (longshot) the Insert menu's HDR: the picture (scaled, or the game's own with its crop) to HDR10, copied in as the SDR one is
     const bool correct_sdr = src && !dev.hdr && colour_vision::enabled(colour);
-    const VkImage hdr_image = dev.hdr && src && view
+    const VkImage hdr_image = !direct && dev.hdr && src && view
         ? (scaled ? framegen_hdr(f.cmd, framegen_scaled_view(), rect.w, rect.h, nullptr, rect.w, rect.h, native_pq, colour)
                   : framegen_hdr(f.cmd, view, sw, sh, crop, rect.w, rect.h, native_pq, colour))
         : VK_NULL_HANDLE;
     const bool corrected = correct_sdr && index < dev.swap_views.size() && colour_vision_sdr(
         f.cmd, scaled ? framegen_scaled_view() : view, scaled ? rect.w : sw, scaled ? rect.h : sh,
         scaled ? nullptr : crop, dst, dev.swap_views[index], rect, colour, !scaled && source_srgb);
-    if (corrected) {
+    if (direct) {
+        trace_route = 3;
+    } else if (corrected) {
         trace_route = 4;
     } else if (hdr_image) {
         trace_route = 3;
@@ -8783,6 +8869,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         static bool warned;
         if (!warned) warned = true, logf("vk: colour vision correction unavailable for this presentation route");
     }
+    if (src) ending.finish(f.cmd, direct ? 1 : 0);
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height, applied_colour ? colour : 0);   // (longshot) Dear ImGui's overlays, over all of it
     menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

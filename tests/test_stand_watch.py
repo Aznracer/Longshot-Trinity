@@ -27,6 +27,8 @@ static StandLook at_now(int64_t since) {
 static void look(int64_t since, const char* a, const char* b) {
     StandLook l = at_now(since);
     snprintf(l.on[0], sizeof l.on[0], "%s", a), snprintf(l.on[2], sizeof l.on[2], "%s", b);
+    static int turn;   /* (the code: the same callers at two looks of three, the innermost another each time) */
+    if (a[0]) l.runs[0][0] = 0x80100000 + ++turn, l.runs[0][1] = turn % 3 ? 0x80200000 : 0x80300000 + turn, l.runs[0][2] = 0x80400000;
     lines += stand_watch_step(&w, &l, now, now / 1e9, line, sizeof line);
 }
 /* it stands for so long, looked at every 4 ms; then it runs for a look (or stands again at once) */
@@ -47,7 +49,8 @@ int main(void) {
     stand(63, "ModuleSystemWorker3", "LoadThread", 0);
     CHECK(lines == 1);
     CHECK(strstr(line, "stood still for 63 ms") && strstr(line, "in the code at 0x8066189c < 0x80001234;"));
-    CHECK(strstr(line, "of 12 looks: ModuleSystemWorker3 12, LoadThread 6"));
+    CHECK(strstr(line, "of 12 looks: ModuleSystemWorker3 12 (in 0x8010"));
+    CHECK(strstr(line, " < 0x80200000 < 0x80400000), LoadThread 6;"));
     CHECK(strstr(line, "the game's files: 2 reads of 10.0 MB, 12 ms"));
     puts(line);
     stand(14, "a", "b", 0), stand(24, "a", "b", 0);
@@ -85,6 +88,10 @@ def main():
     thread = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     # (what it goes by is kept for the frame's serial threads always, not only while the frame trace runs)
     assert "if (hos_fps_timing || t->serial) __atomic_store_n(&t->away_at, hos_now_ns()" in thread and "if (stood >= STAND_LOOK_NS) __atomic_store_n(&t->away_long, stood" in thread
+    # (a thread that runs: only addresses inside its own stack are read, whatever it writes there meanwhile)
+    code = thread[thread.index("static int stand_code("):thread.index("static int stand_look(")]
+    assert "(!high || (fp >= low && fp <= high - 16));) {\n        const uint64_t up = G64(fp)" in code
+    assert "if (o && !o->run_ctx && o->stack && o->stack_size > 64) stand_code(&o->ctx, l->runs[k], STAND_RUNS, o->stack, o->stack + o->stack_size);" in thread
     assert "hos_stand_watch_start();" in (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
 
     def run(d, name, change=None):

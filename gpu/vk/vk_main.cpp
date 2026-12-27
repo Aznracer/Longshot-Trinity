@@ -1412,6 +1412,12 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     // (longshot) the overlays Dear ImGui draws (vk_imgui.cpp) render into it. Every surface allows it (the Vulkan spec)
     if (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
         ci.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    // (Longshot Trinity v1.5.0: and an HDR10 picture is written into it by the one step that scales, sharpens and expands it, framegen_present_hdr. On a console alone, where the
+    // display reads the images in the same tiles with it or without. A swapchain refused with it is asked for again without it)
+    static bool storage_refused = false;
+    const bool storage = present_one_wanted() && !storage_refused && dev.hdr && fmt.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                         (caps.supportedUsageFlags & VK_IMAGE_USAGE_STORAGE_BIT) && (ci.imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    if (storage) ci.imageUsage |= VK_IMAGE_USAGE_STORAGE_BIT;
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if (!(caps.supportedCompositeAlpha & ci.compositeAlpha)) {
@@ -1464,6 +1470,11 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     if (result != VK_SUCCESS) {
         logf("vk: vkCreateSwapchainKHR failed (VkResult %d, extent %ux%u, format %d, usage %#x, mode %d, images %u)",
              (int)result, width, height, (int)fmt.format, ci.imageUsage, (int)mode, ci.minImageCount);
+        if (storage) {
+            storage_refused = true;
+            logf("vk: the screen's images are asked for again, not to be written by a shader");
+            return create_swapchain(width, height);
+        }
 #ifdef __PROSPERO__
         if (dev.hdr) {   // (the console did not take the HDR10 buffers: the SDR picture, not a black screen)
             hdr_started = 0;
@@ -1494,6 +1505,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         }
     }
     dev.swapchain = sc;
+    dev.swap_storage = storage;
     dev.swap_rendered = std::move(rendered);
     dev.swap_format = fmt.format;
     dev.swap_extent = {width, height};

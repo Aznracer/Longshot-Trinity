@@ -20,12 +20,12 @@ using VkImage = uint64_t;
 using VkImageView = uint64_t;
 enum VkFormat { VK_FORMAT_UNDEFINED = 0, VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 64 };
 constexpr VkImage VK_NULL_HANDLE = 0;
-constexpr int VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 1, VK_IMAGE_ASPECT_COLOR_BIT = 1;
+constexpr int VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 1, VK_IMAGE_LAYOUT_GENERAL = 2, VK_IMAGE_ASPECT_COLOR_BIT = 1;
 struct VkClearColorValue { float r, g, b, a; };
 struct VkImageSubresourceRange { int aspect, mip, levels, layer, layers; };
 struct {
     struct { uint32_t width = 1720, height = 720; } swap_extent;
-    bool hdr = false;
+    bool hdr = false, swap_storage = false;
     std::vector<VkImageView> swap_views{17};
 } dev;
 std::atomic<bool> present_native_pq{false};
@@ -74,6 +74,15 @@ VkImage framegen_scale(int, VkImageView, VkImage, uint32_t, uint32_t, const int*
     return scaled ? 9 : VK_NULL_HANDLE;
 }
 void blit_crop_to_rect(int, VkImage, uint32_t, uint32_t, const int*, VkImage, int, PresentRect rect) { ++blits; drawn = rect; }
+// (Longshot Trinity v1.5.0: the one step to an HDR10 screen, tests/test_present_one.py; taken here where the renderer asks for it)
+struct { bool one(bool can) { return can; } template <class Three> void picture(int, VkImage, uint32_t, uint32_t, Three) {} void finish(int, int) {} } ending;
+int directs = 0;
+uint32_t direct_w = 0, direct_h = 0;
+bool framegen_present_hdr(int, VkImageView view, uint32_t, uint32_t, const int*, VkImageView to, uint32_t w, uint32_t h) {
+    CHECK(view && to == 17);
+    ++directs, direct_w = w, direct_h = h;
+    return true;
+}
 void present(VkImage src = 1, uint32_t sw = 3440, uint32_t sh = 1440, const int* crop = nullptr, VkImageView view = 2,
              [[maybe_unused]] bool allow_scale = true, [[maybe_unused]] bool source_srgb = false,
              [[maybe_unused]] VkFormat framegen_format = VK_FORMAT_UNDEFINED) {

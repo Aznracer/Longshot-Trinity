@@ -291,9 +291,9 @@ def read(path):
             m = re.search(r"vk: (the GPU's own speed.*|the GPU's units: .*)", s)
             if m:
                 out["units"].append(m.group(1).strip())
-            m = re.search(r"vk: ((the game's upscaler [0-9a-f]{16}, timed|the game's upscaler: \d+ matrix|the game's upscaler [0-9a-f]{16} with its|the game's upscaler [0-9a-f]{16}, one frame|software matrix multiplies two at a time|where the threads run, tried in turn, |where the threads run: not).*)", s)
+            m = re.search(r"vk: ((the game's upscaler [0-9a-f]{16}, timed|the game's upscaler: \d+ matrix|the game's upscaler [0-9a-f]{16} with its|the game's upscaler [0-9a-f]{16}, one frame|software matrix multiplies two at a time|where the threads run, tried in turn, |where the threads run: not|the end of a frame, the picture to the screen, timed|the end of a frame, the picture to the screen:|the end of a frame, one picture|the end of a frame, frame generation).*)", s)
             if m:   # (what the build tried in play, v1.4.9: each one's last, and every picture compared)
-                many = m.group(2).endswith("one frame")
+                many = m.group(2).endswith(("one frame", "one picture"))
                 out["tried"][(m.group(2), len(out["tried"]) if many else 0)] = m.group(1).strip()
             m = re.search(r"frame interpolation by: (.*)", s)
             if m:

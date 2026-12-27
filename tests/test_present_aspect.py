@@ -37,13 +37,13 @@ using VkImage = uint64_t;
 using VkImageView = uint64_t;
 enum VkFormat { VK_FORMAT_UNDEFINED = 0, VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 64 };
 constexpr VkImage VK_NULL_HANDLE = 0;
-constexpr int VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 1;
+constexpr int VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 1, VK_IMAGE_LAYOUT_GENERAL = 2;
 constexpr int VK_IMAGE_ASPECT_COLOR_BIT = 1;
 struct VkClearColorValue { float r, g, b, a; };
 struct VkImageSubresourceRange { int aspect, mip, levels, layer, layers; };
 struct {
     struct { uint32_t width, height; } swap_extent;
-    bool hdr = false;
+    bool hdr = false, swap_storage = false;
     std::array<VkImageView, 1> swap_views{17};
 } dev;
 namespace colour_vision { bool enabled(int mode) { return mode != 0; } }
@@ -98,6 +98,15 @@ VkImage framegen_scale(int, VkImageView, VkImage, uint32_t, uint32_t, const int*
 }
 void blit_crop_to_rect(int, VkImage src, uint32_t, uint32_t, const int* crop, VkImage, int, PresentRect rect) {
     ++blits; drawn = rect; drawn_crop = crop; drawn_source = src;
+}
+// (Longshot Trinity v1.5.0: the one step to an HDR10 screen, tests/test_present_one.py; taken here where the renderer asks for it)
+struct { bool one(bool can) { return can; } template <class Three> void picture(int, VkImage, uint32_t, uint32_t, Three) {} } ending;
+int directs = 0;
+uint32_t direct_w = 0, direct_h = 0;
+bool framegen_present_hdr(int, VkImageView view, uint32_t, uint32_t, const int*, VkImageView to, uint32_t w, uint32_t h) {
+    CHECK(view && to == 17);
+    ++directs, direct_w = w, direct_h = h;
+    return true;
 }
 void actual_present(VkImage src, uint32_t sw, uint32_t sh, const int* crop, VkImageView view) {
     struct { int cmd; } f{1};
@@ -161,6 +170,16 @@ int main() {
         present_native_pq = false; dev.hdr = false;
     }
     CHECK(logs == 1);
+    {   // (Longshot Trinity v1.5.0: SDR expanded to an HDR10 screen it fills: the one step, nothing copied, and the image back as the menu expects it. Bars, the game's own HDR, an SDR
+        // screen and images a shader may not write: the steps as before)
+        Host g{aspect_callback}; host = &g; logical_aspect = 16.0f / 9.0f; dev.swap_extent = {3840, 2160}; dev.hdr = dev.swap_storage = true; filtered = true;
+        const auto took = [&](float ratio) { logical_aspect = ratio; clears = blits = scales = barriers = hdr_calls = directs = 0; actual_present(3, 2560, 1440, nullptr, 7); return directs; };
+        CHECK(took(16.0f / 9.0f) == 1 && direct_w == 3840 && direct_h == 2160 && !blits && !scales && !hdr_calls && !clears && barriers == 2);
+        CHECK(took(4.0f / 3.0f) == 0 && blits == 1 && scales == 1 && hdr_calls == 1 && clears == 1);
+        present_native_pq = true; CHECK(took(16.0f / 9.0f) == 0 && blits == 1); present_native_pq = false;
+        dev.hdr = false; CHECK(took(16.0f / 9.0f) == 0 && blits == 1); dev.hdr = true;
+        dev.swap_storage = false; CHECK(took(16.0f / 9.0f) == 0 && blits == 1 && hdr_calls == 1); dev.hdr = false;
+    }
     // Startup has no game image: one full clear, then the window-sized overlay.
     Host h{aspect_callback}; host = &h; logical_aspect = wide;
     dev.swap_extent = {1600, 1000}; clears = blits = scales = barriers = tells = 0;

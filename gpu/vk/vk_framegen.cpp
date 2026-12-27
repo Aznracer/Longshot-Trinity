@@ -61,6 +61,7 @@ extern VmaAllocator vma;   // (vk_vma.cpp)
 #include "shaders/fg_luma_comp_spv.h"
 #include "shaders/fg_median_comp_spv.h"
 #include "shaders/fg_scale_comp_spv.h"
+#include "shaders/fg_scale_hdr_comp_spv.h"   // (fg_scale.comp with FG_SCALE_HDR: expanded to HDR10 too, into the screen's image)
 #include "shaders/fg_scale_pq_comp_spv.h"   // (fg_scale.comp with FG_SCALE_PQ: an RGB10A2 destination)
 #include "shaders/fg_synth_comp_spv.h"
 #include "shaders/fg_synth_pq_comp_spv.h"
@@ -74,6 +75,7 @@ extern VmaAllocator vma;   // (vk_vma.cpp)
 #endif
 #include "vk_draw.h"   // (extern_guarded_shader_module, extern_guarded_compute)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+#include "end_times.h"
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION   // (older Windows SDKs lack it: Windows 10 1803 and later take it)
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -181,6 +183,8 @@ struct ScaleState {
     Pipe pipe;
     Pipe pipe_pq;           // (fg_scale_pq, for the game's own HDR10 picture: framegen_scale's pq; made at its first use)
     bool pq_tried = false;
+    Pipe pipe_hdr;          // (v1.5.0: fg_scale_hdr, framegen_present_hdr)
+    bool hdr_tried = false;
     VkSampler linear = VK_NULL_HANDLE;
     Img cropped, scaled, small;   // (small: the picture at 1/8, for ultrawide's blurred menu sides)
     uint32_t cropped_w = 0, cropped_h = 0, scaled_w = 0, scaled_h = 0, small_w = 0, small_h = 0;
@@ -1895,6 +1899,40 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     return hdr.out.image;
 }
 
+bool present_one_wanted() {
+#ifdef __PROSPERO__
+    constexpr int normal = 1;
+#else
+    constexpr int normal = 0;
+#endif
+    static const bool on = env_on_or("RX_VK_PRESENT_ONE", normal);
+    return on;
+}
+
+bool framegen_present_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView dst, uint32_t dw, uint32_t dh) {
+    static const bool split = env_on("RX_VK_UPSCALE_SPLIT");
+    if (!present_one_wanted() || !src || !dst || !sw || !sh || !dw || !dh || split || wide_now.load(std::memory_order_relaxed).side ||
+        crt_policy::enabled(opts.crt_filter, false) || !init_scale())
+        return false;
+    const PresentSourceRect source = present_source_rect(sw, sh, crop);
+    if (!source.w || !source.h) return false;
+    if (!scale.hdr_tried) {
+        scale.hdr_tried = true;
+        const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        const bool made = make_pipe(scale.pipe_hdr, BUILTIN_SPV_ARGS(FG_SCALE_HDR_COMP_SPV), {S, I, S}, 52);
+        logf("vk: the picture to the screen: %s", made ? "scaled, sharpened, expanded to HDR10 and written into the screen's image in one step (RX_VK_PRESENT_ONE)"
+                                                      : "the one step was not made: in three");
+    }
+    if (!scale.pipe_hdr.pipe) return false;
+    // (fg_scale.comp's push constants, then hdr_encode.comp's paper white, peak, knee and contrast, as framegen_hdr gives them)
+    const struct { int mode; float sharp, x0, x1; int side; int crop[4]; float white, peak, knee, contrast; } pc{
+        opts.upscale, opts.sharpness / 100.0f, 0.0f, 1.0f, 0, {(int)source.x, (int)source.y, (int)source.w, (int)source.h},
+        (float)std::clamp(opts.hdr_white, 80, 500), (float)std::clamp(opts.hdr_peak, 400, 10000), 0.6f, std::clamp(opts.hdr_contrast, 50, 200) / 100.0f};
+    static_assert(sizeof pc == 52);
+    pass(cmd, scale.pipe_hdr, {{src, scale.linear}, {dst, VK_NULL_HANDLE}, {src, scale.linear}}, dw, dh, &pc, sizeof pc);
+    return true;
+}
+
 VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {
     if (!fg.recorded || !fg.recorded->made) return VK_NULL_HANDLE;
     *w = fg.w, *h = fg.h;
@@ -2336,6 +2374,13 @@ static bool mihawk_frames(VkCommandBuffer cmd, int set, int prev, int cur, int n
 }
 #endif
 
+/// (Longshot Trinity v1.5.0, end_times.h) The end of a set's work, and every 1,200 sets what one took: with frames made in it, and without
+static void made_frames_time(VkCommandBuffer cmd, end_times::Clock& clock, int made) {
+    clock.end(cmd, made > 0 ? 1 : 0);
+    std::array<end_times::Sum, 2> s;
+    if (clock.take(1200, s))
+        logf("vk: the end of a frame, frame generation: %.2f ms of the GPU's time for a frame of the game's with frames made for it (%u), %.2f without (%u)", s[1].mean(), s[1].spans, s[0].mean(), s[0].spans);
+}
 bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], bool native_pq,
                      int64_t game_at, int64_t game_wait) {
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
@@ -2385,6 +2430,8 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     const uint32_t uw = (uint32_t)w, uh = (uint32_t)h;
     const uint32_t qw = (uw + 3) / 4, qh = (uh + 3) / 4, cw = (qw + 3) / 4, ch = (qh + 3) / 4;
     full_barrier(cmd);
+    static end_times::Clock clock;   // (Longshot Trinity v1.5.0: what the made frames cost the graphics chip, on this one thread)
+    clock.begin(cmd);
     const int32_t pc[4] = {x0, y0, w, h};
     pass(cmd, copy_pipe, {{src, fg.nearest}, {fg.frames[cur].view, VK_NULL_HANDLE}}, uw, uh, pc, sizeof pc);
     pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[cur].view, VK_NULL_HANDLE}}, qw, qh);
@@ -2463,6 +2510,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         set->made = n > 0 && !set->game[n - 1] ? n : std::max(0, n - 1);   // (for framegen_made_image: any made)
         note_maker(fsr ? FgMaker::Fsr3 : flow ? FgMaker::BuiltIn : who);   // (Auto: DLSS-G is not asked)
         full_barrier(cmd);
+        made_frames_time(cmd, clock, set->made);
         fg.have_prev = true;
         fg.cur = prev;
         fg.recorded = set;
@@ -2553,6 +2601,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     vkCmdCopyImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[set->made].image,
                    VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     full_barrier(cmd);
+    made_frames_time(cmd, clock, set->made);
     fg.have_prev = true;
     fg.cur = prev;
     fg.recorded = set;

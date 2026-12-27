@@ -2368,6 +2368,21 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 }
 #endif
 #if !defined(__EMSCRIPTEN__)
+/* A thread's guest return address and its callers', by its frame pointers, at most n. low, high: its stack, where it runs meanwhile: what it writes there as this reads may be no frame
+   pointer, so nothing outside is read (0, 0: it stands, and its frames are as it left them) */
+static int stand_code(const Ctx *c, uint64_t *code, int n, uint64_t low, uint64_t high) {
+    int k = 0;
+    const uint64_t lr0 = __atomic_load_n(&c->x[30], __ATOMIC_RELAXED);
+    if (lr0) code[k++] = lr0;
+    for (uint64_t fp = __atomic_load_n(&c->x[29], __ATOMIC_RELAXED); k < n && fp && !(fp & 7) && hos_guest_range(fp, 16) && (!high || (fp >= low && fp <= high - 16));) {
+        const uint64_t up = G64(fp), lr = G64(fp + 8);
+        if (!lr) break;
+        code[k++] = lr;
+        if (up <= fp) break;
+        fp = up;
+    }
+    return k;
+}
 /* (Longshot Trinity v1.4.7) The stand watch's look at the game's main thread (host/stand_watch.h) */
 static int stand_look(StandLook *l) {
     extern volatile int64_t hos_fs_reads[3];   /* (host/nn_fs.c) */
@@ -2382,22 +2397,18 @@ static int stand_look(StandLook *l) {
         l->since = __atomic_load_n(&t->away_at, __ATOMIC_ACQUIRE), l->ended = __atomic_load_n(&t->away_long, __ATOMIC_RELAXED);
         stands = l->since && hos_now_ns() - l->since >= STAND_LOOK_NS;
         if (stands) {
-            const Ctx *c = t->run_ctx ? t->run_ctx : &t->ctx;   /* (it stands: its registers and its stack are as it left them) */
-            l->code[l->codes++] = c->x[30];
-            for (uint64_t fp = c->x[29]; l->codes < 6 && fp && !(fp & 7) && hos_guest_range(fp, 16);) {
-                const uint64_t up = G64(fp), lr = G64(fp + 8);
-                if (!lr) break;
-                l->code[l->codes++] = lr;
-                if (up <= fp) break;
-                fp = up;
-            }
+            l->codes = stand_code(t->run_ctx ? t->run_ctx : &t->ctx, l->code, 6, 0, 0);   /* (it stands: its registers and its stack are as it left them) */
         }
     }
     ReleaseSRWLockShared(&threads_lock);
     if (stands) {   /* (one lock at a time) */
         AcquireSRWLockExclusive(&vc_lock);
         l->cores = vc_cores();
-        for (int k = 0; k < l->cores; k++) snprintf(l->on[k], sizeof l->on[k], "%.31s", vc_owner[k] ? vc_owner[k]->name : "");
+        for (int k = 0; k < l->cores; k++) {
+            HosThread *o = vc_owner[k];
+            snprintf(l->on[k], sizeof l->on[k], "%.31s", o ? o->name : "");
+            if (o && !o->run_ctx && o->stack && o->stack_size > 64) stand_code(&o->ctx, l->runs[k], STAND_RUNS, o->stack, o->stack + o->stack_size);   /* (not a fiber: its stack is another) */
+        }
         ReleaseSRWLockExclusive(&vc_lock);
     }
     return t != NULL;

@@ -99,6 +99,12 @@ VkImageView framegen_scaled_view();   // final scale/CRT view for the existing H
 /// else the SDR picture, expanded. colour_vision: the Colour vision correction row's mode (0 Off), applied after grading
 VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
                      bool pq, int colour_vision = 0);
+/// (Longshot Trinity v1.5.0) The three steps from the picture to an HDR10 screen in one: src's crop scaled and sharpened (framegen_scale), expanded to HDR10 (framegen_hdr) and written
+/// into dst, a view of the swapchain's own image in GENERAL, dw x dh. The same words but for the 8 bits a colour was kept in between. false: nothing recorded, the three steps do it (the
+/// menu sides, the split view, a CRT filter, or the pass was not made)
+bool framegen_present_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView dst, uint32_t dw, uint32_t dh);
+/// Whether it is to be used at all (RX_VK_PRESENT_ONE; unset: on the PS5)
+bool present_one_wanted();
 /// Each present: ultrawide's menus (the Insert menu's setting to the game's side, the sides blurred or black while a menu shows)
 void wide_sides_tick();
 /// Whether ultrawide's menu sides can show at all: Ultrawide with a margin and the Insert menu's setting on
