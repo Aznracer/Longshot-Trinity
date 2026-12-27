@@ -57,6 +57,8 @@ struct nvn_prog { uint64_t serial = 0, more = 0; int nstage = 2; int pad = 0; };
 struct nvn_p_bind_buf { uint64_t addr = 0, size = 0; };
 struct St { uint32_t v[4]{}; };
 struct Stream { uint32_t stride = 0; };
+struct nvn_view { uint64_t w[2]{}; };
+struct nvn_p_set_rt { int32_t n = 0; const void* color[8]{}; nvn_view cview[8]{}; uint8_t has_cview[8]{}; const void* depth = nullptr; nvn_view dview{}; uint8_t has_dview = 0; };
 struct NvnState {
     nvn_prog prog{}; bool has_prog = false;
     nvn_p_bind_buf ubo[kNvnStages][16]{}, ssbo[kNvnStages][16]{};
@@ -64,7 +66,7 @@ struct NvnState {
     St blend[8]{}, color{}, chmask{}, ms{}, poly{}, ds{};
     uint32_t vattr[16]{}; int nvattr = 0; Stream vstream[16]{};
     NVNbufferRange vbuf[16]{};
-    uint64_t rt_serial = 0, bind_gen = 0, tex_gen[kNvnStages]{}, ssbo_gen[kNvnStages]{};
+    uint64_t rt_serial = 0, bind_gen = 0, tex_gen[kNvnStages]{}, ssbo_gen[kNvnStages]{}; nvn_p_set_rt rt{};
     float viewport[16][4]{}, depth_near = 0, depth_far = 1; int32_t scissor[4]{}; float poly_offset[3]{}, blend_color[4]{};
     bool restart = false; uint32_t restart_index = 0; bool depth_clamp = false, raster_discard = false, render_enabled = true;
     int64_t copy_stride = 0;
@@ -439,9 +441,9 @@ void change(bool often) {
                t.tex->twin = t.written && under(3) == 0, t.tex->scene = t.written && under(3) == 0, w_reg++; break; }
     case 20: w_destroy++; break;
     case 21: w_samp++; break;
-    case 22: case 23: s.prog.serial = 1 + under((uint32_t)programs.size() / 2), w_prog_gen++; break;
+    case 22: case 23: s.prog.serial = 1 + under((uint32_t)programs.size() / 2), w_prog_gen++, draw_run_bound(s.prog.serial); break;   // (as replay() at the bind: it only asks for lines)
     case 24: s.vattr[under(4)] = under(2), w_prog_gen++; break;   // (its formats: in no pipeline here, so the program's variant is the same; the run must end all the same)
-    case 25: case 26: s.rt_serial++, targets_serial = s.rt_serial, cached_targets.rt_serial = s.rt_serial, cached_targets.n = under(2), pass().open = false;
+    case 25: case 26: s.rt.n = 1 + under(2), s.rt.color[0] = &s.rt + under(3), s.rt_serial++, targets_serial = s.rt_serial, cached_targets.rt_serial = s.rt_serial, cached_targets.n = under(2), pass().open = false;
         cached_targets.depth = under(2) ? &depth_a : &depth_b, cached_targets.color[0] = under(2) ? &colour_a : &colour_b; break;
     case 27: pass().open = false; break;
     case 34: pass() = {true}, st_passes++, pass_targets = ~0ull; break;   // (the renderer's own, into something else)
@@ -456,7 +458,7 @@ void change(bool often) {
 }
 /// Another program, or another state, of a few in turn
 void change_kind() {
-    if (under(3)) s.prog.serial = 1 + (s.prog.serial / 4 * 4 + under(4)) % (programs.size() / 2), w_prog_gen++;
+    if (under(3)) s.prog.serial = 1 + (s.prog.serial / 4 * 4 + under(4)) % (programs.size() / 2), w_prog_gen++, draw_run_bound(s.prog.serial);
     else if (under(2)) s.blend[0].v[0] ^= 1;
     else if (under(2)) s.chmask.v[0] ^= 1;
     else s.poly.v[0] ^= 1;

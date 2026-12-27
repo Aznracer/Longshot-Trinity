@@ -820,6 +820,21 @@ int64_t st_gpu_mc_ns[3], st_mc_frames[3];
 bool ab_running() {
     return host->ab_frame && host->now_ns && host->ab_frame(0, host->now_ns()) >= 0;
 }
+/// (v1.4.4) The same for whatever switch HOS_AB names, by the side: at a frame rate cap the frames of both sides are as long, and only the GPU's time tells them apart. A
+/// recording's side is asked at its end; 0.3 s after a flip count for neither (ab_frame: a transition)
+constexpr int kAbSides = 5;   // (as set, and up to four values)
+int rec_ab_side[kRecordings];
+int64_t st_gpu_ab_ns[kAbSides], st_ab_frames[kAbSides];
+int ab_side_now() {
+    if (!host->ab_frame || !host->now_ns) return -1;
+    const int64_t now = host->now_ns();
+    const int s = host->ab_frame(now, now);
+    static const int sides = [] {   // (a transition is its side + how many there are)
+        const char* e = getenv("HOS_AB");
+        return e ? std::min(2 + (int)std::count(e, e + strcspn(e, ","), '+'), kAbSides) : 0;
+    }();
+    return s >= 0 && s < sides ? s : -1;
+}
 /// (v1.3.0) What the frames were like with the game's occlusion reports counted (1) and without (0): HOS_AB=RX_VK_OCC_QUERIES=0 has both in one run
 struct {
     int64_t frames = 0, ns = 0, draws = 0, work = 0, gpu = 0;
@@ -839,6 +854,7 @@ void gpu_time_collect(Recording& r) {
                  (int64_t)(t[1] * (double)dev.props.limits.timestampPeriod), r.slot);
     st_gpu_max_ns = std::max(st_gpu_max_ns, ns);
     if (rec_mc_mode[r.slot] >= 0 && rec_mc_mode[r.slot] < 3) st_gpu_mc_ns[rec_mc_mode[r.slot]] += ns;
+    if (const int side = rec_ab_side[r.slot]; side >= 0) st_gpu_ab_ns[side] += ns;
     fo_collect(r, t);
 }
 }   // namespace
@@ -875,6 +891,7 @@ void gpu_time_begin(Recording& r) {
 void gpu_time_end(Recording& r) {
     fo_recording_end(r);   // (at every recording's end, right before its submit: submit_recording)
     rec_mc_mode[r.slot] = ab_running() ? mesh_conv_mode() : -1;   // (the value draw_begin_recording read for it, on this thread)
+    rec_ab_side[r.slot] = ab_side_now();
     if (!ts_pool) return;
     vkCmdWriteTimestamp2(r.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, ts_pool, 2 * r.slot + 1);
     ts_pending[r.slot] = true;
@@ -2839,6 +2856,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (!same) s.bind_gen++, prog_moved(s);
             if (b.prog) s.prog = *b.prog;
             s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
+            if (!same && s.has_prog) draw_run_bound(s.prog.serial);
             break;
         }
         case NOP_BIND_STATE: {
@@ -6239,6 +6257,14 @@ void log_frame_stats() {
                              st_mc_frames[m] ? st_gpu_mc_ns[m] / 1e6 / st_mc_frames[m] : 0.0, (long long)st_mc_frames[m]);
                 logf("vk: GPU time by RX_VK_MESH_CONV in the A/B so far: %s; %s; %s", b[0], b[1], b[2]);
             }
+            if (st_ab_frames[0]) {
+                char line[256];
+                int at = 0;
+                for (int i = 0; i < kAbSides && at < (int)sizeof line; i++)
+                    if (st_ab_frames[i])
+                        at += snprintf(line + at, sizeof line - at, "%sside %d %.3f ms a frame (%lld frames)", at ? "; " : "", i, st_gpu_ab_ns[i] / 1e6 / st_ab_frames[i], (long long)st_ab_frames[i]);
+                logf("vk: GPU time by the A/B's side so far (HOS_AB; 0: as set): %s", line);
+            }
         }
         static int64_t l_gpu;
         static uint64_t l_made;
@@ -6987,6 +7013,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         rec::note_frame();   // (RX_VK_RECORDER_PARTS: the recorder's stats line, a frame)
         new_refuse_test(presents);
         if (ab_running()) st_mc_frames[std::clamp(mesh_conv_mode(), 0, 2)]++;   // (RX_VK_MESH_CONV's A/B: the frame's side)
+        if (const int side = ab_side_now(); side >= 0) st_ab_frames[side]++;
         wide_sides_tick();
         if (presents == 1) hang_watch_start(), gpu_hang_watch_start();
         {   // (EvilBoyce, diagnostics) RX_VK_WATCH_CPU=<present>:<gpu address>[,...] (hex addresses): from that present on, the

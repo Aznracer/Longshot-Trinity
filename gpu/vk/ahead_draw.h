@@ -49,6 +49,7 @@ struct Helper {
     Rt rts[256];
     const Rt* rt = nullptr;
     uint64_t rt_serial = ~0ull;
+    uint64_t rt_key = 0, way = 0;   // (v1.4.4, draw_runs.h's places: the targets', and the one asked for last)
     uint32_t pipes = 0;
 };
 Helper* helper = nullptr;   // (made at its first job, and kept)
@@ -144,8 +145,9 @@ void ahead_prepare(const NvnState& s, int prim, uint32_t n, const uint8_t* op, u
     if (H.rt_serial != s.rt_serial) {
         const uint64_t hash = ah::targets_hash(s.rt);
         const ah::Helper::Rt& r = H.rts[hash >> 20 & 255];
-        H.rt_serial = s.rt_serial, H.rt = r.hash == hash ? &r : nullptr;
+        H.rt_serial = s.rt_serial, H.rt = r.hash == hash ? &r : nullptr, H.rt_key = run_targets_key(s.rt);
     }
+    if (const uint64_t way = run_place_key(s.prog.serial, H.rt_key); way != H.way) H.way = way, run_place_ask(way, 2);   // (what the render thread kept of it: into the cache the two share)
     VkPrimitiveTopology topo;
     if (!H.rt || !topology(prim, topo)) return ah::count(ah::told_by_helper.no_targets);
     uint64_t types;

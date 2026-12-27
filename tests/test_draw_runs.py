@@ -14,6 +14,7 @@ from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
+ONE_LIST = ("{ return (uint32_t)(serial * 0x9E3779B97F4A7C15ull >> 56); }", "{ return 0; }")
 BROKEN = {
     "uniform updates": (" && updates == o.updates", ""),
     "captures": (" && view == o.view", ""),
@@ -21,7 +22,7 @@ BROKEN = {
     "the GPU's writes": (" && writes == o.writes", ""),
     "a stream's address": ("if (stands && v.address == bk.vbuf[b].address && v.size == bk.vbuf[b].size && (uint32_t)s.vstream[b].stride == bk.strides[b]) continue;", "if (stands) continue;"),
     "the strides of another state": ("if (stands && strides && ", "if (stands && "),
-    "another program": (" && run_prog_same(s, gen, *r);", ";"),
+    "another program": ("((gen && gen == bk.cur_gen) || (s.prog.serial == bk.cur_serial && !std::memcmp(&s.prog, &r->prog, sizeof r->prog)))", "true"),
     "another pass": [("if (cmd != bk.cmd || st_passes != bk.pass || ", "if ("), ("if (buffers < 0 || !ps.open || st_passes != bk.pass) return", "if (buffers < 0) return")],
     "a pipeline bound by others": ("cb.pipeline != r.pipeline || ", ""),
     "streams bound by others": (" || !cb.vb_valid) return run_no(bk, kRunKept);", ") return run_no(bk, kRunKept);"),
@@ -67,6 +68,9 @@ BROKEN = {
     "copies in two streams taken unseen": ("return x && y && !std::memcmp(x, y, az);", "return x && y;"),
     "past a stream's end": ("return at + n <= s.size ? static_cast<const uint8_t*>(s.mapped) + at : nullptr;", "return static_cast<const uint8_t*>(s.mapped) + at;"),
     "a stream not come to yet": ("i < cur->si && i < cur->streams.size()", "i < cur->streams.size()"),
+    # (every program in one list: the numbers of the test's few would hardly ever share one)
+    "another program's way (v1.4.4's list)": [ONE_LIST, ("if (bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;\n", ""), (" || std::memcmp(&s.prog, &r->prog, sizeof r->prog)) continue;", ") continue;")],
+    "whose way was drawn last": ("cur = r, cur_serial = r->prog.serial, cur_gen = r->prog_gen, cur_prim = r->prim;", "cur = r; if (!cur_serial) cur_serial = r->prog.serial, cur_gen = r->prog_gen; cur_prim = r->prim;"),
     "a set not to be had": ("    if (!set) return false;\n    cur->pool_sets++", "    if (!set) return true;\n    cur->pool_sets++"),
 }
 
@@ -126,7 +130,9 @@ def main():
     text = (ROOT / "gpu/vk/draw_runs.h").read_text(encoding="utf-8")
     # (the namespaces and the log's half, which the stand-ins do without)
     body = re.sub(r"^namespace \{\n", "", text, count=1, flags=re.M)
-    body = body[:body.index("}   // namespace\nvoid draw_runs_log(")]
+    body = body[:body.index("\nvoid draw_runs_log(") + 1]
+    end = body.rindex("}   // namespace\n")   # (draw_run_bound comes after it)
+    body = body[:end] + body[end + len("}   // namespace\n"):]
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     assert draw.index('#include "prog_memo.h"') < draw.index('#include "draw_runs.h"') < draw.index("\nvoid draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     whole = draw[draw.index("\nvoid draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {"):]
@@ -156,6 +162,8 @@ def main():
         r = run(d, "good")
         print(r.stdout[-1500:], end="")
         assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs"
+        r = run(d, "one-list", ONE_LIST)
+        assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs with every program in one list: " + r.stdout[-300:]
         if not a.quick:
             with ThreadPoolExecutor(2) as pool:
                 missed = [name for name, r in zip(BROKEN, pool.map(lambda x: run(d, "broken%d" % x[0], x[1]), enumerate(BROKEN.values()))) if r.returncode == 0]

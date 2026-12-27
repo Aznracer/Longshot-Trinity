@@ -92,7 +92,6 @@ struct DrawRun {
     // (the state but the bound buffers: blending, depth, polygons, vertex inputs and strides; viewport, scissor, stencil, bias and what is enabled)
     static constexpr size_t kAt1 = offsetof(NvnState, blend), kTo1 = offsetof(NvnState, vbuf);
     static constexpr size_t kAt2 = offsetof(NvnState, viewport), kTo2 = offsetof(NvnState, copy_stride);
-    DrawRun* next = nullptr;   // (of the same program of the game's)
     RunKind kind = kRunDepth;
     int prim = 0;
     VkPrimitiveTopology topo{};
@@ -119,6 +118,64 @@ struct DrawRun {
     RunAt at[RunShape::kMost];
     uint64_t banks[RunShape::kMost];               // (a handle read from memory: the stage's ssbo_gen)
 };
+/// (v1.4.4) Where a way is kept, by its program and the targets bound, for its lines to be asked for before its draw reads them. A frame of Kokiri Forest comes back 1,500 times
+/// to one of several hundred, each time to ~30 lines that went cold since. The second thread (ahead_draw.h), some draws ahead on a core that shares its last cache with the render
+/// thread's, asks for them; the render thread asks once more as the program is bound, before the draw's textures and buffers are. Both only ask: nothing is read of a way
+/// here and nothing is decided by a place, an old or a wrong one costs the asking. (No way is given back while the thread runs, and a prefetch faults nowhere)
+struct alignas(64) RunPlace {
+    std::atomic<uint64_t> key{0};
+    std::atomic<const DrawRun*> way[2]{};   // (the last one drawn, and the one before it)
+    std::atomic<const RunShape*> shape{nullptr};
+    std::atomic<uint32_t> n{0};             // (its descriptors)
+};
+RunPlace run_places[2048];
+inline uint64_t run_targets_key(const nvn_p_set_rt& rt) {
+    uint64_t h = 0x9E3779B97F4A7C15ull + (uint32_t)rt.n;
+    const auto add = [&](uint64_t v) { h = (h ^ v) * 0xBF58476D1CE4E5B9ull, h ^= h >> 31; };
+    const auto view = [&](const nvn_view& v) {
+        uint64_t w[2];
+        static_assert(sizeof v == sizeof w);
+        std::memcpy(w, &v, sizeof w), add(w[0]), add(w[1]);
+    };
+    for (int i = 0; i < rt.n && i < 8; i++) {
+        add((uint64_t)(uintptr_t)rt.color[i]);
+        if (rt.has_cview[i]) view(rt.cview[i]);
+    }
+    add((uint64_t)(uintptr_t)rt.depth);
+    if (rt.has_dview) view(rt.dview);
+    return h;
+}
+inline uint64_t run_place_key(uint64_t serial, uint64_t targets) { return ((serial * 0x94D049BB133111EBull ^ targets) * 0x9E3779B97F4A7C15ull) | 1; }
+inline RunPlace& run_place(uint64_t key) { return run_places[key >> 53]; }
+/// The render thread drew this way last
+inline void run_place_is(uint64_t key, const DrawRun* r) {
+    RunPlace& at = run_place(key);
+    const DrawRun* const was = at.way[0].load(std::memory_order_relaxed);
+    if (at.key.load(std::memory_order_relaxed) != key) {
+        at.way[1].store(nullptr, std::memory_order_relaxed);
+        at.key.store(key, std::memory_order_relaxed);
+    } else if (was == r) {
+        return;
+    } else {
+        at.way[1].store(was, std::memory_order_relaxed);
+    }
+    at.way[0].store(r, std::memory_order_relaxed), at.shape.store(r->shape, std::memory_order_relaxed), at.n.store(r->n, std::memory_order_relaxed);
+}
+/// The lines a draw that comes back to it reads: what it is and stands by, the state, its descriptors and what they were made from; and its program's shape
+inline void run_place_ask(uint64_t key, int ways) {
+    const RunPlace& at = run_place(key);
+    if (at.key.load(std::memory_order_relaxed) != key) return;
+    const size_t n = std::min(at.n.load(std::memory_order_relaxed), RunShape::kMost);
+    const auto lines = [](const void* p, size_t from, size_t bytes) {
+        for (size_t o = from & ~(size_t)63; o < from + bytes; o += 64) __builtin_prefetch(static_cast<const char*>(p) + o);
+    };
+    if (const RunShape* const sh = at.shape.load(std::memory_order_relaxed)) lines(sh, 0, offsetof(RunShape, buf) + n * sizeof(RunBuf));
+    for (int i = 0; i < ways; i++) {
+        const DrawRun* const r = at.way[i].load(std::memory_order_relaxed);
+        if (!r) return;
+        lines(r, 0, offsetof(DrawRun, handle) + n * 4), lines(r, offsetof(DrawRun, packed), n * 24), lines(r, offsetof(DrawRun, at), n * sizeof(RunAt));
+    }
+}
 /// The ways of drawing met: in the open pass, and (v1.4.1) in the ones before it
 struct RunBook {
     static constexpr uint32_t kWays = 1024, kHeads = 256;
@@ -129,8 +186,21 @@ struct RunBook {
     uint64_t rt_serial = 0, recording = 0;
     uint32_t used = 0;
     std::vector<std::unique_ptr<DrawRun>> ways;
-    struct Head { uint64_t turn = 0; DrawRun* first = nullptr; } heads[kHeads];
+    // (v1.4.4: found by a list of their programs that stays in the cache. A way is ~5 KB, 1,024 of them 5 MB: the list went through the ways themselves, each step a wait
+    // for the memory, and the four or so that share a head were most often other programs'. 11 % of the render thread's time at 4,200 draws a frame, v1.4.2's samples)
+    struct Head { uint64_t turn = 0; int32_t first = -1; } heads[kHeads];
+    uint64_t serial_of[kWays];    // (by number: the program, the primitive, and the next one of its head's)
+    int32_t prim_of[kWays], next_of[kWays];
     uint64_t turn = 1;
+    // (what the draw before's way has of these: asked first at every draw)
+    uint64_t cur_serial = 0, cur_gen = 0;
+    int cur_prim = -1;
+    uint64_t targets_key = 0;      // (of the pass's: run_places)
+    const DrawRun* placed = nullptr;
+    void stands(DrawRun* r) {
+        cur = r, cur_serial = r->prog.serial, cur_gen = r->prog_gen, cur_prim = r->prim;
+        if (r != placed) placed = r, run_place_is(run_place_key(cur_serial, targets_key), r);
+    }
     // (the vertex streams bound, whichever way: they do not hang on the program)
     NVNbufferRange vbuf[16]{};
     uint32_t strides[16]{};
@@ -146,11 +216,17 @@ struct RunBook {
 
     static uint32_t head_of(uint64_t serial) { return (uint32_t)(serial * 0x9E3779B97F4A7C15ull >> 56); }
     static_assert(kHeads == 256);
-    DrawRun* first(uint64_t serial) const { const Head& h = heads[head_of(serial)]; return h.turn == turn ? h.first : nullptr; }
+    int first(uint64_t serial) const { const Head& h = heads[head_of(serial)]; return h.turn == turn ? h.first : -1; }
+    /// The way made last, number `used`, is one of them from here on
+    void take(uint64_t serial, int prim) {
+        Head& h = heads[head_of(serial)];
+        serial_of[used] = serial, prim_of[used] = prim, next_of[used] = h.turn == turn ? h.first : -1;
+        h = {turn, (int32_t)used++};
+    }
     /// None is kept from here on
     void forget() { on = false, cur = nullptr, used = 0, turn++, vb_stamp = ~0ull; }
     /// Another pass, or another part of the recording: what is bound is not known, and the ways are to be renewed
-    void turn_to(VkCommandBuffer c, int64_t p, uint64_t serial) { cur = nullptr, vb_stamp = ~0ull, cmd = c, pass = p, rt_serial = serial; }
+    void turn_to(VkCommandBuffer c, int64_t p, uint64_t serial, uint64_t targets) { cur = nullptr, placed = nullptr, vb_stamp = ~0ull, cmd = c, pass = p, rt_serial = serial, targets_key = targets; }
 };
 TLS_OBJECT(run_book, RunBook)
 
@@ -196,7 +272,7 @@ void draw_runs_begin_recording() {
         return mode;
     }();
     RunBook& bk = run_book();
-    bk.on = false, bk.recording++, bk.turn_to(VK_NULL_HANDLE, -1, 0);
+    bk.on = false, bk.recording++, bk.turn_to(VK_NULL_HANDLE, -1, 0, 0);
     const int v = env && host && host->ab_value ? std::clamp(host->ab_value("RX_VK_DRAW_RUNS", env), 0, 8) : env;
     const bool able = push_packed_on() && draw_overhead_lean_mode == 1 && tex_desc_memo_mode == 1 && ubo_ssbo_fast_mode == 1 && !checkpoints_on() && !gprof_on() && !reactive::wanted();
     g_draw_runs = able ? v : 0;
@@ -655,14 +731,15 @@ inline bool run_state_near(const uint8_t* now, const DrawRun& r) {
 inline bool run_state_same(const uint8_t* now, const DrawRun& r) {
     return !std::memcmp(now + DrawRun::kAt1, r.state1, sizeof r.state1) && !std::memcmp(now + DrawRun::kAt2, r.state2, sizeof r.state2);
 }
-inline bool run_prog_same(const NvnState& s, uint64_t gen, const DrawRun& r) { return (gen && gen == r.prog_gen) || !std::memcmp(&s.prog, &r.prog, sizeof r.prog); }
 /// The way kept for the bound program and this state; one in a state near it where there is none (near: only looked for)
 DrawRun* run_find(const RunBook& bk, const NvnState& s, int prim, bool& near) {
     const uint8_t* const now = reinterpret_cast<const uint8_t*>(&s);
     DrawRun* other = nullptr;
     near = false;
-    for (DrawRun* r = bk.first(s.prog.serial); r; r = r->next) {
-        if (r->prog.serial != s.prog.serial || r->prim != prim || !run_state_near(now, *r) || std::memcmp(&s.prog, &r->prog, sizeof r->prog)) continue;
+    for (int i = bk.first(s.prog.serial); i >= 0; i = bk.next_of[i]) {
+        if (bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;
+        DrawRun* const r = bk.ways[(size_t)i].get();
+        if (!run_state_near(now, *r) || std::memcmp(&s.prog, &r->prog, sizeof r->prog)) continue;
         if (run_state_same(now, *r)) return r;
         if (!other || r->pass == bk.pass) other = r;   // (one of this pass before one that is to be renewed)
     }
@@ -801,7 +878,8 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     const bool jumps = runs_on(kRunJump);
     PipeEntry* restate = nullptr;
     bool jump = false, renewed = false;
-    const bool alike = r && r->prim == d.prim && run_prog_same(s, gen, *r);
+    // (v1.4.4: another program's number says at once that it is not: the words themselves lay cold in the way before)
+    const bool alike = r && bk.cur_prim == d.prim && ((gen && gen == bk.cur_gen) || (s.prog.serial == bk.cur_serial && !std::memcmp(&s.prog, &r->prog, sizeof r->prog)));
     if (!alike || !run_state_same(state, *r)) {
         bool near = alike && run_state_near(state, *r);
         if (jumps) {
@@ -920,7 +998,7 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
         COND_DRAW(vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance));
     }
     st_draws++, ps.draws++, run_st.drawn[kind]++, sh.drawn++, run_st.moved += images;
-    bk.cur = r;
+    bk.stands(r);
     return true;
 }
 
@@ -940,7 +1018,7 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
     const bool ours = (at.n || at.depth) && at.rt_serial == s.rt_serial && targets_serial == s.rt_serial && ps.open, across = runs_on(kRunJump) && runs_on(kRunAgain);
     if (ours && (bk.pass != st_passes || bk.cmd != cmd || bk.rt_serial != s.rt_serial)) {
         if (!across) bk.forget();
-        bk.turn_to(cmd, st_passes, s.rt_serial);
+        bk.turn_to(cmd, st_passes, s.rt_serial, run_targets_key(s.rt));
     }
     if (ours && across && bk.used) bk.on = true;   // (those of the passes before)
     const auto no = [&](RunWhy w) { run_st.why[w]++; };
@@ -1011,15 +1089,19 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
     std::memcpy(r->state1, state + DrawRun::kAt1, sizeof r->state1), std::memcpy(r->state2, state + DrawRun::kAt2, sizeof r->state2);
     std::memcpy(r->packed, packed, sh.n * 24);
     if (!known) {
-        RunBook::Head& h = bk.heads[RunBook::head_of(s.prog.serial)];
-        r->next = h.turn == bk.turn ? h.first : nullptr;
-        h = {bk.turn, r};
-        bk.used++, run_st.kept++;
+        bk.take(s.prog.serial, d.prim);
+        run_st.kept++;
     }
-    bk.on = true, bk.cur = r, bk.vb_stamp = ~0ull, sh.begun++;
+    bk.stands(r);
+    bk.on = true, bk.vb_stamp = ~0ull, sh.begun++;
     no(why);
 }
 }   // namespace
+/// (the render thread, v1.4.4) Another program is bound: the way its next draw goes, as it went here last, is asked for
+void draw_run_bound(uint64_t serial) {
+    const RunBook& bk = run_book();
+    if (bk.on && serial != bk.cur_serial) run_place_ask(run_place_key(serial, bk.targets_key), 1);
+}
 void draw_runs_log(double frames) {
     if (frames <= 0 || !run_st.whole) return;
     static const char* const what[kRunKinds] = {"with a depth target alone", "with colour targets", "of programs that follow pointers", "with sets", "that read a target of theirs", "back to one kept", "back to one of an earlier pass", "in the frame's tail"};

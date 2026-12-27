@@ -370,6 +370,12 @@ It checks itself: the first 2,000 draws of a kind (a jump is a kind of its own, 
 way too, and what the short way would have bound is compared with what was. Three differences turn that kind off, with a line in the log.
 `vk: draws in a row` says how many draws a frame go which way, and why. `tests/test_draw_runs.py` compares it with draws made from nothing.
 
+A way that is kept is about 5 KB, and up to 1,024 are, more than the caches hold. A play profile of a PS5 Pro at the entrance of Kokiri Forest (v1.4.2, 4,200 draws a
+frame) had 11 % of the render thread's time in looking for one: each step through the ways of a program read the way itself, cold. The list is numbers now, side by
+side ([`draw_runs.h`](../../../gpu/vk/draw_runs.h), `RunBook`), and a way is read once it is the one. Where it lies is noted by its program and the targets
+bound (`run_places`), so that the second thread (`RX_VK_DRAW_AHEAD`) can ask for its lines some draws ahead, on a core that shares its last cache with the render
+thread's. A place decides nothing: it only says which lines to fetch.
+
 `RX_VK_DRAW_QUICK` covers smaller steps of every draw: the words the shaders' constants are read from
 ([`quick_words.h`](../../../gpu/vk/quick_words.h)), texture handles ([`handle_eval.h`](../../../gpu/vk/handle_eval.h)), and the descriptor push made as
 one block of bytes. `HOS_AB` can flip both switches within one run.
@@ -386,6 +392,13 @@ frame the GPU waited (`gpu/vk/frame_overlap.h`). The `vk: frame ahead` lines cou
 [`gpu/vk/mem_account.h`](../../../gpu/vk/mem_account.h) is the one place where the renderer's roughly twenty memory pools
 meet. Each pool reports what it holds. One log line sums them beside the driver's count, and one arbiter asks the pools
 for memory back when the card is nearly full. `tests/test_mem_account.py` checks it.
+
+### How much of a PS5's GPU works
+
+The driver describes one GPU for both consoles, a base PS5's with 36 compute units; a Pro has 60. The masks that say which units take pixels and vertices would keep pixels
+to 32 of them by that description, but they are sent as 0 (the winsys never sets `spi_cu_en`), which the hardware is said to ignore. What it does is measured, not
+read off: `RX_VK_UNITS_TEST` ([`gpu_units.h`](../../../gpu/vk/gpu_units.h)) times the same arithmetic in a compute and in a pixel shader once at the start, and
+`vk: the GPU's own speed` says how many units' worth each did.
 
 ### How long textures stay on a PS5
 

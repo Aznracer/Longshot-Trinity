@@ -837,6 +837,7 @@ int isatty(int fd) { (void)fd; return 0; }   /* (no terminal on the console: sta
 void hos_ps5_sample_name(pthread_t thread, const char *name);
 int pthread_setname_np(pthread_t thread, const char *name) {
     pthread_set_name_np(thread, name);
+    if (pthread_equal(thread, pthread_self())) hos_ps5_sample_register();   /* (v1.4.4: the renderer's threads name themselves before anything else: they were "thread28") */
     hos_ps5_sample_name(thread, name);
     return 0;
 }
@@ -1265,8 +1266,12 @@ void hos_ps5_timing_probe(void) {
 #define SAMPLE_THREADS 256
 #define SAMPLE_SLOTS 2048
 #define SAMPLE_DEPTH 11
+#define SAMPLE_PAIRS 8192
 typedef struct { uint64_t hash; uint32_t count; uint8_t n; uintptr_t at[SAMPLE_DEPTH]; } SampleChain;
-typedef struct { pthread_t th; char name[32]; volatile int used; SampleChain chain[SAMPLE_SLOTS]; uint32_t other; } SampleThread;
+/* (Longshot Trinity v1.4.4: a chain there is no room for left is counted by its instruction and that one's caller alone: the render thread's chains filled the table in a
+   few seconds, and half of its samples were lost) */
+typedef struct { uintptr_t at[2]; uint32_t count; } SamplePair;
+typedef struct { pthread_t th; char name[32]; volatile int used; SampleChain chain[SAMPLE_SLOTS]; SamplePair pair[SAMPLE_PAIRS]; uint32_t other; } SampleThread;
 static SampleThread *sample_threads;
 static volatile int sample_n;
 static volatile int sample_on;
@@ -1326,6 +1331,14 @@ static void sample_handler(int sig, siginfo_t *si, void *uctx) {
             c->count++;
             return;
         }
+        const uintptr_t caller = n > 1 ? at[1] : 0;
+        slot = (uint32_t)((at[0] * 31 + caller) * 0x9E3779B97F4A7C15ull >> 40) & (SAMPLE_PAIRS - 1);
+        for (int probe = 0; probe < 128; probe++, slot = (slot + 1) & (SAMPLE_PAIRS - 1)) {
+            SamplePair *p = &t->pair[slot];
+            if (p->count && (p->at[0] != at[0] || p->at[1] != caller)) continue;
+            p->at[0] = at[0], p->at[1] = caller, p->count++;
+            return;
+        }
         t->other++;
         return;
     }
@@ -1359,6 +1372,8 @@ static void *sampler_main(void *arg) {
             for (int d = 0; d < c->n; d++) fprintf(f, " 0x%lx", (unsigned long)c->at[d]);
             fputc('\n', f);
         }
+        for (int k = 0; k < SAMPLE_PAIRS; k++)
+            if (t->pair[k].count) fprintf(f, "%u %s 0x%lx 0x%lx\n", t->pair[k].count, t->name, (unsigned long)t->pair[k].at[0], (unsigned long)t->pair[k].at[1]);
         if (t->other) fprintf(f, "%u %s other\n", t->other, t->name);
     }
     fclose(f);

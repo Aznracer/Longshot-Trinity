@@ -59,6 +59,7 @@
 #endif
 #include "wb_cpu_words_fast.h"
 #include "longshot_no_gpu.h"   // (why Vulkan listed no GPU, where the PC says: pick_device)
+#include "gpu_units.h"   // (v1.4.4: how much of the GPU works, timed at the start)
 #include "vk_flicker.h"
 #include "switches.h"   // (the switches' table: what the run has set, said at the start)
 #ifndef _WIN32
@@ -2501,6 +2502,7 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
          dev.props.driverVersion, mesh_note, dev.external_memory_host ? "yes" : "no",
          dev.graphics_pipeline_library ? "yes" : "no");
     logf("vk: driver: %s", driver_text().c_str());   // (the builders' Save my pipeline list reads it: longshot-builder share)
+    gpu_units::at_start();   // (RX_VK_UNITS_TEST)
     // (what this PC is, what it gets for it, and which of those a switch set: device_policy.h)
     device_policy_log(dev.policy, dev.facts, [](const char* line) { logf("%s", line); });
     // (the crash report's facts, as the bug report words them: builder/crates/crash/src/facts.rs reads the last of each)

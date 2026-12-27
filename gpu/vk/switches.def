@@ -901,6 +901,7 @@ SW(RX_VK_UI_GAME_FONT, kill, bool, "on: the game's own fonts where its files hav
 SW(RX_VK_UI_PROMPTS, diag, enum, "prompts follow the device used last", "Forces the menu's button prompts to controller (pad) or keyboard (keys), for screenshots of test runs.")
 SW(RX_VK_UNEVEN_BC, attempt, bool, "AMD uneven-BC-level fix off: BC3 as in v2.0.4", "=0 turns on resizing of ASTC-as-BC3 textures whose mip block grids do not halve evenly (the AMD seam-lines fix), on every card.")
 SW(RX_VK_UNEVEN_RGBA8, attempt, bool, "off: uneven textures are resized (when the fix is on)", "With RX_VK_UNEVEN_BC=0, keeps uneven-level textures as RGBA8 instead of resizing them for BC3.")
+SW(RX_VK_UNITS_TEST, diag, bool, "on on the PS5, off elsewhere", "Times the same arithmetic in a compute and a pixel shader once as the renderer starts (about 20 ms) and logs how many compute units took part; =0 does not.")
 SW(RX_VK_UNSWIZZLE_CHECK, diag, bool, "off: no check", "=1 checks each threaded unswizzle against a single-thread one and logs whether they match.")
 SW(RX_VK_UNSWIZZLE_IMPORT_MB, tune, int, "64 MB", "Below this size a big texture whose pool is not imported yet is unswizzled on the CPU, not imported for the GPU's unswizzle; 0 imports it as before.")
 SW(RX_VK_UPLOAD_BUDGET_MS, tune, float, "12 ms of uploads a frame, then new small ASTC textures wait a frame", "Sets the per-frame upload time after which new non-terrain ASTC textures are deferred to a later frame; 0 means no deferral.")

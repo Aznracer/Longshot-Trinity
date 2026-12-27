@@ -37,6 +37,7 @@ constexpr int kNvnStages = 8;
 static void set_dyn(const NvnState&, void* to, const void* from, size_t n) { std::memcpy(to, from, n); }
 static void dyn_moved(const NvnState&) {}
 static void prog_moved(const NvnState&) {}
+static void draw_run_bound(uint64_t) {}
 static void set_vattr(NvnState& s, const uint32_t (&v)[16], int n) { std::memcpy(s.vattr, v, sizeof v), s.nvattr = n; }
 static void log_stage_bind(uint32_t, int) {}
 %HANDLES%
@@ -224,6 +225,11 @@ RULES_MAIN = r'''
 #include "ahead.h"
 namespace ahead = mkwvk::ahead;
 bool ahead_able(); void ahead_walk_begins(); void ahead_prepare(const NvnState&, int, uint32_t, const uint8_t*, uint32_t); void ahead_say(double); void ahead_helper_did(int64_t, int64_t, int64_t, int64_t);
+// (draw_runs.h's places: tests/test_draw_runs.py. Asked for each program under other targets, once)
+static std::atomic<uint64_t> places_asked{0};
+static uint64_t run_targets_key(const nvn_p_set_rt& rt) { return (uint64_t)(uintptr_t)rt.color[0] * 31 + (uint64_t)(uintptr_t)rt.depth; }
+static uint64_t run_place_key(uint64_t serial, uint64_t targets) { return (serial * 0x9E3779B97F4A7C15ull ^ targets) | 1; }
+static void run_place_ask(uint64_t key, int ways) { if ((key & 1) && ways == 2) places_asked.fetch_add(1, std::memory_order_relaxed); }
 #include "ahead_draw.h"
 static int test(int argc, char** argv);
 int main(int argc, char** argv) { setvbuf(stdout, nullptr, _IONBF, 0); _Exit(test(argc, argv)); }
