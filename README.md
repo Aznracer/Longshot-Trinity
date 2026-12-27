@@ -89,7 +89,8 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v1.4.7 (a test, not released) | | not measured yet | |
+| v1.4.8 (a test, not released) | | not measured yet | |
+| v1.4.7 (a test, not released) | | stopped with an error on arriving at Lake Hylia: fixed in v1.4.8 | |
 | v1.4.6 (a test, not released) | | not measured yet | |
 | v1.4.5 (a test, not released) | 59 fps on average | 58.3 fps on average over all places, at 55 or more for 83% of the time: 60 in the Sacred Grove, 59 in the Graveyard and Kakariko, 56.5 in Kokiri Forest and 53.3 where the most is in view there (v1.4.6 has why) | Remote Play: 1440p output, 1080p display |
 | v1.4.4 (a test, not released) | 58 to 59 fps on average | 58.1 fps on average over all places, at 55 or more for 85% of the time (76% in v1.4.2); 55.3 where the most is in view (53.4) | Remote Play: 1440p output, 1080p display |
@@ -124,6 +125,10 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.8:** the stop at Lake Hylia is fixed. Many draws are made from what the same thing's last draw left, and one that then went the long way for a check kept another program's
+  list of where each entry lies. The draw after it wrote its data in the wrong places, and the driver read a buffer as a picture. The fault was possible since v1.1.0, and likely since
+  v1.4.6; v0.8.98 does not have it. And where the game does stop with an error, it now closes itself: v1.4.7 ran into the same error again and again, and the console hung as the
+  game was closed. Shadow maps that hold nothing but what others left are cleared, not unpacked, up to 17 ms of a frame each.
 - **v1.4.7:** a test that measures itself. Where the most is in view it times what the graphics chip does, pass by pass, looks where the busiest processor thread's time goes,
   and checks how fast the processor really runs, each for some seconds. So one ordinary run answers what took a second one with a setting before. When a frame stands still, the
   log says what the game waited for. And the memory a new area streams into is made ready while it loads, not in the frame that first draws it: that had cost 21 frames of

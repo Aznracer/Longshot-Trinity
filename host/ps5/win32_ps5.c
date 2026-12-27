@@ -872,6 +872,13 @@ static void *quit_watch(void *unused) {
         }
         if (restart_at > 0 && ticks == restart_at * 2) hos_ps5_restart("HOS_PS5_TEST_RESTART");
         sceKernelUsleep(500000);
+        {   /* (a thread that faults again and again stands still now: host/posix/win32_posix.c fault_again) */
+            extern volatile int hos_ps5_fault_ends;
+            if (__atomic_load_n(&hos_ps5_fault_ends, __ATOMIC_ACQUIRE)) {
+                notify_player("Longshot stopped after an error and was closed. Its log says what happened.");
+                hos_ps5_exit(3);
+            }
+        }
         if (access("/app0/quit-run.txt", F_OK) == 0) {
             unlink("/app0/quit-run.txt");
             fprintf(stderr, "[ps5] quit-run.txt: the run is over\n");

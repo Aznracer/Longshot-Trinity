@@ -29,7 +29,10 @@ static const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>
     pieces++, copied += n;
     return store.data() + (gpu - base);
 }
-struct { uint64_t gpu; } tex;
+struct { uint64_t gpu; bool uploaded, gpu_written; } tex;
+static int dz_on = 1;
+static bool wrote;
+template <class T> static uint64_t gpu_wrote_into(const T&) { return wrote ? 7 : 0; }
 static bool all_zero(uint64_t total) {
 '''
 TAIL = r'''
@@ -57,6 +60,14 @@ int main() {
     }
     CHECK(zeros > 500 && not_zeros > 500);
     printf("%d storages of zeros, %d with something\n", zeros, not_zeros);
+    // (v1.4.8: what others left in a heap of render targets is not looked at, unless something of the GPU's is known to be there, or it was uploaded before)
+    for (int k = 0; k < 64; k++) {
+        store.assign(200000, 1), bare.assign(8, 0), pieces = 0;
+        dz_on = k & 1 ? 2 : 1, tex.uploaded = k & 2, tex.gpu_written = k & 4, wrote = k & 8;
+        base = tex.gpu = k & 16 ? (1ull << 40) + 4096 : 0x40000000;
+        const bool left = dz_on == 2 && (k & 16) && !(k & 14);
+        CHECK(all_zero(200000) == left && (pieces == 0) == left);
+    }
     return bad != 0;
 }
 '''
@@ -85,12 +96,13 @@ def main():
         print(out[-600:], end="")
         if rc:
             return 1
-        for old, new in (("if (guest_untouched(tex.gpu + at, n)) continue;", ""), ("65536 - (tex.gpu + at) % 65536", "65536"), ("for (; i < n && !acc; i++) acc |= q[i];", "")):
+        for old, new in (("if (guest_untouched(tex.gpu + at, n)) continue;", ""), ("65536 - (tex.gpu + at) % 65536", "65536"), ("for (; i < n && !acc; i++) acc |= q[i];", ""),
+                         (" && !gpu_wrote_into(tex)", ""), (" && !tex.gpu_written", ""), ("tex.gpu >= (1ull << 40) && ", "")):
             assert loop.count(old) == 1, old
             if not run(loop.replace(old, new))[0]:
                 print("NOT CAUGHT: " + old)
                 return 1
-    print("PASS: a depth texture's storage looked at in pieces, 3 broken variants caught")
+    print("PASS: a depth texture's storage looked at in pieces, 6 broken variants caught")
     return 0
 
 

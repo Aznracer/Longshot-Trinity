@@ -1689,6 +1689,29 @@ static void fault_done(void) {
     long me = (long)hos_ps5_tid();
     __atomic_compare_exchange_n(&fault_tid, &me, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
+/* (Longshot Trinity v1.4.8) The same fault once more: whoever had the signal before took it and came back, or the default did not end the title, and the instruction runs and faults again,
+   thousands of times a second. The picture stood, the klog filled, and the console itself hung as the player closed the title (Lake Hylia, v1.4.7). The third time the thread stands still
+   and the title is closed, as its own menu closes it: by the thread that waits for such an end (host/ps5/win32_ps5.c quit_watch), as this one may hold any lock; by this one where the
+   other has not come to it in ten seconds */
+int sceKernelUsleep(unsigned microseconds);
+int sceSystemServiceLoadExec(const char *path, const char *const *argv);
+volatile int hos_ps5_fault_ends;   /* (read by quit_watch) */
+static void fault_again(int sig, uintptr_t rip, uintptr_t addr) {
+    void hos_ps5_klog_now(const char *fmt, ...);
+    static volatile uintptr_t last_rip, last_addr;
+    static volatile int times;
+    const uintptr_t was_rip = __atomic_exchange_n(&last_rip, rip, __ATOMIC_ACQ_REL), was_addr = __atomic_exchange_n(&last_addr, addr, __ATOMIC_ACQ_REL);
+    if (was_rip != rip || was_addr != addr) {
+        __atomic_store_n(&times, 1, __ATOMIC_RELEASE);
+        return;
+    }
+    if (__atomic_add_fetch(&times, 1, __ATOMIC_ACQ_REL) < 3) return;
+    hos_ps5_klog_now("[ps5] signal %d for the third time at eboot+%#lx: nothing ends the title for it, so it closes itself", sig, (unsigned long)(rip - hos_ps5_exe_base()));
+    __atomic_store_n(&hos_ps5_fault_ends, 1, __ATOMIC_RELEASE);
+    sceKernelUsleep(10000000);
+    (void)sceSystemServiceLoadExec("exit", NULL);
+    for (;;) sceKernelUsleep(100000);
+}
 struct fault_scope;
 static void fault_scope_end(void *unused) { (void)unused; fault_done(); }   /* (every return of on_signal) */
 #endif
@@ -1742,6 +1765,7 @@ static void on_signal(int sig, siginfo_t *si, void *uctx) {
     {   /* (said at once: the crash report's own lines go through a pipe the process's end can outrun) */
         void hos_ps5_klog_now(const char *fmt, ...);
         uintptr_t hos_ps5_exe_base(void);
+        fault_again(sig, (uintptr_t)uc->uc_mcontext.mc_rip, (uintptr_t)si->si_addr);
         hos_ps5_klog_now("[ps5] unhandled signal %d at eboot+%#lx, address %#lx (%s, mc_err %#lx)", sig,
                          (unsigned long)((uintptr_t)uc->uc_mcontext.mc_rip - hos_ps5_exe_base()), (unsigned long)si->si_addr,
                          HOS_FAULT_WRITE(uc) ? "write" : "read", (unsigned long)uc->uc_mcontext.mc_err);

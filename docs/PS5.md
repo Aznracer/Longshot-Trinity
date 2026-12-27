@@ -121,6 +121,12 @@ A run's switches are not in the player's `hookshot_env.txt`, which takes neither
 writes them to `hookshot_test_env.txt` in the title folder, read in its place and without its limits (the console starts a title
 with no environment to set `HOS_ENV_FILE` in), and removes the file when the run ends.
 
+## When the title stops with an error
+
+A fault nothing handles is written to the klog at once (`[ps5] unhandled signal`), with its instruction as an offset into eboot.bin, then the crash report with the registers and
+the addresses on the stack. The console may let the title go on after it, into the same fault again: the third time the thread stands still and the title closes itself
+(`host/posix/win32_posix.c` `fault_again`). `ps5/tools/trinity_run.py --sum <klog>` names the places by the build's link map.
+
 ## Finding a fault against the PC
 
 The same lift builds for the PC (`RX_CPM=.local/ps5-deps/cpm OOT_WORK=work/lift python -I nx2/build.py --standalone`), and

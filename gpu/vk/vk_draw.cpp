@@ -7062,6 +7062,7 @@ bool push_packed(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p, 
             return true;
         }
         std::memcpy(ps.packed, now, n);
+        std::memcpy(ps.packed_at, at, (wr.writes.size() + 1) * sizeof at[0]);   // (v1.4.8: their places too. Those kept were of the program before, where a draw the short way had left these)
     } else {
         ps.packed_n = 0;
         const size_t n = pack_writes(wr, *dt, ps.packed, ps.packed_at);
@@ -7076,6 +7077,7 @@ bool push_packed(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p, 
 /// The same where only these writes may have changed (update_ubo_descriptors). false: what stands was not pushed this way
 bool push_packed_delta(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p, const DescWriter& wr, Pushed& ps, const std::vector<uint32_t>& writes) {
     if (!ps.packed_n || ps.cmd != cmd || ps.layout != p.layout || ps.packed_writes != wr.writes.size()) return false;
+    if (wr.writes.size() > Pushed::kPackedWrites || ps.packed_at[wr.writes.size()] != ps.packed_n) return false;   // (not these writes' places)
     const DescTemplate* dt = desc_template_for(p);
     const VkDescriptorUpdateTemplate tpl = dt ? dt->push_tpl[bp == VK_PIPELINE_BIND_POINT_COMPUTE] : VK_NULL_HANDLE;
     if (!tpl || dt->fits <= 0 || ps.packed_n != dt->data_bytes) return false;

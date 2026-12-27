@@ -3665,15 +3665,19 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
         // In Kokiri 15 of 25 such reads were of zero storage: the shadow maps the game draws at one size (816 x 816) and
         // samples at another (812, 813) over the same memory. The bytes checked are guest_bytes', as the CPU route reads
         // them; a depth image cleared to 0 is what unswizzling zero storage makes. RX_VK_DEPTH_ZERO=0: off
-        static const bool dz_on = [] { const char* e = getenv("RX_VK_DEPTH_ZERO"); return !(e && env_value_off(e)); }();
-        static std::atomic<int64_t> dz_n{0}, dz_bytes{0}, dz_not{0};
+        static const int dz_on = [] { const char* e = getenv("RX_VK_DEPTH_ZERO"); return !e || !*e ? 2 : env_value_off(e) ? 0 : std::clamp(atoi(e), 1, 2); }();
+        static std::atomic<int64_t> dz_n{0}, dz_bytes{0}, dz_not{0}, dz_left{0};
         if (dz_on && !large_zero_checked && !dirty && (tex.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && tex.image && !tex.sparse && tex.type != VK_IMAGE_TYPE_3D) {
             // (Longshot Trinity v1.4.2) A piece of 64 KB at a time, read where it lies: 16 MB were copied together before the first word was looked at, half of the 17 ms
             // a 2400 x 2400 shadow map cost the frame that read it, eight times in 13 minutes of play. Nor is a unit the game never touched read (its memory comes with
             // the first read): it is zero
             static thread_local std::vector<uint8_t> zs;
+            // (v1.4.8) Nor is one looked at whose storage lies in a heap of render targets (a virtual pool), that nothing drew and no GPU buffer wrote: what lies there is what a
+            // streamed texture or another target left, never this one's depths, which only a GPU makes. One in five was not zero and was unswizzled all the same: 17 ms of a frame for
+            // a shadow map of 2400 x 2400, three in fourteen minutes of play, and a hundred and seventy smaller ones. Zero, as the four others get. =1: looked at, as before
+            const bool leftover = dz_on >= 2 && tex.gpu >= (1ull << 40) && !tex.uploaded && !tex.gpu_written && !gpu_wrote_into(tex);
             bool zero = true;
-            for (uint64_t at = 0, n; at < total && zero; at += n) {
+            for (uint64_t at = 0, n; at < total && zero && !leftover; at += n) {
                 n = std::min<uint64_t>(65536 - (tex.gpu + at) % 65536, total - at);
                 if (guest_untouched(tex.gpu + at, n)) continue;
                 const uint8_t* q = guest_bytes(tex.gpu + at, n, zs);
@@ -3693,10 +3697,11 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                 const VkClearDepthStencilValue z{0.0f, 0};
                 vkCmdClearDepthStencilImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &range);
                 const int64_t k = ++dz_n;
-                dz_bytes += (int64_t)total;
+                dz_bytes += (int64_t)total, dz_left += leftover;
                 if (k <= 4 || k % 200 == 0)
-                    logf("vk: depth buffer %ux%u NVN %#x (%.1f MB) all zero: cleared on the GPU (%lld so far, %.0f MB; %lld were not zero)",
-                         tex.width, tex.height, tex.nvn_format, total / 1048576.0, (long long)k, dz_bytes.load() / 1048576.0, (long long)dz_not.load());
+                    logf("vk: depth buffer %ux%u NVN %#x (%.1f MB) %s: cleared on the GPU (%lld so far, %.0f MB, %lld of them unseen; %lld were not zero)", tex.width, tex.height,
+                         tex.nvn_format, total / 1048576.0, leftover ? "never drawn, in a heap of targets" : "all zero", (long long)k, dz_bytes.load() / 1048576.0, (long long)dz_left.load(),
+                         (long long)dz_not.load());
                 return true;
             }
             dz_not++;

@@ -177,6 +177,36 @@ def profile(samples, link_map):
     return out
 
 
+def faults(path, version):
+    """Where the title crashed, by the build's names: each instruction that faulted, and the functions whose addresses lay on its stack. Nothing where it did not"""
+    seen, stack = {}, ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for s in f:
+            m = re.search(r"unhandled signal (\d+) at eboot\+0x([0-9a-f]+), address (0x[0-9a-f]+) \((\w+)", s)
+            if m:
+                seen[m.groups()] = seen.get(m.groups(), 0) + 1
+            m = re.search(r"the program's addresses on the stack \(eboot\+\):((?: 0x[0-9a-f]+)*)", s)
+            if m and not stack:
+                stack = m.group(1)
+    if not seen:
+        return []
+    link_map = os.path.join(HOME, "Desktop", "Trinity-" + short(version), "longshot-ps5-work", "link", "longshot.map")
+    named = lambda x: "eboot+%#x" % x
+    if os.path.isfile(link_map):
+        starts, names = functions(link_map)
+
+        def named(x):
+            i = bisect.bisect_right(starts, x) - 1
+            return "%s +%#x" % (plain(names[i][1]), x - starts[i]) if i >= 0 and x < starts[i] + names[i][0] else ""
+    L = ["", "IT CRASHED:"]
+    for (signal, at, address, how), n in list(seen.items())[:4]:
+        L.append("- signal %s, a %s at %s, %d times: %s (eboot+0x%s)" % (signal, how, address, n, named(int(at, 16)) or "not in the build's map", at))
+    calls = [c for c in (named(int(x, 16)) for x in stack.split()) if c]
+    if calls:
+        L.append("  on its stack: " + ", ".join(calls[:14]))
+    return L
+
+
 def sampled(path, version):
     """The samples of the run this log is of, brought over once; and their names. Nothing where there are none, or no build to name them by"""
     kept = os.path.join(HOME, "samples_%s.txt" % short(version))
@@ -357,7 +387,10 @@ def summary(path, version=None):
     log = read(path)
     version = log["version"] if log["version"] != "?" else version or "?"
     table = places(log)
+    crashed = faults(path, version)
     if not table:
+        if crashed:
+            print("\n".join(crashed) + "\n")
         stop("No frames of play in %s" % path)
     try:
         with open(RUNS) as f:
@@ -365,7 +398,7 @@ def summary(path, version=None):
     except (OSError, ValueError):
         runs = []
     before = next((r for r in reversed(runs) if r["version"] != version), None)
-    L = ["Longshot Trinity %s: %s, %s" % (version, log["console"] or "console not named", log["display"] or "display not named"), ""]
+    L = ["Longshot Trinity %s: %s, %s" % (version, log["console"] or "console not named", log["display"] or "display not named")] + crashed + [""]
     L.append("%-24s %6s %6s %7s %7s %6s%s" % ("place", "fps", "low", "GPU ms", "thread", "draws", "   before (%s)" % before["version"] if before else ""))
     everything = [w for w in log["windows"] if w["draws"] > 300 and not w["timed"]]
     route, seen = visits(log), {}
