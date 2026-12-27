@@ -402,6 +402,18 @@ state there. It keeps drawn textures the game has left for 600 presents, not 3,6
 4,608 MB allowed (v0.8.96 and v0.8.97) 400 MB more of old render targets stayed, a third of the compactions ran, and 550 to 780 MiB were left free
 after a warp.
 
+### Imports on a PS5
+
+The renderer reads the game's memory where it lies: a pool the game binds from is imported (`VK_EXT_external_memory_host`), and one not bound for 600
+recordings (half a second) is let go, so that its zeros can go back to the console. The import itself was the cost: the driver changed the protection of
+every page of it, 18 ms for 240 MiB, on the render thread. The guest window's mappings have the GPU's access from the start, so the driver asks
+`hos_ps5_gpu_reaches` first (`host/ps5/win32_ps5.c`, `ps5/mesa-patches/0006-import-access.patch`) and leaves such a range as it is. Anything that changes a
+protection in the window must keep `GPU_RW`. `HOS_PS5_GPU_GRANT=1` grants at each import, as before. `vk: a long frame:` says how many imports a slow frame
+made and what they took.
+
+A thread that a frame or the game waits for takes the window's lock with `window_enter`: the reclaim of zero units, which holds the lock over and over for a
+tenth of a second, stands back while one waits. `tests/test_ps5_import_access.py` runs both.
+
 ### The budget line
 
 The line appears every 600 presents, after `vk: memory:`, `vk: memory heaps:`, `vk: image blocks`,

@@ -4362,7 +4362,7 @@ int64_t st_bg_imports, st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefe
 // failed after asking it), or held: the range failed within ImportHolds::kGapMs, so import_pool returned at once without
 // asking the driver. A held retry is no import: counted as one, a range the driver refused showed as a million imports in
 // 0.0 ms. Read at close (import_stats_log) from another thread, so atomic.
-std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0};
+std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0}, st_import_ns{0};
 void bg_main();
 void bg_start() {   // (bg_mu held)
     static bool started;
@@ -4645,7 +4645,7 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             static double total_ms;   // (the driver attempts' time, made or refused)
             static int n, logged;
-            total_ms += ms;
+            total_ms += ms, st_import_ns.fetch_add((int64_t)(ms * 1e6), std::memory_order_relaxed);
             if (!ok) {   // (refused: its VkResult, the first 16 refusals; held for ImportHolds::kGapMs from now)
                 const int64_t refused = ++st_imports_refused;
                 if (failures++ < 16) {
@@ -4772,6 +4772,7 @@ bool import_in_background(uint64_t guest, uint64_t size) {
     return true;
 }
 } // namespace
+void memory_import_stats(int64_t* made, int64_t* ns) { *made = st_imports_made.load(std::memory_order_relaxed), *ns = st_import_ns.load(std::memory_order_relaxed); }
 void import_stats_log(const char* when) {
     logf("vk: imports at %s: %lld made, %lld refused by the driver, %lld lookups waited on a held range", when,
          (long long)st_imports_made.load(), (long long)st_imports_refused.load(), (long long)st_imports_held.load());

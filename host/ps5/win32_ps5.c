@@ -86,6 +86,16 @@ static volatile uintptr_t reclaim_lo = UINTPTR_MAX, reclaim_hi;   /* (v38 reclai
 static size_t free_count, free_cap;
 static int window_reserved;
 static pthread_mutex_t window_lock = PTHREAD_MUTEX_INITIALIZER;
+/* (Longshot Trinity v1.4.2) The lock for a thread the game or a frame waits for. The zero units' reclaim takes the lock again right after it lets it go, for 0.1 to
+   0.3 s every ten seconds, and the waiting thread seldom got in between: five imports of 4 MiB took 38 ms of a frame beside one of its passes. It stands back now
+   while someone waits here (window_stand_back) */
+static int window_wanted;
+static void window_enter(void) {
+    if (!pthread_mutex_trylock(&window_lock)) return;
+    __atomic_add_fetch(&window_wanted, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&window_lock);
+    __atomic_sub_fetch(&window_wanted, 1, __ATOMIC_SEQ_CST);
+}
 static int64_t block_next, block_end;         /* direct memory of the current block not mapped yet */
 static uint64_t committed_bytes;
 
@@ -299,7 +309,7 @@ int hos_ps5_decommit(void *addr, size_t size) {
        45 while a scene was up, and the game stood still for 1.8 s whenever it gave a large region back) */
     const double t0 = now_ms();
     uint64_t units = 0;
-    pthread_mutex_lock(&window_lock);
+    window_enter();
     for (uintptr_t at = ulo; at < uhi;) {
         uint64_t u = (at - HOS_PS5_GUEST_LO) / UNIT;
         if (unit_state[u] != U_COMMITTED) { at += UNIT; continue; }
@@ -365,7 +375,7 @@ void *VirtualAlloc(void *addr, SIZE_T size, DWORD type, DWORD protect) {
         return addr;
     }
     if (a == HOS_PS5_GUEST_LO && size == HOS_PS5_GUEST_HI - HOS_PS5_GUEST_LO && !(type & MEM_COMMIT)) {
-        pthread_mutex_lock(&window_lock);
+        window_enter();
         const int ok = reserve_window();
         pthread_mutex_unlock(&window_lock);
         if (!ok) { set_error(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
@@ -379,7 +389,7 @@ void *VirtualAlloc(void *addr, SIZE_T size, DWORD type, DWORD protect) {
            What the kernel or the GPU must find backed is committed with hos_ps5_commit_now (ReadFile and WriteFile
            buffers, the renderer's imported pools). */
         if (size >= LAZY_COMMIT) return addr;
-        pthread_mutex_lock(&window_lock);
+        window_enter();
         const int ok = window_reserved && commit_units_wait(a & ~(uintptr_t)(UNIT - 1), a + size);
         pthread_mutex_unlock(&window_lock);
         if (!ok) { set_error(ERROR_COMMITMENT_LIMIT); return NULL; }
@@ -417,7 +427,7 @@ static uint32_t secs_now(void) { return (uint32_t)(now_ms() / 1000.0) + 1; }
 static int commit_pinned(void *addr, size_t size, uint32_t until) {
     const uintptr_t a = (uintptr_t)addr;
     if (!size || !in_window(a, a + size)) return 1;
-    pthread_mutex_lock(&window_lock);
+    window_enter();
     if (window_reserved)
         for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++) {
             if (until == UINT32_MAX) {   /* (a pool's: counted, until the renderer frees it) */
@@ -432,13 +442,28 @@ static int commit_pinned(void *addr, size_t size, uint32_t until) {
     return ok;
 }
 int hos_ps5_commit_now(void *addr, size_t size) { return commit_pinned(addr, size, UINT32_MAX); }
+/* (Longshot Trinity v1.4.2, ps5/mesa-patches/0006-import-access.patch) The driver's question before it gives a range the GPU's access: 1 where all of it is backed in
+   the window. Every mapping there has the access from the start, and no change of protection takes it (the top of this file; the reclaim's does for a moment, of units
+   no import has pinned). HOS_PS5_GPU_GRANT=1: 0 always, granted at each import as before */
+int hos_ps5_gpu_reaches(const void *address, uint64_t bytes) {
+    static int as_before = -1;
+    if (as_before < 0) {
+        const char *e = getenv("HOS_PS5_GPU_GRANT");
+        as_before = e && e[0] == '1' && !e[1];
+    }
+    const uintptr_t a = (uintptr_t)address;
+    if (as_before || !bytes || !window_reserved || !in_window(a, a + bytes)) return 0;
+    for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + bytes - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
+        if (__atomic_load_n(&unit_state[u], __ATOMIC_ACQUIRE) != U_COMMITTED) return 0;
+    return 1;
+}
 int hos_ps5_commit_io(void *addr, size_t size) { return commit_pinned(addr, size, secs_now() + 30); }
 /* (v40, vk_memory.cpp reap_mirrors) a pool's import freed, the GPU past it: its pin on [addr, addr + size) goes. A count at its
    ceiling stays (more pools than it counts: pinned for good, as before) */
 void hos_ps5_gpu_unpin(void *addr, size_t size) {
     const uintptr_t a = (uintptr_t)addr;
     if (!size || !in_window(a, a + size)) return;
-    pthread_mutex_lock(&window_lock);
+    window_enter();
     for (uint64_t u = (a - HOS_PS5_GUEST_LO) / UNIT; u < (a + size - HOS_PS5_GUEST_LO + UNIT - 1) / UNIT; u++)
         if (unit_gpu_refs[u] && unit_gpu_refs[u] != UINT16_MAX) unit_gpu_refs[u]--;
     pthread_mutex_unlock(&window_lock);
@@ -1754,7 +1779,11 @@ static int unit_all_zero(uint64_t k) {
         if (p[i]) return 0;
     return 1;
 }
-enum { RECLAIM_RUN = 256 };
+enum { RECLAIM_RUN = 64 };   /* (units under one hold of the lock: 4 MiB; 16 MiB until v1.4.1, up to 10 ms where all of them went back) */
+/* (between two holds) while a thread waits in window_enter, 10 ms at most: the reclaim has all the time there is */
+static void window_stand_back(void) {
+    for (int k = 0; k < 500 && __atomic_load_n(&window_wanted, __ATOMIC_SEQ_CST); k++) sceKernelUsleep(20);
+}
 /* window_lock held: [u0, u0 + n) committed, unpinned, all zeros on two passes, mapped with prot */
 static uint64_t reclaim_run(uint64_t u0, uint64_t n, uint32_t prot) {
     if (free_count + n > free_cap) {
@@ -1777,7 +1806,7 @@ static uint64_t reclaim_run(uint64_t u0, uint64_t n, uint32_t prot) {
             void *at = (void *)(lo + k * UNIT), *place = at;
             const uint64_t bytes = (e - k) * UNIT;
             if (!zero[k]) {   /* (written since the last pass: as it was) */
-                sceKernelMprotect(at, bytes, (int)prot);
+                sceKernelMprotect(at, bytes, (int)prot | GPU_RW);   /* (hos_ps5_gpu_reaches counts on it, whatever the query says) */
                 for (uint64_t j = k; j < e; j++) unit_zero_seen[u0 + j] = 0;
                 k = e;
                 continue;
@@ -1810,7 +1839,7 @@ int hos_ps5_reclaim_fault(uintptr_t addr) {
         waited = 1, sceKernelUsleep(20);
     const uintptr_t at = addr & ~(uintptr_t)(UNIT - 1);
     if (!hos_ps5_unit_backed(addr)) {   /* (given back between the fault and here) */
-        pthread_mutex_lock(&window_lock);
+        window_enter();
         const int ok = commit_units_wait(at, at + UNIT);
         pthread_mutex_unlock(&window_lock);
         return ok;
@@ -1869,6 +1898,7 @@ static void *reclaim_main(void *unused) {
             }
             if (runn) given += reclaim_run(run0, runn, run_prot);
             pthread_mutex_unlock(&window_lock);
+            window_stand_back();
         }
         all += given;
         passes++;

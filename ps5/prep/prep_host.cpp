@@ -127,6 +127,9 @@ uint64_t hos_ps5_direct_room_fresh(void) { return 8ull << 30; }
 int32_t sceKernelAvailableFlexibleMemorySize(size_t* available) { return *available = 448ull << 20, 0; }
 int hos_ps5_commit_now(void*, size_t) { return 1; }
 void hos_ps5_gpu_unpin(void*, size_t) {}
+int hos_ps5_unit_untouched(uintptr_t) { return 0; }   // (every page here has its memory)
+int hos_ps5_raise_thread(int) { return 0; }
+void hos_ps5_frame_draws(int) {}
 int hos_ps5_render_core(int, int*) { return 0; }   // (no thread of play here to give a core of its own)
 const char* hos_ps5_console_language(int* id) {
     if (id) *id = 1;

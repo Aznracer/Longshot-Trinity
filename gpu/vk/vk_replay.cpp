@@ -2566,7 +2566,7 @@ struct AheadRun {
         ahead_on = false;   // (a submission within another, an early start's: its draws are not that job's)
         if (ahead_its.running || dump_on() || !ahead_wanted()) return;
         mine = ahead_its.running = ahead_on = true;
-        ahead_n = 0;
+        ahead_draw_n = 0;
         std::memcpy(static_cast<void*>(&ahead_its.s), &s, sizeof s);
         ahead_its.job = {handles, n, cb, p};
         ahead::Desk& desk = ahead_desk();
@@ -2587,7 +2587,7 @@ struct AheadRun {
 /// The next plain draw of the job, at op; over once it is made
 struct AheadDraw {
     explicit AheadDraw(const uint8_t* op) {
-        if (ahead_on) ahead_desk().draw(++ahead_n), ahead_op = op;
+        if (ahead_on) ahead_desk().draw(++ahead_draw_n), ahead_op = op;
     }
     ~AheadDraw() { ahead_op = nullptr; }
 };
@@ -6302,13 +6302,15 @@ void log_frame_stats() {
 void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
     static frame_notes::Loads loads;
     static frame_notes::Longs longs(400);
-    static int64_t first_at = 0, l_prof[PROF_COUNT] = {}, l_wait = 0, l_main[3] = {}, l_loads = 0, l_uploads = 0, l_bytes = 0;
+    static int64_t first_at = 0, l_prof[PROF_COUNT] = {}, l_wait = 0, l_main[3] = {}, l_loads = 0, l_uploads = 0, l_bytes = 0, l_imports = 0, l_import_ns = 0;
     if (!first_at) first_at = now_ns;
     int64_t prof[PROF_COUNT], main[3] = {}, up = 0, astc = 0, bytes = 0;
     std::memcpy(prof, prof_ns, sizeof prof);
     const int64_t wait = st_wait_ns, read = census.play_loads.load(std::memory_order_relaxed);
     if (host->main_thread_times) host->main_thread_times(main);
     texture_stats(&up, &astc, &bytes);
+    int64_t imports = 0, import_ns = 0;
+    memory_import_stats(&imports, &import_ns);
     const double at = (now_ns - first_at) / 1e9;
     switch (loads.frame(now_ns, took_ns, draws)) {
     case frame_notes::Loads::kArrived:
@@ -6322,16 +6324,16 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
     if (longs.frame(took_ns, draws)) {
         const auto ms = [&](int phase) { return (prof[phase] - l_prof[phase]) / 1e6; };
         logf("vk: a long frame: %.0f ms, at %.1f s, %lld draws; the render thread: %.0f ms of work (programs %.0f with %lld read, pipelines %.0f, %lld uploads of %.0f MB %.0f, "
-             "memory %.0f), the GPU waited for %.0f; the game's main thread: %.0f on a core, %.0f waiting for one, %.0f blocked",
+             "memory %.0f, %lld imports of the game's memory %.0f), the GPU waited for %.0f; the game's main thread: %.0f on a core, %.0f waiting for one, %.0f blocked",
              took_ns / 1e6, at, (long long)draws, ms(PROF_SUBMIT) + ms(PROF_PRESENT), ms(PROF_PROGRAM), (long long)(read - l_loads), ms(PROF_PIPE), (long long)(up - l_uploads),
-             (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
+             (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (long long)(imports - l_imports), (import_ns - l_import_ns) / 1e6, (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
     }
 #ifdef __PROSPERO__
     hos_ps5_frame_draws((int)draws);   // (HOS_PS5_SAMPLE=busy: the profiler's sign of a heavy view)
 #endif
     occ_say(took_ns, draws, prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT]);
     std::memcpy(l_prof, prof, sizeof prof), std::memcpy(l_main, main, sizeof main);
-    l_wait = wait, l_loads = read, l_uploads = up, l_bytes = bytes;
+    l_wait = wait, l_loads = read, l_uploads = up, l_bytes = bytes, l_imports = imports, l_import_ns = import_ns;
 }
 
 /// (longshot) Once a game frame: every 600 a status line (the video memory, DLSS's details while it draws), and every 60

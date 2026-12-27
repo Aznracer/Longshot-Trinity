@@ -1,0 +1,31 @@
+Memory the title mapped for the GPU itself is not given the GPU's access again at each import (Longshot Trinity).
+
+VK_EXT_external_memory_host's import changes the protection of the whole range, page by page: 18 ms for a 240 MiB pool on a
+PS5 Pro, 3 ms for 84 MiB, on the thread that records the frame. The title imports its game's memory again and again,
+some 3,500 times in 13 minutes of play (1.8 s in all, 67 ms of one frame as a menu closed), and has mapped it with the
+GPU's access from the start. It says so (hos_ps5_gpu_reaches, a weak name), and the range is left as it is; any other
+memory is granted as before.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0005, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+index 9c88ee3..7fadbd2 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+@@ -1064,9 +1064,15 @@ radv_ps5_memory_map_at(const struct radv_ps5_memory *memory, void *address)
+    return result == 0;
+ }
+ 
++/* The title's own answer, where it has one: 1 when every page of the range is
++ * mapped with the GPU's access already. */
++__attribute__((weak)) int hos_ps5_gpu_reaches(const void *address, uint64_t bytes);
++
+ bool
+ radv_ps5_memory_grant_gpu(void *address, uint64_t bytes)
+ {
++   if (hos_ps5_gpu_reaches && hos_ps5_gpu_reaches(address, bytes))
++      return true;
+    /* A title's anonymous memory takes GPU access this way, and a shader then
+     * writes it through the CPU's address (HARDWARE_FINDINGS.md, 2026-09-27). */
+    return sceKernelMprotect(address, bytes,

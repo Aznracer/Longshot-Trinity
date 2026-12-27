@@ -176,7 +176,7 @@ void ahead_prepare(const NvnState& s, int prim, uint32_t n, const uint8_t* op, u
 
 // ---- the render thread ----
 const uint8_t* ahead_op = nullptr;   // (the plain draw in hand, vk_replay.cpp; null: none, or no helper)
-uint32_t ahead_n = 0;                // (its number in the job)
+uint32_t ahead_draw_n = 0;                // (its number in the job)
 ahead::Desk& ahead_desk() { return ah::desk; }
 namespace { namespace ah {
 struct {
@@ -236,7 +236,7 @@ const Program* ahead_program(const NvnState& s, ProgramKind kind, const uint8_t 
     if (const uint64_t sign = ah::targets_sign(at.n, at.samples, at.color_format, at.depth_format); sign != ah::sign_now || ah::sign_serial != s.rt_serial || ah::sign_state != &s)
         ah::targets_are(s, at, types, sign);
     ah::st.asked++;
-    const ahead::Packet* k = ah::desk.find(ahead_n, ahead_op);
+    const ahead::Packet* k = ah::desk.find(ahead_draw_n, ahead_op);
     if (!k) ah::st.missing++;
     else if (k->reg != registrations_generation() || k->targets != ah::sign_now || k->tonemap != (uint8_t)scene_tonemap_on() || at.rt_serial != s.rt_serial) ah::st.refused++, k = nullptr;
     if (!k || !k->program || ah::programs_proof.off() || ah::programs_proof.look()) {

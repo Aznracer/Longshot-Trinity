@@ -1602,6 +1602,21 @@ const uint8_t* guest_bytes(uint64_t gpu, uint64_t n, std::vector<uint8_t>& scrat
     return scratch.data();
 }
 
+/// (Longshot Trinity v1.4.2) Whether [gpu, gpu + n), within 64 KB of an address, has no memory yet on the PS5: it reads as zeros, and reading it would give it some. Of
+/// storage in a virtual pool alone (over 1 TB): the others' is read as the capture has it
+bool guest_untouched(uint64_t gpu, uint64_t n) {
+#ifdef __PROSPERO__
+    if (gpu < (1ull << 40)) return false;
+    uint64_t avail = 0;
+    const uint8_t* const p = host->gpu_ptr(gpu, &avail);
+    if (!p || avail < n) return false;
+    return hos_ps5_unit_untouched((uintptr_t)p) && hos_ps5_unit_untouched((uintptr_t)p + n - 1);
+#else
+    (void)gpu, (void)n;
+    return false;
+#endif
+}
+
 /// The alpha an RGB format widened to RGBA gets: one in the format's own encoding (by component size alone, SNORM8 read
 /// -0.008, UNORM16 0.23 and the integer formats 255, 15360 or 0x3F800000)
 uint32_t widen_alpha(VkFormat f) {
@@ -3635,10 +3650,14 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
         static const bool dz_on = [] { const char* e = getenv("RX_VK_DEPTH_ZERO"); return !(e && env_value_off(e)); }();
         static std::atomic<int64_t> dz_n{0}, dz_bytes{0}, dz_not{0};
         if (dz_on && !large_zero_checked && !dirty && (tex.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && tex.image && !tex.sparse && tex.type != VK_IMAGE_TYPE_3D) {
+            // (Longshot Trinity v1.4.2) A piece of 64 KB at a time, read where it lies: 16 MB were copied together before the first word was looked at, half of the 17 ms
+            // a 2400 x 2400 shadow map cost the frame that read it, eight times in 13 minutes of play. Nor is a unit the game never touched read (its memory comes with
+            // the first read): it is zero
             static thread_local std::vector<uint8_t> zs;
             bool zero = true;
-            for (uint64_t at = 0; at < total && zero; at += 16ull << 20) {
-                const uint64_t n = std::min<uint64_t>(16ull << 20, total - at);
+            for (uint64_t at = 0, n; at < total && zero; at += n) {
+                n = std::min<uint64_t>(65536 - (tex.gpu + at) % 65536, total - at);
+                if (guest_untouched(tex.gpu + at, n)) continue;
                 const uint8_t* q = guest_bytes(tex.gpu + at, n, zs);
                 uint64_t acc = 0, i = 0;
                 for (; i + 8 <= n && !acc; i += 8) {
@@ -3776,9 +3795,9 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                                     rows_n = (uint64_t)(b - a) * row_bytes;
                                     mine.assign(rows_n, 0);
                                     const uint64_t at = from + (uint64_t)a * row_bytes;
-                                    for (uint64_t o = 0; o < rows_n && at + o < total; o += 0x10000) {
-                                        const uint64_t k = std::min<uint64_t>({0x10000, rows_n - o, total - at - o});
-                                        host->gpu_read(tex.gpu + at + o, mine.data() + o, k);
+                                    for (uint64_t o = 0, k; o < rows_n && at + o < total; o += k) {   // (in units of the game's memory: one never touched is not read)
+                                        k = std::min<uint64_t>({0x10000 - (tex.gpu + at + o) % 0x10000, rows_n - o, total - at - o});
+                                        if (!guest_untouched(tex.gpu + at + o, k)) host->gpu_read(tex.gpu + at + o, mine.data() + o, k);
                                     }
                                     rows = mine.data();
                                 } else {

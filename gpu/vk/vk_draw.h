@@ -96,7 +96,7 @@ void ahead_prepare(const NvnState& s, int prim, uint32_t n, const uint8_t* op, u
 /// The render thread's: whether the tables it goes by are on; the plain draw in hand (null: none, or no helper) and its number in the job; the log's lines, every 600 presents
 bool ahead_able();
 extern const uint8_t* ahead_op;
-extern uint32_t ahead_n;
+extern uint32_t ahead_draw_n;
 ahead::Desk& ahead_desk();
 void ahead_helper_did(int64_t draws, int64_t late, int64_t busy_ns, int64_t sleeps);
 void ahead_waited(int64_t ns);   // (for the helper, at a job's end)

@@ -69,7 +69,7 @@ static bool any(const char* a, const char* b) {
 struct Pool { uint64_t lo = 0, hi = 0; };
 /* GUESTPOOL */;
 [[maybe_unused]] static int failures;
-[[maybe_unused]] static std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0};
+[[maybe_unused]] static std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0}, st_import_ns{0};
 static ImportHolds import_holds;
 static std::mutex import_holds_mu;
 static thread_local bool import_cooling;

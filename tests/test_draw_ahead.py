@@ -313,7 +313,7 @@ static int test(int argc, char** argv) {
         at.n = 1, at.color_format[0] = (VkFormat)formats[rt], at.rt_serial = S.rt_serial;
         uint8_t types[8]{};
         types[0] = formats[rt] != VK_FORMAT_FLOATS;
-        ahead_op = n(30) ? stream : stream + 1, ahead_n = 1;   // (now and then a draw the helper has nothing of)
+        ahead_op = n(30) ? stream : stream + 1, ahead_draw_n = 1;   // (now and then a draw the helper has nothing of)
         const int64_t p0 = ah::st.taken_programs, e0 = ah::st.taken_pipelines;
         const Program* got = ahead_program(S, ProgramKind::Graphics, types, at);
         if (ah::st.taken_programs != p0) {
