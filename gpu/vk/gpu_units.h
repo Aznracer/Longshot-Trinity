@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include "../../host/test_build.h"
 #include "shaders/clear_vert_spv.h"
 #include "shaders/units_where_comp_spv.h"
 #include "shaders/units_where_frag_spv.h"
@@ -247,7 +248,7 @@ struct Rig {
 /// As the renderer starts, its device made and nothing submitted yet
 inline void at_start() {
 #ifdef __PROSPERO__
-    constexpr int normal = 1;
+    constexpr int normal = TRINITY_TEST_BUILD;
 #else
     constexpr int normal = 0;
 #endif

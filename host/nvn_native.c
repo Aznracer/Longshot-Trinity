@@ -307,6 +307,20 @@ NV(nvnMemoryPoolBuilderSetDefaults) { memset(P(0), 0, sizeof(nvn_pool_builder));
 NV(nvnMemoryPoolBuilderSetDevice) { ((nvn_pool_builder *)P(0))->dev = P(1); }
 NV(nvnMemoryPoolBuilderSetStorage) { ((nvn_pool_builder *)P(0))->mem = U64(1); ((nvn_pool_builder *)P(0))->size = U64(2); }
 NV(nvnMemoryPoolBuilderSetFlags) { ((nvn_pool_builder *)P(0))->flags = U32(1); }
+#ifdef __PROSPERO__
+/* (Longshot Trinity v1.4.7) The areas stream in through pools of 15 MB, whose pages got their memory as the renderer first imported one: up to 13.6 ms of the frame that drew the first of
+   it, 21 frames of more than 2 ms in fourteen minutes of play. The thread that makes the pool, one that loads, has them backed now, a megabyte at a time so that nobody waits long for the
+   window's lock. What is not imported within half a minute goes back with the other zeros (host/ps5/win32_ps5.c). HOS_PS5_POOLS_AHEAD=0: at the import, as before */
+static void pool_back_ahead(uint64_t mem, uint64_t size) {
+    int hos_ps5_commit_io(void *addr, size_t size);
+    static int on = -1;
+    if (on < 0) on = env_on_or("HOS_PS5_POOLS_AHEAD", 1);
+    if (!on || size < (8u << 20) || size > (64u << 20) || hos_thread_serial(hos_self())) return;
+    const int away = hos_vcore_away();
+    for (uint64_t at = 0; at < size; at += 1u << 20) hos_ps5_commit_io(GP(mem + at), (size_t)(size - at < (1u << 20) ? size - at : 1u << 20));
+    if (away) hos_vcore_back();
+}
+#endif
 /* Prepare output descriptors before their pool or textures are registered with replay. */
 static char detached_descriptor_only;
 NV(nvnMemoryPoolInitialize) {
@@ -345,6 +359,9 @@ NV(nvnMemoryPoolInitialize) {
     o->gpu = b->mem;
     if (u_ == &detached_descriptor_only) { RET(1); return; }
     hos_gpu_track(o->gpu, o->size, 1);   /* (the CPU's writes to it reach the renderer through write watch) */
+#ifdef __PROSPERO__
+    pool_back_ahead(o->mem, o->size);
+#endif
     rx_nvn_pool_created(o->gpu, o->size);
     void hos_prompts_pool(uint64_t mem, uint64_t size);   /* (longshot, prompts.c: the button prompts' textures, changed in place) */
     hos_prompts_pool(o->mem, o->size);

@@ -1596,6 +1596,8 @@ int main(int argc, char **argv) {
         hos_log("ps5: %s", line);
     }
     void hos_ps5_memory_floor_start(void);
+    void hos_stand_watch_start(void);
+    hos_stand_watch_start();   /* (HOS_STAND_WATCH: what the main thread waits for when a frame stands still, host/stand_watch.h) */
     hos_ps5_memory_floor_start();   /* (the title closes itself before the console runs out of memory: host/ps5/win32_ps5.c) */
 #endif
     hos_options_choose();   /* (before the Discord status reads it, below: host/options_path.c) */

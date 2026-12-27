@@ -44,6 +44,8 @@
 #include "vk_flicker.h"
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
 #include "vk_gprof.h"
+#include "../../host/test_build.h"
+#include "core_clock.h"
 #include "vk_framegen.h"
 #include "room_ahead.h"
 #include "vk_dlss.h"   // (longshot: dlss_fg_idle)
@@ -1432,6 +1434,7 @@ Recording& begin_recording(uint64_t value) {
         gprof_collect(r.slot);
     }
     const int adaptive_mode = part_adaptive_mode();
+    gprof_next();   // (whether this one is timed: before anything asks)
     const bool lazy_upload = part_adaptive_fast::lazy_upload_allowed(
         adaptive_mode, gprof_on(), fo_tracking(),
         rec::mode() == rec::THREAD || rec::mode() == rec::DEFER);
@@ -6371,6 +6374,14 @@ void log_frame_stats() {
         }
         l_gpu = st_gpu_ns, st_gpu_max_ns = 0;
         gprof_report(120);
+        gprof_self(120, (d - l_d) / 120.0);
+#ifdef __PROSPERO__
+        if (TRINITY_TEST_BUILD) {
+            static CoreClock clock;
+            clock.look();
+            if (clock.looks >= 5) logf("vk: the render thread's core runs at %.2f GHz (%.2f at the least of %d looks)", clock.sum / clock.looks, clock.least, clock.looks), clock = {};
+        }
+#endif
         l_d = d, l_sk = sk, l_di = di, l_pass = passes, l_sub = st_submits, l_up = up, l_upb = upb, l_bar = st_barriers;
         l_ubu = st_ub_updates, l_ubo = st_ub_overlays, l_wait = st_wait_ns;
         fps_t = now, fps_n = 0;
@@ -6409,7 +6420,7 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
              (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (long long)(imports - l_imports), (import_ns - l_import_ns) / 1e6, (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
     }
 #ifdef __PROSPERO__
-    hos_ps5_frame_draws((int)draws);   // (HOS_PS5_SAMPLE=busy: the profiler's sign of a heavy view)
+    hos_ps5_frame_draws(gprof_on() ? 0 : (int)draws);   // (HOS_PS5_SAMPLE: the profiler's sign of a heavy view, and of the thread that prepares it; not while the passes are timed)
 #endif
     occ_say(took_ns, draws, prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT]);
     std::memcpy(l_prof, prof, sizeof prof), std::memcpy(l_main, main, sizeof main);

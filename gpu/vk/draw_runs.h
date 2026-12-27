@@ -367,7 +367,7 @@ void draw_runs_begin_recording() {
     RunBook& bk = run_book();
     bk.on = false, bk.recording++, bk.turn_to(VK_NULL_HANDLE, -1, 0, 0, 0);
     const int v = env && host && host->ab_value ? std::clamp(host->ab_value("RX_VK_DRAW_RUNS", env), 0, 10) : env;
-    const bool able = push_packed_on() && draw_overhead_lean_mode == 1 && tex_desc_memo_mode == 1 && ubo_ssbo_fast_mode == 1 && !checkpoints_on() && !gprof_on() && !reactive::wanted();
+    const bool able = push_packed_on() && draw_overhead_lean_mode == 1 && tex_desc_memo_mode == 1 && ubo_ssbo_fast_mode == 1 && !checkpoints_on() && !reactive::wanted();
     g_draw_runs = able ? v : 0;
     bk.on = g_draw_runs > kRunOpens && bk.live();   // (its first draw may be one of those kept)
 }
@@ -1177,10 +1177,12 @@ struct RunOpening {
     uint32_t reads = 0;
     Texture* read[8];
 };
-/// The layout the depth is held in where the pass that is to begin goes on from, as draw() asks it: the open one's, or the one some steps came in the middle of
-inline bool run_open_read_only(VkCommandBuffer cmd, const Pass& ps, const Targets& at) {
+/// Whether a draw can be none of the pass some steps came in the middle of (draw_hazards)
+inline bool run_resume_hazard(uint16_t samples, uint16_t writes) { return (samples & pass_resume.written & ~writes) || (writes & pass_resume.sampled_targets); }
+/// The layout the depth is held in where the pass that is to begin goes on from, as draw() asks it: the open one's, or the one some steps came in the middle of (where it can go on)
+inline bool run_open_read_only(VkCommandBuffer cmd, const Pass& ps, const Targets& at, uint16_t samples, uint16_t writes) {
     return (ps.open && ps.depth == at.depth_view && ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) ||
-           (!ps.open && pass_resume_live(cmd) && pass_resume.depth == at.depth_view && pass_resume.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+           (!ps.open && pass_resume_live(cmd) && pass_resume.depth == at.depth_view && pass_resume.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL && !run_resume_hazard(samples, writes));
 }
 
 /// (v1.4.1) A way kept from another pass, made right for a draw of the open one: what hung on that pass is asked again, as draw() asks it, and its buffers are to be
@@ -1243,7 +1245,7 @@ inline bool run_open_read_only(VkCommandBuffer cmd, const Pass& ps, const Target
     if (samples & writes) return no(kRunFeedback);
     if (cached_targets.depth) {
         const VkImageLayout held = depth_attachment_layout((samples & 1u << 8) != 0, (writes & 1u << 8) != 0,
-                                                           opening ? run_open_read_only(cmd, ps, cached_targets) : ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+                                                           opening ? run_open_read_only(cmd, ps, cached_targets, samples, writes) : ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
         if (opening) opening->layout = held;
         else if (held != ps.depth_layout) return no(kRunLayout);
     }
@@ -1276,7 +1278,7 @@ void run_open(VkCommandBuffer cmd, const DrawRun& r, const RunOpening& o) {
     Pass& ps = pass();
     Targets at = cached_targets;
     at.depth_layout = o.layout;
-    if (!ps.open && pass_resume_live(cmd) && ((r.samples & pass_resume.written & ~r.writes) || (r.writes & pass_resume.sampled_targets))) pass_resume_drop();
+    if (!ps.open && pass_resume_live(cmd) && run_resume_hazard(r.samples, r.writes)) pass_resume_drop();
     for (uint32_t i = 0; i < o.reads; i++) {
         if (o.read[i]->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) end_pass(cmd);
         texture_transition_layout(cmd, o.read[i], VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
@@ -1442,6 +1444,7 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     }
     draw_scene_notes(s, cached_targets);
     if (skinned && skinned->depth) [[unlikely]] temporal_note_skinned_draw(*skinned);
+    if (gprof_on()) [[unlikely]] gprof_run(cmd, p.key);   // (which program's draws the graphics chip is timed at, vk_gprof.h)
     OccGuard occ(cmd, d);
     if (!bk.complete) occ.drop(kOccVertexInput);
     if (d.indexed) {

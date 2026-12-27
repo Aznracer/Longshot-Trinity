@@ -433,6 +433,13 @@ were at once, with how many lanes at work, and the GPU's own clock meanwhile. Pi
 and each still did half as much; eight ways to deal the screen out to the shader arrays changed nothing, and are gone again. So the next question is what holds a wave up (v1.4.6): both
 kinds are timed in waves of 64 and of 32 lanes, with instructions of eight bytes and of four.
 
+A test build (`host/test_build.h`) also looks at itself in play, so that an ordinary run says what the next version needs to know. Where two counts of 120 presents in a row had
+3,400 draws a frame or more, 600 presents are timed by pass and 600 more by program ([`pass_timing_self.h`](../../../gpu/vk/pass_timing_self.h)), at most three times and only for
+more than the look before; draws go the short way meanwhile, so what is timed is what is played. In frames of 3,700 draws the render thread is sampled every millisecond for 30 s
+(`HOS_PS5_SAMPLE=self`). `vk: the render thread's core runs at` is its real clock ([`core_clock.h`](../../../gpu/vk/core_clock.h)). And a thread looks every 4 ms whether the game's main
+thread stands: a stand of 25 ms or more has a line with the game's code it waits in, who was on the game's cores meanwhile, and the files read
+([`stand_watch.h`](../../../host/stand_watch.h)). `ps5/tools/trinity_run.py` puts all of it into its summary. A release has each of them off.
+
 ### What a barrier asks of a PS5's driver
 
 The console's driver turns a barrier into the caches it empties, by the kinds of access that are named: any write named as the source throws the whole second cache (4 MB) away,

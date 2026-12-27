@@ -12,9 +12,11 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using namespace std::chrono_literals;
 
+constexpr int64_t STAND_LOOK_NS = 12000000;   // (host/stand_watch.h)
 struct HosThread {
     int vc_held = 0, vc_escaped = 0, releases = 0, takes = 0; bool returning_caller = false;
-    int64_t away_at = 0, blocked_total = 0;   // (the frame trace's blocked time, host/hos_thread.c)
+    int64_t away_at = 0, away_long = 0, blocked_total = 0;   // (the frame trace's blocked time, host/hos_thread.c)
+    int serial = 0;
 };
 static volatile int hos_fps_timing;   // (the FPS counter's Breakdown off: away/back take no times)
 static int64_t hos_now_ns() { return 0; }

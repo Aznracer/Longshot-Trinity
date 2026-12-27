@@ -1259,8 +1259,11 @@ void hos_ps5_timing_probe(void) {
    leaf functions). /app0/ps5_samples.txt gets one line per thread and chain: "<count> <thread> <eboot offset>..."
    (ps5/tools/samples.py names them). No allocation and no thread-local storage in the handler.
    HOS_PS5_SAMPLE=busy,<seconds>[,<draws>] (Longshot Trinity v1.4.0): from the first frame of so many draws on (3500), only while the frames have as many, until
-   that many seconds of them are in: a scene's heaviest view, whenever the player stands before it ---- */
+   that many seconds of them are in: a scene's heaviest view, whenever the player stands before it
+   HOS_PS5_SAMPLE=self,<seconds>[,<draws>] (v1.4.7; a test build's default, self,30,3700; 0: none): in the same views the render thread alone, every millisecond, and not while the passes
+   are timed (gpu/vk/vk_gprof.h). An interrupt of one thread in a thousand microseconds costs it some three, so an ordinary run brings the busiest thread's profile with it ---- */
 #include <signal.h>
+#include "../test_build.h"
 #include <ucontext.h>
 #include <ps5platform/context.h>   /* (the console's machine context: mc_rip where the fork's header puts it) */
 #define SAMPLE_THREADS 256
@@ -1276,11 +1279,20 @@ static SampleThread *sample_threads;
 static volatile int sample_n;
 static volatile int sample_on;
 static volatile int sample_draws, sample_busy_at;   /* (busy: the last frame's draws; how many make one) */
-void hos_ps5_frame_draws(int draws) { sample_draws = draws; }
+static int sample_self;                             /* (the render thread alone: the one that says a frame's draws) */
+void hos_ps5_frame_draws(int draws) {
+    if (sample_self && sample_threads && !sample_threads[0].used) {
+        sample_threads[0].th = pthread_self();
+        snprintf(sample_threads[0].name, sizeof sample_threads[0].name, "mkw_vk_replay");
+        __atomic_store_n(&sample_threads[0].used, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&sample_n, 1, __ATOMIC_RELEASE);
+    }
+    sample_draws = draws;
+}
 
 void hos_ps5_sample_register(void) {
     static _Thread_local int registered;   /* (once a thread: the renderer's own threads come by SetThreadPriority) */
-    if (!sample_threads || registered) return;
+    if (!sample_threads || sample_self || registered) return;
     registered = 1;
     const int i = __atomic_fetch_add(&sample_n, 1, __ATOMIC_ACQ_REL);
     if (i >= SAMPLE_THREADS) return;
@@ -1289,7 +1301,7 @@ void hos_ps5_sample_register(void) {
     __atomic_store_n(&sample_threads[i].used, 1, __ATOMIC_RELEASE);
 }
 void hos_ps5_sample_name(pthread_t thread, const char *name) {
-    if (!sample_threads) return;
+    if (!sample_threads || sample_self) return;
     for (int i = 0; i < sample_n && i < SAMPLE_THREADS; i++)
         if (sample_threads[i].used && pthread_equal(sample_threads[i].th, thread)) {
             snprintf(sample_threads[i].name, sizeof sample_threads[i].name, "%s", name);
@@ -1354,7 +1366,7 @@ static void *sampler_main(void *arg) {
         const int now_too = !sample_busy_at || sample_draws >= sample_busy_at;
         for (int i = 0; now_too && i < sample_n && i < SAMPLE_THREADS; i++)
             if (sample_threads[i].used) pthread_kill(sample_threads[i].th, SIGUSR1);
-        sceKernelUsleep(2000);
+        sceKernelUsleep(sample_self ? (now_too ? 1000 : 50000) : 2000);
         const double t = now_ms();
         if (now_too) left -= t - last;
         last = t;
@@ -1383,12 +1395,13 @@ static void *sampler_main(void *arg) {
 void hos_ps5_sample_start(void) {
     const char *e = getenv("HOS_PS5_SAMPLE");
     int start = 0, seconds = 0, busy = 3500;
-    if (!e) return;
-    if (!strncmp(e, "busy,", 5)) {
+    if (!e) e = TRINITY_TEST_BUILD ? "self,30,3700" : "";
+    if (!strncmp(e, "busy,", 5) || !strncmp(e, "self,", 5)) {
         if (sscanf(e + 5, "%d,%d", &seconds, &busy) < 1 || seconds <= 0 || busy <= 0) return;
+        sample_self = *e == 's';
         sample_busy_at = busy;
     } else if (sscanf(e, "%d,%d", &start, &seconds) != 2 || seconds <= 0) return;
-    sample_threads = calloc(SAMPLE_THREADS, sizeof *sample_threads);
+    sample_threads = calloc(sample_self ? 1 : SAMPLE_THREADS, sizeof *sample_threads);
     if (!sample_threads) return;
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);

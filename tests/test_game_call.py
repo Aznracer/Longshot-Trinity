@@ -51,7 +51,8 @@ int hos_vcore_kicked(void);
 void hos_log(const char *fmt, ...);
 '''
 
-VCORE_HEAD = r'''typedef struct HosThread { int vc_held, vc_escaped; int64_t away_at, blocked_total; volatile int vc_kick; } HosThread;
+VCORE_HEAD = r'''typedef struct HosThread { int vc_held, vc_escaped, serial; int64_t away_at, away_long, blocked_total; volatile int vc_kick; } HosThread;
+#define STAND_LOOK_NS 12000000   /* (host/stand_watch.h) */
 static _Thread_local HosThread *cur;
 static int vcores, hos_fps_timing;
 static int hos_vcores_on(void) { return vcores; }

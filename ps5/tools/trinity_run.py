@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """One command for a test on the console: build, install, record the log, and sum it up.
 
-    python3 trinity_run.py ~/Downloads/Longshot-Trinity-v1.4.6-test.patch
+    python3 trinity_run.py ~/Downloads/Longshot-Trinity-v1.4.7-test.patch
         builds it (ls_build.py in ~/nxnative), puts the new eboot.bin on the console, records the log until Ctrl+C,
-        and writes a short summary beside the run before it: ~/trinity_v1.4.6.txt
-    python3 trinity_run.py --log v1.4.6            only the log and its summary (the build is installed already)
-    python3 trinity_run.py --install v1.4.6        installs a build made earlier, then the log
-    python3 trinity_run.py --sum ~/klog_v146.txt   only the summary of a log there is
+        and writes a short summary beside the run before it: ~/trinity_v1.4.7.txt
+    python3 trinity_run.py --log v1.4.7            only the log and its summary (the build is installed already)
+    python3 trinity_run.py --install v1.4.7        installs a build made earlier, then the log
+    python3 trinity_run.py --sum ~/klog_v147.txt   only the summary of a log there is
 
-The summary has frame rates, times and memory by place, in the order you went: nothing of the game. Send that; the whole log only if it is asked for."""
+The summary has frame rates, times and memory by place, in the order you went. A test build measures itself where the most is in view, for some seconds: what the graphics
+chip's passes took, and where the busiest processor thread's time went, by the names of the port's own functions. Nothing of the game. Send that; the whole log only if it is
+asked for."""
+import bisect
+import collections
 import json
 import os
 import re
@@ -84,7 +88,9 @@ def install(out):
 
 
 def record(version):
-    path = os.path.join(HOME, "klog_%s.txt" % short(version))
+    path, old = os.path.join(HOME, "klog_%s.txt" % short(version)), os.path.join(HOME, "samples_%s.txt" % short(version))
+    if os.path.isfile(old):   # (of a run before this one)
+        os.remove(old)
     print("\nRecording to %s\nStart the game and play your route. Press Ctrl+C here when you are done." % path, flush=True)
     lines = 0
     with open(path, "wb") as f:
@@ -106,10 +112,91 @@ def record(version):
     return path
 
 
+def functions(link_map):
+    """The build's functions by where they start: (starts, (size, name))"""
+    seen, row = {}, re.compile(r"^\s*([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+ {17}(\S.*)$")   # (an address, the same, a size, an alignment, a name far to the right)
+    with open(link_map, errors="replace") as f:
+        for line in f:
+            m = row.match(line)
+            if m and int(m.group(2), 16):
+                seen.setdefault(int(m.group(1), 16), (int(m.group(2), 16), m.group(3).strip()))
+    starts = sorted(seen)
+    return starts, [seen[x] for x in starts]
+
+
+def plain(n):
+    """A function's name without its types and arguments; the game's own have none"""
+    if re.match(r"f_[0-9a-f]+$", n) or n.startswith("longshot_rs") or "lift" in n[:12]:
+        return "(the game)"
+    n = re.sub(r"\(anonymous namespace\)::|mkwvk::", "", n)
+    depth, cut = 0, len(n)
+    for i, c in enumerate(n):
+        depth += (c == "<") - (c == ">")
+        if c == "(" and depth <= 0 and i:
+            cut = i
+            break
+    return n[:cut][:90]
+
+
+def profile(samples, link_map):
+    """Where the sampled thread's time went (host/ps5/win32_ps5.c HOS_PS5_SAMPLE)"""
+    starts, names = functions(link_map)
+
+    def named(x):
+        if x >= 0x7f0000000:
+            return "(the system)", 0
+        i = bisect.bisect_right(starts, x) - 1
+        return ("(not named)", 0) if i < 0 or x >= starts[i] + names[i][0] else (plain(names[i][1]), x - starts[i])
+
+    total, own, under, by, at = 0, collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(collections.Counter)
+    with open(samples, errors="replace") as f:
+        for line in f:
+            p = line.split()
+            if len(p) < 3:
+                continue
+            n = int(p[0])
+            total += n
+            if p[2] == "other":
+                own["(not kept)"] += n
+                continue
+            chain = [named(int(x, 16)) for x in p[2:]]
+            own[chain[0][0]] += n
+            at[chain[0][0]][chain[0][1] // 32 * 32] += n
+            for c in {c for c, _ in chain}:
+                under[c] += n
+            if chain[0][0] == "(the system)":
+                by[next((c for c, _ in chain if c != "(the system)"), "?")] += n
+    if not total:
+        return []
+    out = ["", "== the render thread's time where the most is in view: %d samples; in the function itself, and with what it calls" % total]
+    out += ["  %5.1f%%  %5.1f%%  %s" % (100.0 * n / total, 100.0 * under[fn] / total, fn) for fn, n in own.most_common(70)]
+    out += ["  the system, called by: " + ", ".join("%s %.1f%%" % (c, 100.0 * n / total) for c, n in by.most_common(10))]
+    for fn, _ in own.most_common(14):
+        if not fn.startswith("("):
+            out.append("  %s, where (its bytes from the start, %% of the thread): %s" % (fn, " ".join("+%x %.2f" % (o, 100.0 * k / total) for o, k in sorted(at[fn].most_common(28)))))
+    return out
+
+
+def sampled(path, version):
+    """The samples of the run this log is of, brought over once; and their names. Nothing where there are none, or no build to name them by"""
+    kept = os.path.join(HOME, "samples_%s.txt" % short(version))
+    link_map = os.path.join(HOME, "Desktop", "Trinity-" + short(version), "longshot-ps5-work", "link", "longshot.map")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        if not any("samples written to /app0/ps5_samples.txt" in s for s in f):
+            return []
+    if not os.path.isfile(kept):
+        r = subprocess.run(["/usr/bin/curl", "-sS", "--retry", "2", "-o", kept, "ftp://%s:2121%sps5_samples.txt" % (PS5, FOLDER)])
+        if r.returncode or not os.path.isfile(kept):
+            return ["", "(the thread's samples are on the console, and could not be fetched: is its FTP server on?)"]
+    if not os.path.isfile(link_map):
+        return ["", "(the thread was sampled, and the build's link map is not at %s: its names are left out)" % link_map]
+    return profile(kept, link_map)
+
+
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": ""}
-    seconds = 0.0
+    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": []}
+    seconds, timed, block, left = 0.0, False, None, 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
             if "[Longshot]" not in s and "[ps5]" not in s:
@@ -124,9 +211,28 @@ def read(path):
             if m:
                 fps = float(m.group(1))
                 seconds += 120 / max(fps, 0.1)
-                now = {"at": at, "fps": fps, "draws": int(m.group(2))}
+                now = {"at": at, "fps": fps, "draws": int(m.group(2)), "timed": timed}
                 windows.append(now)
                 continue
+            if "vk: the passes are timed " in s:   # (by the game itself, for some seconds: those windows are not counted)
+                timed = "timed now" in s
+                if timed and now:
+                    out["looks"] = {"at": at, "draws": now["draws"]}
+                continue
+            if "vk: GPU pass timing, " in s:
+                look = out.get("looks") or {"at": at, "draws": now["draws"] if now else 0}
+                block, left = [], 260
+                out["passes"].append((look["at"], look["draws"], block))
+                continue
+            if block is not None:
+                m = re.search(r"vk:   ((?:  )?[mu] +[\w.]+ +[\d.]+ m?s.*|[mu] +[\d.]+ ms +[\d.]+ x.*| *[\d.]+ ms +[\d.]+ runs.*|[\d.]+ ms a frame in all.*|recordings' command buffers.*|upload command buffers.*|by kind.*|the \d+ (?:spans|programs).*|\d+ spans not timed.*)", s)
+                if m:
+                    block.append(re.sub(r" \((?:recordings' command|cb: m = |RX_VK_PASS|each timestamp).*", "", m.group(1).rstrip()))
+                left -= 1
+                if left <= 0:
+                    block = None
+                if m:
+                    continue
             m = re.search(r"vk: GPU time ([\d.]+) ms a frame", s)
             if m and now:
                 now["gpu"] = float(m.group(1))
@@ -139,10 +245,16 @@ def read(path):
             m = re.search(r"draws in a row, why each of the others went the whole way, a frame:(.*)", s)
             if m and now:
                 now["whys"] = {k.strip(): int(v) for k, v in re.findall(r" (\D+?) (\d+)(?:,|$)", m.group(1).strip("\n"))}
+            m = re.search(r"the render thread's core runs at ([\d.]+) GHz \(([\d.]+) at the least", s)
+            if m:
+                out["clock"].append((float(m.group(1)), float(m.group(2)), now["draws"] if now else 0))
             m = re.search(r"direct memory: \d+ MiB taken, (\d+) free", s)
             if m and seconds > 60:
                 free = int(m.group(1))
                 out["low"] = free if out["low"] is None else min(out["low"], free)
+            m = re.search(r"the game's main thread stood still for (\d+) ms, .*", s)
+            if m:
+                out["stands"].append((int(m.group(1)), place_name(at), m.group(0), now is not None and now["draws"] > 1000))
             m = re.search(r"a long frame: (\d+) ms, at ([\d.]+) s", s)
             if m:
                 out["long"].append(int(m.group(1)))
@@ -191,7 +303,7 @@ def visits(log):
     """The places in the order they were gone to: neighbouring windows of one map"""
     rows = []
     for w in log["windows"]:
-        if w["draws"] <= 300:
+        if w["draws"] <= 300 or w["timed"]:
             continue
         if not rows or rows[-1]["at"] != w["at"]:
             rows.append({"at": w["at"], "ws": []})
@@ -208,7 +320,7 @@ def visits(log):
 def places(log):
     by = {}
     for w in log["windows"]:
-        if w["draws"] > 300:   # (menus, loads and films are left out)
+        if w["draws"] > 300 and not w["timed"]:   # (menus, loads and films are left out)
             by.setdefault(w["at"], []).append(w)
     return {at: numbers(ws) for at, ws in by.items()}
 
@@ -255,7 +367,7 @@ def summary(path, version=None):
     before = next((r for r in reversed(runs) if r["version"] != version), None)
     L = ["Longshot Trinity %s: %s, %s" % (version, log["console"] or "console not named", log["display"] or "display not named"), ""]
     L.append("%-24s %6s %6s %7s %7s %6s%s" % ("place", "fps", "low", "GPU ms", "thread", "draws", "   before (%s)" % before["version"] if before else ""))
-    everything = [w for w in log["windows"] if w["draws"] > 300]
+    everything = [w for w in log["windows"] if w["draws"] > 300 and not w["timed"]]
     route, seen = visits(log), {}
     for k, t in enumerate(route):   # (against the same visit of the run before: the second one of a place with its second)
         at = t["at"]
@@ -269,10 +381,18 @@ def summary(path, version=None):
     if heavy:
         L.append("the heaviest views (4,000 draws and more): %.1f fps" % (sum(heavy) / len(heavy)))
     L += [held(everything), heaviest(everything)]
+    if log["clock"]:
+        busy = [c for c in log["clock"] if c[2] >= 3400] or log["clock"]
+        L.append("the processor (the render thread's core): %.2f GHz on average, %.2f where much is in view, %.2f at the least" % (
+            sum(c[0] for c in log["clock"]) / len(log["clock"]), sum(c[0] for c in busy) / len(busy), min(c[1] for c in log["clock"])))
     if log["low"] is not None:
         L.append("the least free memory: %d MiB" % log["low"])
     if log["long"]:
         L.append("long frames, loads included: %d, the longest %d ms" % (len(log["long"]), max(log["long"])))
+    if log["stands"]:
+        play = sorted((x for x in log["stands"] if x[3]), key=lambda x: -x[0])
+        L.append("the game's main thread stood still for 25 ms or more %d times, %d of them in play%s" % (len(log["stands"]), len(play), ", the longest:" if play else ""))
+        L += ["    %s: %s" % (x[1], x[2]) for x in play[:5]]
     if log["made"]:
         L.append("frame generation on (%s): a frame shown %.0f ms after the game handed it over on average, %.0f at most" % (log["by"] or "?", sum(a for a, _ in log["made"]) / len(log["made"]), max(b for _, b in log["made"])))
     for line in dict(log["parts"]).values():   # (each one's last)
@@ -282,15 +402,21 @@ def summary(path, version=None):
             L += ["", line]
     if log["said"]:
         L += ["", "worth a look:"] + ["- %s (%d times): %s" % (k, n, "\n    ".join(s)) for k, (n, s) in log["said"].items()]
-    text = "\n".join(L) + "\n"
+    P = []
+    for at, draws, block in log["passes"]:
+        P += ["", "== the graphics chip in %s, %d draws a frame:" % (place_name(at), draws)] + block
+    P += sampled(path, version)
+    text = "\n".join(L + P) + "\n"
     out = os.path.join(HOME, "trinity_%s.txt" % version)
     with open(out, "w") as f:
         f.write(text)
     runs = [r for r in runs if r["version"] != version][-11:] + [{"version": version, "places": table, "visits": route}]
     with open(RUNS, "w") as f:
         json.dump(runs, f)
-    print("\n" + text)
-    print("Saved to %s. Send that text; keep %s in case the whole log is asked for." % (out, path))
+    print("\n" + "\n".join(L) + "\n")
+    if P:
+        print("(and %d lines on the graphics chip's passes and the render thread: in the file)" % len(P))
+    print("Saved to %s. Send that file; keep %s in case the whole log is asked for." % (out, path))
 
 
 def main():

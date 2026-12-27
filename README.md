@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.4.7 (a test, not released) | | not measured yet | |
 | v1.4.6 (a test, not released) | | not measured yet | |
 | v1.4.5 (a test, not released) | 59 fps on average | 58.3 fps on average over all places, at 55 or more for 83% of the time: 60 in the Sacred Grove, 59 in the Graveyard and Kakariko, 56.5 in Kokiri Forest and 53.3 where the most is in view there (v1.4.6 has why) | Remote Play: 1440p output, 1080p display |
 | v1.4.4 (a test, not released) | 58 to 59 fps on average | 58.1 fps on average over all places, at 55 or more for 85% of the time (76% in v1.4.2); 55.3 where the most is in view (53.4) | Remote Play: 1440p output, 1080p display |
@@ -123,6 +124,10 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.7:** a test that measures itself. Where the most is in view it times what the graphics chip does, pass by pass, looks where the busiest processor thread's time goes,
+  and checks how fast the processor really runs, each for some seconds. So one ordinary run answers what took a second one with a setting before. When a frame stands still, the
+  log says what the game waited for. And the memory a new area streams into is made ready while it loads, not in the frame that first draws it: that had cost 21 frames of
+  fourteen minutes 2 to 14 ms each. Shaders can be prepared on a computer again: v1.4.5's and v1.4.6's tool did not build.
 - **v1.4.6:** a test: what made Kokiri Forest slower in v1.4.5. A check compares the short way of drawing with the long one now and then. Three differences in a whole session,
   among 40,000 comparisons that were equal, put a third of the forest back on the long way. Most likely the game had written between the check's two looks, so it now looks a third
   time, and what still differs sets one shader aside instead of a whole kind. More takes the short way as well: the first thing of each drawing pass, and what differed only in

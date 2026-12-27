@@ -1294,11 +1294,14 @@ static void save_path_call(Ctx *c, SavePathFn fn) {
     if (away) hos_vcore_back();
 }
 
+/* (Longshot Trinity v1.4.7: how many reads the game made, of how many bytes, in how many ns, for the stand watch) */
+volatile int64_t hos_fs_reads[3];
 /* (oom: set to 1 when the buffer could not be committed, and nothing is read) */
 static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t size, int *oom) {
     uint64_t done = 0;
     if (!hos_guest_range(buf, size)) return 0;   /* (longshot: the file's bytes go into guest memory only) */
     const int away = hos_vcore_away();
+    const int64_t began = hos_now_ns();
     AcquireSRWLockShared(&file_call_lock);
     Handle *fh = get_handle(c, id);
     static int64_t delay_ns = -1, delay_after_ns;   /* HOS_FS_DELAY_MS=<ms>[,<after s>] (experiment): slower reads */
@@ -1347,6 +1350,8 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
                     (unsigned long long)done, (unsigned long long)buf);
     }
     ReleaseSRWLockShared(&file_call_lock);
+    __atomic_fetch_add(&hos_fs_reads[0], 1, __ATOMIC_RELAXED), __atomic_fetch_add(&hos_fs_reads[1], (int64_t)done, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&hos_fs_reads[2], hos_now_ns() - began, __ATOMIC_RELAXED);
     if (away) hos_vcore_back();
     return done;
 }

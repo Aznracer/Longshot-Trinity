@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+   Copyright (C) 2026 the Longshot Trinity contributors (NOTICE)
+   (Longshot Trinity v1.4.7) 1 in a test build, 0 in a release: a test build measures itself as it is played, so that one ordinary run answers what the next build needs to know. The start
+   times the graphics chip (gpu/vk/gpu_units.h), its passes are timed where the most is in view (gpu/vk/pass_timing_self.h), the render thread is sampled there (host/ps5/win32_ps5.c
+   HOS_PS5_SAMPLE), and a long stand of the game's main thread is explained (host/stand_watch.h). Each has its own switch, on or off, whatever this says. tests/test_test_build.py: it goes
+   by the version's row in the README. */
+#pragma once
+#define TRINITY_TEST_BUILD 1

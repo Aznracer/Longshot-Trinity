@@ -60,6 +60,7 @@ enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HO
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 static int hos_cores(void) { return 2; }
 static volatile int hos_fps_timing;   /* (off: the frame trace's times not counted) */
+#define STAND_LOOK_NS 12000000   /* (host/stand_watch.h) */
 static const char *hos_profiling_dir(void) { return 0; }
 static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
 static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD ms, unsigned long f) {

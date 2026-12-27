@@ -134,6 +134,9 @@ Switches that name a file (`HOS_SAMPLE_FILE`, `HOS_SAMPLE_ALL`, `HOS_SLOW_FRAMES
 | `HOS_PROFILE_EVERY=<s>`, `HOS_THREAD_TIMES=<s>` | Busiest threads; threads over 5 % of a core |
 | `HOS_FPS_LOG=1`, `HOS_PRESENT_TRACE=<csv>` | Frame limiter and game clock speed (1.000 is real time); one CSV line per present with host-clock (CPU, not scanout) times |
 | `RX_VK_PASS_TIMING=1` or `2` | GPU time per pass (`2`: per program too), logged every 600 presents. The GPU's ASTC decode is a span a texture, kind `astc`, in four rows: decoded only or re-encoded to BC too, and whether the upload budget can put it off (`RX_VK_UPLOAD_BUDGET_MS`) or never does (a layer array, or over 1024x1024); on the texel route (`RX_VK_ASTC_BC_TEXELS`) those spans hold the decodes, and a group's encodes and copies are a span of their own, `astc BC3 encodes + copies (a group of textures)` |
+| `RX_VK_PASS_TIMING_SELF` | On in a test build on a PS5 (`host/test_build.h`): the game times its passes itself, for 1,200 presents where the most is in view, up to three times a session (`gpu/vk/pass_timing_self.h`). `ps5/tools/trinity_run.py` puts the reports into its summary |
+| `HOS_STAND_WATCH` | On in a test build on a PS5 (`host/test_build.h`): a line for each time the game's main thread stands still for 25 ms or more, with the game's code it waits in, who was on its cores and what was read (`host/stand_watch.h`) |
+| `HOS_PS5_SAMPLE=self,30,3700` | A PS5's render thread sampled every millisecond for 30 s of frames with 3,700 draws or more (a test build's default; `0`: not). `ps5/tools/trinity_run.py` fetches the samples and names them by the build's link map. `busy,<s>[,<draws>]` samples every thread |
 | `RX_VK_SLOW_LOG=<ms>` | The replay's times for each frame over `<ms>` |
 
 ## Draw statistics

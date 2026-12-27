@@ -8,6 +8,8 @@
 #include "hos_crash_record.h"
 #include "hos_report_prefixes.h"
 #include "log_redact.h"
+#include "stand_watch.h"
+#include "test_build.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -88,7 +90,7 @@ struct HosThread {
     /* (longshot) the frame trace (RX_VK_FRAME_TRACE, MkwVkHost thread_times): time waiting for a core and time blocked (from
        hos_vcore_away to hos_vcore_back, the core's wait taken out), in ns, counted while hos_fps_timing is on */
     volatile int64_t vc_wait_total, blocked_total;
-    int64_t away_at;
+    int64_t away_at, away_long;   /* (away_long: the length of its last block of STAND_LOOK_NS or more, host/stand_watch.h) */
     CONDITION_VARIABLE vc_cv;
     /* (longshot) fibers: the context running now (NULL: ctx, the thread's own), the thread's host fiber once it
        switched to a guest fiber */
@@ -2228,7 +2230,7 @@ static void vc_acquire(HosThread *t) {
     vc_st.wait_ns += waited;
     if (waited > vc_st.max_ns) vc_st.max_ns = waited;
     if (vc_log_ns() && waited >= vc_log_ns()) vc_long_wait(t, waited, how, vc_allowed(t));
-    if (hos_fps_timing) t->vc_wait_total += waited;
+    if (hos_fps_timing || t->serial) t->vc_wait_total += waited;
     vc_stats_locked(hos_now_ns());
     ReleaseSRWLockExclusive(&vc_lock);
 }
@@ -2289,7 +2291,7 @@ int hos_vcore_away(void) {
         t->vc_escaped = 0;
         return escaped;
     }
-    if (hos_fps_timing) t->away_at = hos_now_ns();   /* (the frame trace's blocked time: to hos_vcore_back) */
+    if (hos_fps_timing || t->serial) __atomic_store_n(&t->away_at, hos_now_ns(), __ATOMIC_RELAXED);   /* (the frame trace's blocked time: to hos_vcore_back; the frame's serial threads' always) */
     vc_release(t);
     return 1;
 }
@@ -2300,7 +2302,12 @@ void hos_vcore_back(void) {
        for has ended, also at a back without its away (a thread's start). A flag left up while a core is held would make
        a later inner block's away answer 1 and take a core in the middle of the outer block */
     t->vc_escaped = 0;
-    if (t->away_at) t->blocked_total += hos_now_ns() - t->away_at, t->away_at = 0;
+    if (t->away_at) {
+        const int64_t stood = hos_now_ns() - t->away_at;
+        t->blocked_total += stood;
+        if (stood >= STAND_LOOK_NS) __atomic_store_n(&t->away_long, stood, __ATOMIC_RELAXED);
+        __atomic_store_n(&t->away_at, 0, __ATOMIC_RELEASE);
+    }
     if (!t->vc_held) vc_acquire(t);
 }
 /* (host/game_call.c game_call) 1 when the calling thread may run guest code as it stands: virtual cores off, not a guest
@@ -2358,5 +2365,63 @@ void hos_vcore_checkpoint(void) {}
 void hos_vcore_yield(void) {}
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     return SleepConditionVariableSRW((PCONDITION_VARIABLE)cv, (PSRWLOCK)lk, ms, 0);
+}
+#endif
+#if !defined(__EMSCRIPTEN__)
+/* (Longshot Trinity v1.4.7) The stand watch's look at the game's main thread (host/stand_watch.h) */
+static int stand_look(StandLook *l) {
+    extern volatile int64_t hos_fs_reads[3];   /* (host/nn_fs.c) */
+    memset(l, 0, sizeof *l);
+    for (int i = 0; i < 3; i++) l->reads[i] = __atomic_load_n(&hos_fs_reads[i], __ATOMIC_RELAXED);
+    int stands = 0;
+    AcquireSRWLockShared(&threads_lock);
+    HosThread *t = NULL;
+    for (int i = 0; i < nthreads && !t; i++)
+        if (!strcmp(threads[i]->name, "sead::MainThread")) t = threads[i];
+    if (t) {
+        l->since = __atomic_load_n(&t->away_at, __ATOMIC_ACQUIRE), l->ended = __atomic_load_n(&t->away_long, __ATOMIC_RELAXED);
+        stands = l->since && hos_now_ns() - l->since >= STAND_LOOK_NS;
+        if (stands) {
+            const Ctx *c = t->run_ctx ? t->run_ctx : &t->ctx;   /* (it stands: its registers and its stack are as it left them) */
+            l->code[l->codes++] = c->x[30];
+            for (uint64_t fp = c->x[29]; l->codes < 6 && fp && !(fp & 7) && hos_guest_range(fp, 16);) {
+                const uint64_t up = G64(fp), lr = G64(fp + 8);
+                if (!lr) break;
+                l->code[l->codes++] = lr;
+                if (up <= fp) break;
+                fp = up;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&threads_lock);
+    if (stands) {   /* (one lock at a time) */
+        AcquireSRWLockExclusive(&vc_lock);
+        l->cores = vc_cores();
+        for (int k = 0; k < l->cores; k++) snprintf(l->on[k], sizeof l->on[k], "%.31s", vc_owner[k] ? vc_owner[k]->name : "");
+        ReleaseSRWLockExclusive(&vc_lock);
+    }
+    return t != NULL;
+}
+static DWORD WINAPI stand_main(void *arg) {
+    static StandWatch w;
+    const int64_t began = hos_now_ns();
+    (void)arg;
+    for (;;) {
+        StandLook l;
+        char line[900];
+        if (stand_look(&l) && stand_watch_step(&w, &l, hos_now_ns(), (hos_now_ns() - began) / 1e9, line, sizeof line)) hos_log("%s", line);
+        Sleep(4);
+    }
+    return 0;
+}
+void hos_stand_watch_start(void) {
+#ifdef __PROSPERO__
+    const int normal = TRINITY_TEST_BUILD;
+#else
+    const int normal = 0;
+#endif
+    if (!hos_vcores_on() || !env_on_or("HOS_STAND_WATCH", normal)) return;
+    const HANDLE h = CreateThread(NULL, 0, stand_main, NULL, 0, NULL);
+    if (h) CloseHandle(h);
 }
 #endif

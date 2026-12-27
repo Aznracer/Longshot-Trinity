@@ -268,7 +268,8 @@ bool pass_targets_eq(const VkImageView* c, int n, VkImageView d, uint32_t w, uin
 bool image_unbindable(const VkDescriptorImageInfo& i, bool) { return !i.sampler; } bool skin_check_needed(bool, int, int, int) { return false; } bool hidden_depth_draw_needed(int, bool, bool) { return false; } }
 // ---- what is left ----
 bool env_value_off(const char* e) { return !strcmp(e, "0"); }
-bool ub_snapshot_wanted() { return false; } int desc_reuse_level() { return 2; } const char* stats_dir() { return nullptr; } bool push_packed_on() { return true; } bool checkpoints_on() { return false; } bool gprof_on() { return false; }
+bool ub_snapshot_wanted() { return false; } int desc_reuse_level() { return 2; } const char* stats_dir() { return nullptr; } bool push_packed_on() { return true; } bool checkpoints_on() { return false; }
+bool w_timed = false; uint64_t w_run = 0, w_key = 0; bool gprof_on() { return w_timed; } void gprof_run(VkCommandBuffer, uint64_t key) { CHECK(pass_.open); w_run = key; }   // (the passes are timed: of which program a draw is said to be)
 namespace reactive { bool wanted() { return false; } }
 bool writes_memory(const Program& p) { for (auto& st : p.stages) for (auto& d : st.info.storage_buffers_descriptors) if (d.is_written) return true; return false; }
 Targets cached_targets, w_targets; uint64_t targets_serial = 0;   // (w_targets: what the state's are, resolved as a draw or a clear asks)
@@ -345,7 +346,8 @@ void issue(uint32_t first) {
     }
     CHECK(!memcmp(&hw.vb, &want->vb, sizeof hw.vb));
     CHECK(hw.ib == want->ib && hw.ib_type == want->ib_type && first == w_first);
-    want.reset(), issued++;
+    CHECK(!w_timed || w_run == w_key);   // (whose draw it is, for the timing)
+    want.reset(), issued++, w_run = 0, w_timed = under(400) ? w_timed : !w_timed;
 }
 #define COND_DRAW(x) x
 void push_constants(VkCommandBuffer, const Program& p, const Targets*) {
@@ -505,6 +507,7 @@ void come_between(Between& at, RunCheck& check) {
 void draw(const DrawArgs& d) {
     w_copy++;   // (in the tail what is bound is a copy of what lies there at that draw)
     Program& p = *translated(s);
+    w_key = p.key;
     bool stand_in;
     draw_at = w_targets, draw_at.rt_serial = s.rt_serial;
     want = from_nothing(d, p, stand_in);
@@ -572,6 +575,7 @@ void draw(const DrawArgs& d) {
     dw().prog = &p, dw().data = full.desc;
     if (p.push) pd.cmd = cmd, pd.layout = p.layout, pd.packed_n = full.desc.size(), pd.n = SIZE_MAX, memcpy(pd.packed, full.desc.data(), full.desc.size());
     else pd.cmd = 0, pd.set_cmd = cmd, pd.set_layout = p.layout;
+    gprof_run(cmd, p.key);
     if (d.indexed) vkCmdDrawIndexed(cmd, 0, 0, w_first, 0, 0); else vkCmdDraw(cmd, 0, 0, w_first, 0);
     ps.draws++, st_draws++;
     uint8_t types[8]{};
@@ -816,6 +820,8 @@ int main(int, char**) {
             if (under(7) == 0) change(true);
             if (under(50) == 0) end_pass(cmd), work_epoch++;   // (some work of the renderer's own: the next draw begins a pass)
             if (under(40) == 0) some_steps();
+            // (and in a pass that read its own colour, with its depth held to be read: what comes after them writes colour alone, of a program drawn a moment ago)
+            else if (pass_.open && pass_.sampled_targets & 1 && pass_.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL && under(2)) some_steps(), s.ds.v[0] = 0, s.chmask.mask |= 15, change_kind();
             if (under(50) == 0) s.rt_serial++, choose_targets();
         }
         int64_t eq = 0, chk = 0, dif = 0, shorts = 0;

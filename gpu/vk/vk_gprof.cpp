@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../../host/test_build.h"
+#include "pass_timing_self.h"
 #include "vk_gprof.h"
 #include "vk_work.h"   // (after the others: its timestamps go through RX_VK_RECORDER with the commands around them)
 
@@ -61,23 +63,23 @@ uint32_t stamp(Stream& st, VkCommandBuffer cmd) {
 
 } // namespace
 
-bool gprof_on() {
-    static const bool on = [] {
-        const char* a = getenv("RX_VK_PASS_TIMING");   // (its second name, RX_VK_GPU_PROFILE, is gone: switches.def)
-        return a && atoi(a) != 0;
-    }();
-    return on;
-}
-static int level() {
-    static const int v = [] {
-        const char* a = getenv("RX_VK_PASS_TIMING");
-        return a ? atoi(a) : 1;
-    }();
+std::atomic<bool> gprof_now{false};
+namespace {
+pass_timing::Self self;   // (v1.4.7: the session's own looks; the render thread's)
+int now_level = 0;
+int set_level() {
+    static const int v = env_int("RX_VK_PASS_TIMING", 0);   // (its second name, RX_VK_GPU_PROFILE, is gone: switches.def)
     return v;
+}
+}   // namespace
+static int level() { return now_level; }
+void gprof_next() {
+    now_level = set_level() ? set_level() : self.level;
+    gprof_now.store(now_level != 0, std::memory_order_relaxed);
 }
 
 bool gprof_glue_on() {
-    static const bool on = gprof_on() && level() >= 3;
+    static const bool on = set_level() >= 3;
     return on;
 }
 GprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {
@@ -88,13 +90,18 @@ GprofGlue::~GprofGlue() {
 }
 
 void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload) {
-    if (!gprof_on() || slot < 0 || slot >= kSlots) return;
+    if (!gprof_on() || slot < 0 || slot >= kSlots) return void(cur = -1);
     if (!pool) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         qi.queryCount = kSlots * 2 * kQ;
-        if (vkCreateQueryPool(dev.device, &qi, nullptr, &pool) != VK_SUCCESS) return;
-        logf("vk: GPU pass timing on (RX_VK_PASS_TIMING=%d): every 600 presents the spans of GPU work are logged", level());
+        if (vkCreateQueryPool(dev.device, &qi, nullptr, &pool) != VK_SUCCESS) {
+            static bool told = false;
+            if (!told) logf("vk: GPU pass timing: no room for its timestamps"), told = true;
+            pool = VK_NULL_HANDLE;
+            return;
+        }
+        if (set_level()) logf("vk: GPU pass timing on (RX_VK_PASS_TIMING=%d): every 600 presents the spans of GPU work are logged", set_level());
     }
     cur = slot;
     Slot& s = slots[slot];
@@ -202,10 +209,30 @@ void gprof_collect(int slot) {
     }
 }
 
+static void say(int most_rows);
 void gprof_report(int frames) {
-    if (!pool) return;
+    if (!pool || !set_level()) return;
     acc_frames += frames;
-    if (acc_frames < 600) return;
+    if (acc_frames >= 600) say(25);
+}
+void gprof_self(int frames, double draws) {
+#ifdef __PROSPERO__
+    constexpr int normal = TRINITY_TEST_BUILD;
+#else
+    constexpr int normal = 0;
+#endif
+    static const bool on = env_on_or("RX_VK_PASS_TIMING_SELF", normal) && !set_level();
+    self.on = on;
+    const pass_timing::Self::What what = self.presents(frames, draws);
+    if (what == pass_timing::Self::kBegins) {
+        logf("vk: the passes are timed now, %d of at most %d looks (RX_VK_PASS_TIMING_SELF): %.0f draws a frame", self.looks, pass_timing::Self::kMost, draws);
+    } else if (what != pass_timing::Self::kNothing) {
+        acc_frames = pass_timing::Self::kPresents;
+        if (pool) say(40);
+        if (what == pass_timing::Self::kLast) logf("vk: the passes are timed no more: that look is over");
+    }
+}
+static void say(int most_rows) {
     const double f = acc_frames, mb = 1048576.0;
     logf("vk: GPU pass timing, %d presents, per frame (each timestamp waits for the GPU to finish what came before it: spans add up to "
          "more than an unprofiled frame; read the shares):", acc_frames);
@@ -246,15 +273,15 @@ void gprof_report(int frames) {
         logf("vk:     %c %-9s %7.3f ms %5.1f%%  %7.1f spans  %8.1f items  %7.2f MB  %7.1f us a span", c.k ? 'u' : 'm', c.name.c_str(),
              c.a.ns / f / 1e6, 100.0 * c.a.ns / std::max(active_ns[c.k], 1.0), c.a.n / f, c.a.items / f, c.a.bytes / f / mb,
              c.a.ns / std::max<int64_t>(c.a.n, 1) / 1e3);
-    logf("vk:   the 25 spans that took the most (ms a frame, spans a frame, us a span, items a frame, MB a frame):");
-    for (size_t i = 0; i < rows.size() && i < 25; i++) {
+    logf("vk:   the %d spans that took the most (ms a frame, spans a frame, us a span, items a frame, MB a frame):", most_rows);
+    for (size_t i = 0; i < rows.size() && i < (size_t)most_rows; i++) {
         const Row& r = rows[i];
         logf("vk:   %c %7.3f ms  %6.1f x  %7.1f us  %8.1f items  %6.2f MB  %s", r.k ? 'u' : 'm', r.a.ns / f / 1e6, r.a.n / f,
              r.a.ns / std::max<int64_t>(r.a.n, 1) / 1e3, r.a.items / f, r.a.bytes / f / mb, r.name.c_str());
     }
     if (!progs.empty()) {
-        logf("vk:   the 20 programs whose runs of draws took the most (RX_VK_PASS_TIMING=2: a timestamp at each change of program):");
-        for (size_t i = 0; i < progs.size() && i < 20; i++) {
+        logf("vk:   the %d programs whose runs of draws took the most (RX_VK_PASS_TIMING=2: a timestamp at each change of program):", most_rows);
+        for (size_t i = 0; i < progs.size() && i < (size_t)most_rows; i++) {
             const Row& r = progs[i];
             logf("vk:   %7.3f ms  %6.1f runs  %7.1f us a run  %8.1f draws  %6.2f us a draw  %s", r.a.ns / f / 1e6, r.a.n / f,
                  r.a.ns / std::max<int64_t>(r.a.n, 1) / 1e3, r.a.items / f, r.a.ns / std::max<int64_t>(r.a.items, 1) / 1e3,

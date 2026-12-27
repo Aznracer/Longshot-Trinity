@@ -123,12 +123,12 @@ def sources():
     acquire = block(threads, "static void vc_acquire(HosThread *t)")
     need("if (vc_log_ns() && waited >= vc_log_ns()) vc_long_wait(t, waited, how, vc_allowed(t));" in acquire,
          "a long wait for a virtual core is not logged")
-    need("if (hos_fps_timing) t->vc_wait_total += waited;" in acquire, "the virtual core's waits are not counted")
+    need("if (hos_fps_timing || t->serial) t->vc_wait_total += waited;" in acquire, "the virtual core's waits are not counted")
     # (a release and a yield both let the core go through vc_release_locked)
     need("vc_release_locked(t);" in block(threads, "static void vc_release(HosThread *t)") and
          "vc_grant(c, t);" in block(threads, "static void vc_release_locked(HosThread *t)"),
          "a grant does not know who let the core go")
-    need("t->blocked_total += hos_now_ns() - t->away_at" in block(threads, "void hos_vcore_back(void) {\n"),
+    need("const int64_t stood = hos_now_ns() - t->away_at;\n        t->blocked_total += stood;" in block(threads, "void hos_vcore_back(void) {\n"),
          "a block's time is not counted")
     need("host_main_thread_times" in (ROOT / "host/rx_backend.c").read_text(encoding="utf-8"), "the host does not give the main thread's times")
     need("host->main_thread_times(mt)" in (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8"),

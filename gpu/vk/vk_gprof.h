@@ -9,13 +9,20 @@
 // passes are ordered by full barriers anyway; the overlap that narrower barriers would allow is not measured here).
 #pragma once
 
+#include <atomic>
 #include <string>
 
 #include "vk_internal.h"
 
 namespace mkwvk {
 
-bool gprof_on();
+/// Whether the recording being made is timed: every one with RX_VK_PASS_TIMING, or those of the seconds a session looks itself (pass_timing_self.h, RX_VK_PASS_TIMING_SELF)
+extern std::atomic<bool> gprof_now;
+inline bool gprof_on() { return gprof_now.load(std::memory_order_relaxed); }
+/// Before a recording begins (the one before it has ended): what holds for it
+void gprof_next();
+/// Every 120 presents, with their draws a frame: the session's own looks
+void gprof_self(int frames, double draws);
 /// A recording begins in slot (its earlier work is done: its timings are collected first); the upload command buffer is the
 /// recording's other one (submitted ahead of cmd, only when it has work)
 void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload);
