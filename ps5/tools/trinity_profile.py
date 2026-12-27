@@ -117,7 +117,7 @@ for name, t in sorted(threads.items(), key=lambda kv: -(kv[1][0] - kv[1][1]["(th
 
 def thread(prefix, functions, offsets):
     for name, t in threads.items():
-        if not name.startswith(prefix) or not t[0]:
+        if name != prefix or not t[0]:
             continue
         say("")
         say("== %s: %d samples" % (name, t[0]))
@@ -133,9 +133,29 @@ def thread(prefix, functions, offsets):
                 fn, " ".join("+%x %.2f" % (o, 100.0 * k / t[0]) for o, k in sorted(t[2][fn].most_common(28)))))
 
 
-thread("mkw_vk_replay", 60, 10)
-thread("mkw_vk_recorder", 16, 2)
-thread("mkw_vk_draws_ahead", 14, 2)
+# (the renderer's threads by what they run: a console's sampler does not always know their names)
+def of(*marks):
+    best, who = 0, None
+    for name, t in threads.items():
+        n = sum(k for fn, k in t[3].items() if any(re.search(m, fn) for m in marks))
+        if n > best:
+            best, who = n, name
+    return who
+
+
+roles = [("mkw_vk_replay", 60, 10, (r"^replay", r"^draw\b", r"^draw_run")), ("mkw_vk_recorder", 16, 2, (r"ecorder.*(run|main|loop)", r"^rec_", r"^radv_")),
+         ("mkw_vk_draws_ahead", 14, 2, (r"ahead",))]
+busy = sorted((n for n in threads if not n.startswith("sead")), key=lambda n: -(threads[n][0] - threads[n][1]["(the system)"]))
+done = set()
+for prefix, functions, offsets, marks in roles:
+    who = next((n for n in threads if n.startswith(prefix)), None) or of(*marks)
+    if who and who not in done:
+        done.add(who)
+        thread(who, functions, offsets)
+for who in busy[:4]:   # (and the busiest, whatever they are)
+    if who not in done:
+        done.add(who)
+        thread(who, 24, 2)
 text = "\n".join(out) + "\n"
 with open(os.path.join(home, "trinity_profile.txt"), "w") as f:
     f.write(text)
