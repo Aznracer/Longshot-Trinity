@@ -155,6 +155,7 @@ int64_t draw_slotgen_saves();
 void draw_records_log(uint64_t frame_lo, uint64_t frame_hi);
 void draw_run_bound(uint64_t serial);   // (draw_runs.h: another program is bound, its way of drawing is asked for before the draw comes)
 void draw_runs_log(double frames);   // (draw_runs.h: how many draws went the short way since the last call)
+void dispatch_runs_log(double frames);   // (dispatch_runs.h: how many dispatches waited for none)
 void pass_traces_log(uint64_t frame_lo, uint64_t frame_hi);   // (RX_VK_PASS_TRACE=1)
 /// (longshot) The latest Linux memory-pressure shortfall (bytes) and sample number from texture_frame() without holding pools_mu
 uint64_t linux_pressure_shortfall(uint64_t* seq = nullptr);

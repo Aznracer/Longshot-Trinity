@@ -48,6 +48,7 @@
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
 #include "ahead.h"       // (v1.4.0: a second thread that finds the next draws' programs and pipelines)
+#include "dispatch_runs.h"   // (v1.4.6: dispatches in a row that the game does not order)
 #include "kept_draws.h"  // (the draws never left out of a frame: a character's, one over the whole picture)
 #include "occ_trust.h"   // (kSide: the square the chip's counts are checked with)
 #ifdef TRACY_ENABLE
@@ -7492,6 +7493,16 @@ TLS_OBJECT(pass, Pass)
 bool draw_pass_open() { return pass().open; }
 namespace {
 thread_local bool work_since_barrier = false;   // (GPU work recorded since the last full barrier: a dispatch orders after it)
+TLS_OBJECT(dispatch_run, dispatch_runs::Runs)   // (v1.4.6, RX_VK_DISPATCH_RUNS: but for one of the same program right before it)
+/// Read for the recording; HOS_AB flips between recordings
+void dispatch_runs_begin_recording() {
+#ifdef __PROSPERO__
+    static const int env = std::clamp((int)env_int("RX_VK_DISPATCH_RUNS", 1), 0, 2);
+#else
+    static const int env = std::clamp((int)env_int("RX_VK_DISPATCH_RUNS", 0), 0, 2);   // (what the console's GPU does is known of it alone)
+#endif
+    dispatch_run().begin(host && host->ab_value ? std::clamp(host->ab_value("RX_VK_DISPATCH_RUNS", env), 0, 2) : env);
+}
 // what the command buffer has bound (draws skip what is already there): CmdBound, below, with the types it is made of
 /// The descriptors the graphics bind point has: what they were built from
 struct DescBound {
@@ -8931,6 +8942,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
     draw_quick_begin_recording();        // (RX_VK_DRAW_QUICK read for the recording; HOS_AB flips between recordings)
     draw_runs_begin_recording();         // (RX_VK_DRAW_RUNS, after the ones it goes by)
+    dispatch_runs_begin_recording();     // (RX_VK_DISPATCH_RUNS)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
@@ -11514,6 +11526,13 @@ static inline uint32_t bind_index_at(VkCommandBuffer cmd, const BufferRef& ib, u
     return 0;
 }
 #include "draw_runs.h"   // (v0.8.96: draws in a row)
+/// How many dispatches waited for none since the last call (dispatch_runs.h)
+void dispatch_runs_log(double frames) {
+    dispatch_runs::Runs& r = dispatch_run();
+    if (r.all) logf("vk: dispatches in a row (RX_VK_DISPATCH_RUNS), a frame: %.0f after other work, %.0f of them beside the one of the same program before them; %.0f right after another program's, with no barrier of the game's between",
+                    r.all / frames, r.beside / frames, r.others / frames);
+    r.all = r.beside = r.others = 0;
+}
 /// (v1.2.0, vk_progcache.cpp program_cache_load) Whether the pick being made on this thread stops at p when it comes to it in its program's list: p is being
 /// translated, failed, or answers for what is bound (program_pick and mesh_program_locked, vk_shader.cpp). False where it goes on, or where that is not known
 bool program_pick_decides(const Program& p) {
@@ -15667,10 +15686,13 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     // (dispatches after other work wait for it: the WebGPU renderer's dispatches were ordered the same way by
     // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
-    if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
-    work_since_barrier = true;
     // (console_order.h) the exposure's sums cleared here, right before the program that adds a frame's up: the game's zeros go beside its copies
     const bool sums = sums_out.buffer && sums_out.size >= 16 && !(sums_out.offset & 3) && sums_program(p.key) && memory_sums_on();
+    // (v1.4.6, dispatch_runs.h: but for the one right before it, where that is the same program's and the game put no barrier between them)
+    const bool plain = !indirect && !sums && !p.stages.empty() && p.stages[0].info.image_descriptors.empty() && !p.stages[0].info.uses_cooperative_matrix && !taau_key(p.key);
+    dispatch_runs::Runs& row = dispatch_run();
+    if (work_since_barrier && !row.goes_on(cmd, work_epoch, &p, plain)) full_barrier(cmd, "barrier (dispatch)");
+    work_since_barrier = true;
     if (sums) {
         vkCmdFillBuffer(cmd, sums_out.buffer, sums_out.offset, 16, 0);
         full_barrier(cmd, "barrier (the exposure's sums cleared)");
@@ -15780,6 +15802,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             vkCmdDispatch(cmd, x, y, z);
         }
     }
+    row.done(cmd, work_epoch, &p, plain);
     if (sums)   // (and copied out for the game's read of this frame's; the recording's end makes the copy visible to the host)
         if (const BufferRef to = memory_sums_slot(sums_out.guest, sums_out.sums)) {
             full_barrier(cmd, "barrier (the exposure's sums copied out)");

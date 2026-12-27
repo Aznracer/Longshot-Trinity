@@ -140,6 +140,84 @@ FILE* own_handle(const std::string& path, int which) {
     return f[which];
 }
 
+// ---- (Longshot Trinity v1.4.6) compute programs with many kept variants, read before the game makes them (RX_VK_LOAD_AHEAD) ----
+// Which variant of a compute program a dispatch takes is only known from what is bound then, so a load reads them all, each without its code. One the prepare kept 64 of takes
+// a worker some 30 ms, and the game dispatches it in the next frame: the render thread stood still for the rest of it, at the first use of the ocarina in every session
+// measured. One thread reads those programs' variants once the title is up and while no load is queued; a load finds them here, and reads what is not
+struct LightsAhead {
+    using List = std::vector<std::pair<int64_t, std::unique_ptr<Program>>>;   // (by the record's place in the file)
+    std::mutex mu;
+    std::unordered_map<uint64_t, List> of;
+    std::unordered_set<uint64_t> gone;   // (loaded: what is still being read of one is nobody's)
+    int64_t read = 0, used = 0;
+} lights;
+constexpr size_t kLightsLearned = 4, kLightsOther = 16, kLightsMost = 4096;   // (from how many variants on: of a program play dispatched before, of any other; and in all)
+/// What was read ahead of a program: its load's. Of anything read of it later nobody asks
+LightsAhead::List lights_take(uint64_t key) {
+    std::lock_guard lk(lights.mu);
+    lights.gone.insert(key);
+    const auto it = lights.of.find(key);
+    if (it == lights.of.end()) return {};
+    LightsAhead::List l = std::move(it->second);
+    lights.of.erase(it);
+    lights.used += (int64_t)l.size();
+    return l;
+}
+std::unique_ptr<Program> light_of(LightsAhead::List& l, const DiskRecord& d) {
+    for (auto& [at, p] : l)
+        if (at == d.at) return std::move(p);
+    return nullptr;
+}
+/// The programs worth it: those play dispatched in a session before, then the others, the ones with the most variants first
+std::vector<uint64_t> lights_wanted() {
+    struct One { uint64_t key; size_t n; bool learned; };
+    std::vector<One> all;
+    for (const uint64_t key : program_cache_compute_keys()) {
+        const size_t n = program_cache_records(key).size();
+        const bool learned = index_compute_variants.count(key) != 0;
+        if (n >= (learned ? kLightsLearned : kLightsOther)) all.push_back({key, n, learned});
+    }
+    std::sort(all.begin(), all.end(), [](const One& a, const One& b) { return a.learned != b.learned ? a.learned : a.n != b.n ? a.n > b.n : a.key < b.key; });
+    std::vector<uint64_t> keys;
+    size_t sum = 0;
+    for (const One& o : all)
+        if (sum + o.n <= kLightsMost) keys.push_back(o.key), sum += o.n;
+    return keys;
+}
+bool loads_queued() {
+    std::lock_guard lk(jobs_mu);
+    return !job_queue.empty();
+}
+/// One program's, but for a load that takes it meanwhile
+void lights_read(FILE* in, uint64_t key) {
+    LightsAhead::List l;
+    for (const DiskRecord& d : program_cache_records(key)) {
+        while (loads_queued()) std::this_thread::sleep_for(std::chrono::milliseconds(2));   // (the disk and the core are theirs first)
+        {
+            std::lock_guard lk(lights.mu);
+            if (lights.gone.count(key)) return;
+        }
+        if (std::unique_ptr<Program> p = program_cache_read_light(in, nullptr, key, d)) l.push_back({d.at, std::move(p)});
+    }
+    std::lock_guard lk(lights.mu);
+    if (l.empty() || lights.gone.count(key)) return;
+    lights.read += (int64_t)l.size();
+    lights.of[key] = std::move(l);
+}
+void lights_reader() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    ub_thread_off();   // (a background thread: guest memory from the captures only)
+    use_counters.background = true;
+    while (!index_ready.load(std::memory_order_acquire) || game_presents.load(std::memory_order_relaxed) < 120) std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (the start's own loads first)
+    FILE* const in = own_handle(program_cache_path(), 0);
+    if (!in) return;
+    const auto t0 = Clock::now();
+    const std::vector<uint64_t> keys = lights_wanted();
+    for (const uint64_t key : keys) lights_read(in, key);
+    std::lock_guard lk(lights.mu);
+    logf("vk: programs: %zu compute programs with many kept variants read ahead of their loads (RX_VK_LOAD_AHEAD): %lld variants in %.0f ms", keys.size(), (long long)lights.read,
+         ms_between(t0, Clock::now()));
+}
 /// The job's work, with no lock held that a draw holds: the records read by position, modules and layouts made, the noted
 /// pipelines asked of the pipeline source. Nothing is translated and nothing is compiled here
 // ---- shader module identifiers (vk_programs.h) ----
@@ -199,8 +277,10 @@ void load_work(LoadJob& job) {
             // variant's head. The variants play ran before, and a program's only variant, are made whole here, with their
             // pipelines; another is made whole by the dispatch that first takes it, program_cache_complete)
             const auto learned = index_compute_variants.find(key);
+            LightsAhead::List ahead = lights_take(key);
             for (const DiskRecord& d : recs) {
-                std::unique_ptr<Program> p = program_cache_read_light(in, nullptr, key, d);
+                std::unique_ptr<Program> p = light_of(ahead, d);
+                if (!p) p = program_cache_read_light(in, nullptr, key, d);
                 if (!p) {
                     program_cache_read(in, nullptr, key, {d}, made);
                     bytes += (int64_t)d.size;
@@ -688,12 +768,13 @@ void programs_presented() {
 
 void programs_play_begin() {
     programs_life_on();
-    if (!programs_in_play.exchange(true) && programs_load_at_create() && precompile_wanted()) {
+    if (!programs_in_play.exchange(true) && programs_load_at_create()) {
         try {
             const NewNothrow nothrow;
-            std::thread(load_ram_sampler).detach();
+            if (precompile_wanted()) std::thread(load_ram_sampler).detach();
+            if (env_on_or("RX_VK_LOAD_AHEAD", 1)) std::thread(lights_reader).detach();
         } catch (const std::exception& e) {
-            logf("vk: load marker RAM sampling unavailable: %s", e.what());
+            logf("vk: load marker RAM sampling, or the programs read ahead, unavailable: %s", e.what());
         }
     }
 }
@@ -838,6 +919,10 @@ void programs_census_log(const char* when) {
          n(c.used_codes_differ), n(c.after_16), n(c.after_100), n(c.after_1000), n(c.after_more), n(c.needy), n(c.needy_after_100),
          n(c.needy_in_load), n(c.play_loads), c.play_load_ns.load() / 1e6, n(c.play_pipes_new), n(c.play_from_driver),
          n(c.play_from_start), n(c.play_compiled), (long long)skips, (long long)waits, wait_ms);
+    {
+        std::lock_guard lk(lights.mu);
+        if (lights.read) logf("vk: programs read ahead of their loads (%s): %lld variants, %lld of them taken by a load so far (RX_VK_LOAD_AHEAD)", when, (long long)lights.read, (long long)lights.used);
+    }
     logf("vk: programs at a first use (%s): %lld kept variants read by the render thread (%.0f ms), %lld left in the file, not needed there (RX_VK_LOAD_ONE)", when, n(c.play_loads),
          c.play_load_ns.load() / 1e6, n(c.play_left));
     if (!programs_load_at_create()) return;

@@ -9502,6 +9502,7 @@ void bh_log() {
     fo_log(frames);
     co_log(frames);   // (the frame loop in the console's order)
     draw_runs_log(frames);
+    dispatch_runs_log(frames);
     stretch_log(frames);
     logf("vk: the render thread (600 presents): of its idle time %.2f ms a frame with work in hand that waits for the game's signal", bh_st.stopped_ns.exchange(0) / 1e6 / frames);
 }

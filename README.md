@@ -89,7 +89,8 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v1.4.5 (a test, not released) | | not measured yet | |
+| v1.4.6 (a test, not released) | | not measured yet | |
+| v1.4.5 (a test, not released) | 59 fps on average | 58.3 fps on average over all places, at 55 or more for 83% of the time: 60 in the Sacred Grove, 59 in the Graveyard and Kakariko, 56.5 in Kokiri Forest and 53.3 where the most is in view there (v1.4.6 has why) | Remote Play: 1440p output, 1080p display |
 | v1.4.4 (a test, not released) | 58 to 59 fps on average | 58.1 fps on average over all places, at 55 or more for 85% of the time (76% in v1.4.2); 55.3 where the most is in view (53.4) | Remote Play: 1440p output, 1080p display |
 | v1.4.3 (a test, not released) | | not measured yet | |
 | v1.4.2 (a test, not released) | 58 fps on average, 51 to 60 | 57.5 fps on average over all places, 53 to 54 at the Kokiri entrance, the heaviest view (49 to 51 in v1.3.3) | Remote Play: 1440p output, 1080p display |
@@ -122,10 +123,16 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.6:** a test: what made Kokiri Forest slower in v1.4.5. A check compares the short way of drawing with the long one now and then. Three differences in a whole session,
+  among 40,000 comparisons that were equal, put a third of the forest back on the long way. Most likely the game had written between the check's two looks, so it now looks a third
+  time, and what still differs sets one shader aside instead of a whole kind. More takes the short way as well: the first thing of each drawing pass, and what differed only in
+  settings left over from another pass. The graphics chip no longer waits between pieces of one kind of work (grass, particles) where the game does not ask for it. And
+  shaders with many kept versions are read ahead, so that a song or a new area waits less for them.
 - **v1.4.5:** a test, for a steady 60. With frame generation on Auto the picture could fall up to three frames behind the game and stay there, which also held the game to
   53 fps; it now catches up at once, about 40 ms less delay. Things that lights shine on, half of what was still drawn the slow way in Kokiri Forest, are drawn the short way
   too. The graphics chip keeps its big cache between shaders that do not need it emptied, and gets the next work before it runs dry, both after Longshot Oberon. And the start
-  looks into why pixel work gets only half of a Pro's graphics chip, and uses the console's own setting where that helps.
+  tries eight ways to deal the picture out to a Pro's graphics chip, whose pixel work runs at half the speed of its other work. All 60 compute units take part, and none of the
+  eight made it faster.
 - **v1.4.4:** a test: the busiest thread waits less for memory. What a draw was made of last time is looked up in a small list that stays in the processor's cache, and the
   second thread now fetches it before the draw needs it: at the entrance of Kokiri Forest a tenth of that thread's time went into those waits. The game also times the graphics
   chip once at its start, and the log says how many of its compute units took part.

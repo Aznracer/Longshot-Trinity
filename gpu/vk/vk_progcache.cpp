@@ -1080,12 +1080,43 @@ bool program_cache_payload(const uint8_t* stored, size_t stored_size, uint32_t k
     return true;
 }
 
+#ifdef __PROSPERO__
+/// n bytes at a place of the file, whatever another thread reads of it: one call to the system, where a seek and two reads by the stream were four
+bool read_at(FILE* in, void* to, size_t n, int64_t at) {
+    const int fd = fileno(in);
+    for (size_t got = 0; got < n;) {
+        const ssize_t r = ::pread(fd, static_cast<char*>(to) + got, n - got, (off_t)at + (off_t)got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return false;
+        got += (size_t)r;
+    }
+    return true;
+}
+#endif
 /// (the compressed cache) a record read whole from in (under mu when given) and unpacked into plain: false when it does not read
 /// or its head is not key's. The loads at a create call read a compressed record this way where the plain cache reads parts of
 /// it in place (its head, the code apart from the rest: program_cache_variant, program_cache_read_light, complete_from)
-bool zstd_record_plain(FILE* in, std::mutex* mu, uint64_t key, int64_t at, std::vector<uint8_t>& plain) {
+/// size: what the index says it has, 0 where that is not at hand
+bool zstd_record_plain(FILE* in, std::mutex* mu, uint64_t key, int64_t at, std::vector<uint8_t>& plain, size_t size = 0) {
     uint8_t head[kZstdHead];
     std::vector<uint8_t> stored;
+#ifdef __PROSPERO__
+    (void)mu;
+    if (!in) return false;
+    stored.resize(kZstdHead + size);
+    if (!read_at(in, stored.data(), stored.size(), at - (int64_t)kZstdHead)) return false;
+    std::memcpy(head, stored.data(), kZstdHead);
+    uint64_t h[2];
+    std::memcpy(h, head, 16);
+    if (h[0] != key || !h[1] || h[1] > (1ull << 31) || (size && h[1] != size)) return false;
+    if (!size) {
+        stored.resize((size_t)h[1]);
+        if (!read_at(in, stored.data(), stored.size(), at)) return false;
+    }
+    const uint8_t* const from = stored.data() + (size ? kZstdHead : 0);
+    const size_t bytes = (size_t)h[1];
+#else
+    (void)size;
     {
         std::unique_lock<std::mutex> lk;
         if (mu) lk = std::unique_lock<std::mutex>(*mu);
@@ -1096,11 +1127,14 @@ bool zstd_record_plain(FILE* in, std::mutex* mu, uint64_t key, int64_t at, std::
         stored.resize((size_t)h[1]);
         if (fread(stored.data(), 1, stored.size(), in) != stored.size()) return false;
     }
+    const uint8_t* const from = stored.data();
+    const size_t bytes = stored.size();
+#endif
     uint32_t kind;
     std::memcpy(&kind, head + 16, 4);
     const uint8_t* payload = nullptr;
     size_t payload_size = 0;
-    if (!program_cache_payload(stored.data(), stored.size(), kind, plain, &payload, &payload_size)) return false;
+    if (!program_cache_payload(from, bytes, kind, plain, &payload, &payload_size)) return false;
     if (payload != plain.data()) plain.assign(payload, payload + payload_size);   // (a record kept as it is: copied)
     return true;
 }
@@ -1241,7 +1275,7 @@ std::unique_ptr<Program> program_cache_read_light(FILE* in, std::mutex* mu, uint
     // place of its own in the file. It is read whole and unpacked, the program made from it without its code, and where the code
     // is kept as the record's place with the code's offset in the unpacked record: complete_from reads and unpacks it again)
     std::vector<uint8_t> plain;
-    if (disk_zstd && !zstd_record_plain(in, mu, key, d.at, plain)) return nullptr;
+    if (disk_zstd && !zstd_record_plain(in, mu, key, d.at, plain, d.size)) return nullptr;
     const size_t record_size = disk_zstd ? plain.size() : d.size;
     std::vector<uint8_t> front(disk_zstd ? 0 : 16 + std::min(d.size, kFront));
     if (!disk_zstd) {
@@ -1470,7 +1504,7 @@ bool program_cache_variant(FILE* in, uint64_t key, const DiskRecord& d, uint64_t
     if (disk_zstd) {
         std::vector<uint8_t> plain;
         program_cache_flush();
-        if (!zstd_record_plain(in, nullptr, key, d.at, plain)) return false;
+        if (!zstd_record_plain(in, nullptr, key, d.at, plain, d.size)) return false;
         Reader r{plain.data(), plain.data() + plain.size()};
         Program p;
         r.get<uint32_t>();

@@ -365,12 +365,20 @@ constants and all its descriptors are bound again, with what changed since broug
 pushed gets a set from the recording's pool. A draw may read a target of its pass that it does not write, where `draw_hazards` has nothing to say for it.
 One like a draw of an earlier pass or frame takes that one's way too, once what hung on the pass is asked again with the functions the whole way asks
 (`run_renew`): the program and pipeline, every texture, which targets it reads and writes, how the depth is held. In the frame's tail every buffer is
-asked for anew. Anything else it does not know (a pass's first draw, a stand-in for a texture, a temporal upscaler) goes the whole way, and the log says
-how many went for which reason.
+asked for anew. A pass's first draw takes its way too (mode 10): what it reads is looked up, then the pass begins as `draw()` begins it (`run_open`: `draw_hazards`,
+the depth textures it reads, `begin_pass`), then it is bound whole. Anything else it does not know (a stand-in for a texture, a temporal upscaler) goes the whole
+way, and the log says how many went for which reason.
 
-It checks itself: the first 2,000 draws of a kind (a jump is a kind of its own, and so are one to an earlier pass's way and one in the tail), the first 16 of a program, and one in 64 after that (later one in 256, then 1,024) go the whole
-way too, and what the short way would have bound is compared with what was. Three differences turn that kind off, with a line in the log.
+It checks itself: the first 2,000 draws of a kind (a jump is a kind of its own, and so are one to an earlier pass's way, one in the tail and a pass's first), the first 16 of a
+program, and one in 64 after that (one in 256, 1,024 and 4,096 once 5,000, 20,000 and 200,000 were equal) go the whole way too, and what the short way would have bound is
+compared with what was. The two look one after the other, so a buffer that differs is asked for a third time: what was written, or bound as another buffer over the same memory,
+in between counts for neither. The third difference among 1,000 turns that kind of draw off for the session, the third of a program where one in 500 of its own differed that
+program alone; each has a line in the log. (The third of a session did until v1.4.5. Its first long session came to it after 40,252 equal ones, and Kokiri Forest's 1,400 draws of
+that kind went the whole way from there on: 56.5 fps where the version before had 57.7.)
 `vk: draws in a row` says how many draws a frame go which way, and why. `tests/test_draw_runs.py` compares it with draws made from nothing.
+
+A state is a way of its own only where it says something of the draw: how a target that is not bound would be blended or masked, which a pass with more of them leaves behind,
+does not make another. A full book gives back the quarter drawn longest ago (`RunBook::give_back`); `what was new of the ways kept` in the log says what still makes new ones.
 
 A way that is kept is about 5 KB, and up to 1,024 are, more than the caches hold. A play profile of a PS5 Pro at the entrance of Kokiri Forest (v1.4.2, 4,200 draws a
 frame) had 11 % of the render thread's time in looking for one: each step through the ways of a program read the way itself, cold. The list is numbers now, side by
@@ -386,6 +394,19 @@ read from changed (`run_table_now`), its textures are looked up once a pass and 
 `RX_VK_DRAW_QUICK` covers smaller steps of every draw: the words the shaders' constants are read from
 ([`quick_words.h`](../../../gpu/vk/quick_words.h)), texture handles ([`handle_eval.h`](../../../gpu/vk/handle_eval.h)), and the descriptor push made as
 one block of bytes. `HOS_AB` can flip both switches within one run.
+
+### Dispatches in a row
+
+The renderer had a barrier before each dispatch that came after other work, and outdoors 136 of 147 a frame came right after another dispatch. The GPU runs dry at each. The console
+orders no dispatch after another, and the game says where it needs that. So a dispatch of the same program as the one right before it goes on beside it (`RX_VK_DISPATCH_RUNS`,
+[`dispatch_runs.h`](../../../gpu/vk/dispatch_runs.h)): with no barrier of the game's and nothing else recorded between the two, and where both write buffers alone.
+`vk: dispatches in a row` says how many do. `tests/test_dispatch_runs.py` checks the rule.
+
+### Programs read ahead of their loads
+
+A compute program's kept translations are all read at the game's create call, and some have dozens, one for each set of answers their textures gave. A song in v1.4.4's log waited
+30 ms for such a load. So once the game runs and nothing else is being loaded, a thread reads the programs with the most kept variants (`RX_VK_LOAD_AHEAD`, `lights_reader` in
+[`vk_programs.cpp`](../../../gpu/vk/vk_programs.cpp)), those that earlier sessions dispatched first. Their load takes what was read; one that comes earlier reads its own, as before.
 
 ### What the log counts
 
@@ -404,14 +425,13 @@ for memory back when the card is nearly full. `tests/test_mem_account.py` checks
 
 The driver describes one GPU for both consoles, a base PS5's with 36 compute units; a Pro has 60. The masks that say which units take pixels and vertices would keep pixels
 to 32 of them by that description, but they are sent as 0 (the winsys never sets `spi_cu_en`), which the hardware is said to ignore. What it does is measured, not
-read off: `RX_VK_UNITS_TEST` ([`gpu_units.h`](../../../gpu/vk/gpu_units.h)) times the same arithmetic in a compute and in a pixel shader once at the start, and
-`vk: the GPU's own speed` says how many units' worth each did. A Pro's answer (v1.4.4): compute shaders all 60, pixel shaders 30.
+read off: `RX_VK_UNITS_TEST` ([`gpu_units.h`](../../../gpu/vk/gpu_units.h)) times the same arithmetic in compute and in pixel shaders once at the start, and
+`vk: the GPU's own speed` says how many units' worth each did. A Pro's answer (v1.4.4): compute shaders all 60, pixel shaders 32.
 
-So the start looks closer (v1.4.5). `vk: the GPU's units` says which engine, array, unit and SIMD ran each wave (`gl_CoreIDARM`, the console's own number for it by
-`ps5/mesa-patches/0007`), and how many waves there were at once. Where pixels have less than compute shaders, the register that deals the screen out to the shader arrays
-(`PA_SC_TILE_STEERING_OVERRIDE`) is set to the value in the console's own table of defaults, behind each submission's preamble (`radv_ps5_set_state_words`), and the time is taken
-again. It stays for the run if pixels are a tenth quicker and a picture drawn with it is right. `RX_VK_UNITS_TRY=1` tries eight guesses as well; a wrong one may stop the GPU, so
-what was begun is noted first in `longshot_gpu_state.txt` in the shader cache folder, and one that the game did not come back from is not tried again.
+The units are not idle, though. `vk: the GPU's units` says which SIMDs ran the waves (`gl_CoreIDARM`, the console's own number for them by `ps5/mesa-patches/0007`), how many there
+were at once, with how many lanes at work, and the GPU's own clock meanwhile. Pixel shaders' waves ran on all 120 SIMDs of a Pro alike (v1.4.5), as many at once as compute shaders',
+and each still did half as much; eight ways to deal the screen out to the shader arrays changed nothing, and are gone again. So the next question is what holds a wave up (v1.4.6): both
+kinds are timed in waves of 64 and of 32 lanes, with instructions of eight bytes and of four.
 
 ### What a barrier asks of a PS5's driver
 

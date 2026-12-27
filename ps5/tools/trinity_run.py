@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """One command for a test on the console: build, install, record the log, and sum it up.
 
-    python3 trinity_run.py ~/Downloads/Longshot-Trinity-v1.4.4-test.patch
+    python3 trinity_run.py ~/Downloads/Longshot-Trinity-v1.4.6-test.patch
         builds it (ls_build.py in ~/nxnative), puts the new eboot.bin on the console, records the log until Ctrl+C,
-        and writes a short summary beside the run before it: ~/trinity_v1.4.4.txt
-    python3 trinity_run.py --log v1.4.4            only the log and its summary (the build is installed already)
-    python3 trinity_run.py --install v1.4.4        installs a build made earlier, then the log
-    python3 trinity_run.py --sum ~/klog_v144.txt   only the summary of a log there is
-
-It asks whether to try the GPU's settings too (gpu/vk/gpu_units.h: what may give pixel work a PS5 Pro's whole GPU). Enter alone says no.
+        and writes a short summary beside the run before it: ~/trinity_v1.4.6.txt
+    python3 trinity_run.py --log v1.4.6            only the log and its summary (the build is installed already)
+    python3 trinity_run.py --install v1.4.6        installs a build made earlier, then the log
+    python3 trinity_run.py --sum ~/klog_v146.txt   only the summary of a log there is
 
 The summary has frame rates, times and memory by place, in the order you went: nothing of the game. Send that; the whole log only if it is asked for."""
 import json
@@ -83,12 +81,6 @@ def install(out):
     if r.returncode:
         stop("The console did not take it (curl %d): is its FTP server on?" % r.returncode)
     print("Installed (%d MB)" % (os.path.getsize(path) >> 20))
-    print("\nA PS5 Pro's pixel work seems to get half of its GPU. The game can try eight settings that may change that, once, as it starts.\n"
-          "A wrong one can stop the GPU: the game closes, or at worst the console has to be switched off at its power button.")
-    if input("Try them? Only if you can reach that button. y, or Enter for no: ").strip().lower() in ("y", "yes"):
-        ask = subprocess.run(["/usr/bin/curl", "-sS", "-T", "-", "ftp://%s:2121%scache/longshot_gpu_try.txt" % (PS5, FOLDER)], input=b"once\n")
-        print("They are tried at the next start. If the game closes by itself then, start it again: that setting is not tried twice." if not ask.returncode else
-              "The console did not take the note (curl %d): nothing is tried" % ask.returncode)
 
 
 def record(version):
@@ -138,6 +130,15 @@ def read(path):
             m = re.search(r"vk: GPU time ([\d.]+) ms a frame", s)
             if m and now:
                 now["gpu"] = float(m.group(1))
+            m = re.search(r"a frame's replay time \(ms\): submit ([\d.]+)", s)
+            if m and now:
+                now["thread"] = float(m.group(1))
+            m = re.search(r"draws in a row \(RX_VK_DRAW_RUNS\): (\d+) draws a frame the short way, (\d+) plain", s)
+            if m and now:
+                now["short"], now["whole"] = int(m.group(1)), int(m.group(2))
+            m = re.search(r"draws in a row, why each of the others went the whole way, a frame:(.*)", s)
+            if m and now:
+                now["whys"] = {k.strip(): int(v) for k, v in re.findall(r" (\D+?) (\d+)(?:,|$)", m.group(1).strip("\n"))}
             m = re.search(r"direct memory: \d+ MiB taken, (\d+) free", s)
             if m and seconds > 60:
                 free = int(m.group(1))
@@ -154,9 +155,9 @@ def read(path):
             m = re.search(r"the game's frame presented ([\d.]+) ms after it was handed over \(([\d.]+) at most", s)
             if m:
                 out["made"].append((float(m.group(1)), float(m.group(2))))
-            m = re.search(r"vk: (barriers \(RX_VK_BARRIER_LEAN\).*|parts \(RX_VK_PART_PLAN\).*|draws in a row, tables of textures.*|frame interpolation: \d+ made frames left out where.*)", s)
+            m = re.search(r"vk: (barriers \(RX_VK_BARRIER_LEAN\).*|parts \(RX_VK_PART_PLAN\).*|draws in a row, tables of textures.*|draws in a row, what was new.*|dispatches in a row.*|programs read ahead of their loads.*|programs: \d+ compute programs with many.*|frame interpolation: \d+ made frames left out where.*)", s)
             if m:
-                out["parts"].append((m.group(1).split(",")[0][:24], m.group(1).strip()))
+                out["parts"].append((re.sub(r"[\d.]+", "", m.group(1))[:40], m.group(1).strip()))
             m = re.search(r"ps5: display (\d+x\d+) at (\d+) mHz", s)
             if m and not out["display"]:
                 out["display"] = "%s at %d Hz" % (m.group(1), round(int(m.group(2)) / 1000))
@@ -172,9 +173,18 @@ def read(path):
                                ("the title ran out of memory", r"bad_alloc|closes itself under .* now|memory floor reached"), ("a crash", r"access violation|SIGSEGV|unhandled exception|fatal signal"),
                                ("a self-check found a difference", r"would have differed|was not what the render thread found")):
                 if re.search(what, s) and "floor: the title closes itself under" not in s:
-                    out["said"].setdefault(name, [0, s.strip()[:260]])[0] += 1
+                    found = out["said"].setdefault(name, [0, []])
+                    found[0] += 1
+                    if len(found[1]) < 4:
+                        found[1].append(re.sub(r"^(?:\[[^\]]*\] ?)*", "", s.strip())[:640])
     out["windows"] = windows
     return out
+
+
+def numbers(ws):
+    """Of some windows: their frame rate, that of the slowest twentieth, graphics' and the render thread's ms a frame, and the most draws"""
+    fps, gpu, thread = sorted(w["fps"] for w in ws), [w["gpu"] for w in ws if "gpu" in w], [w["thread"] for w in ws if "thread" in w]
+    return {"n": len(ws), "fps": sum(fps) / len(fps), "low": fps[len(fps) // 20], "gpu": sum(gpu) / len(gpu) if gpu else 0, "thread": sum(thread) / len(thread) if thread else 0, "draws": max(w["draws"] for w in ws)}
 
 
 def visits(log):
@@ -191,8 +201,7 @@ def visits(log):
         ws = r["ws"]
         if len(ws) < 3:
             continue
-        fps, gpu = sorted(w["fps"] for w in ws), [w["gpu"] for w in ws if "gpu" in w]
-        out.append({"at": r["at"], "n": len(ws), "fps": sum(fps) / len(fps), "low": fps[len(fps) // 20], "gpu": sum(gpu) / len(gpu) if gpu else 0, "draws": max(w["draws"] for w in ws)})
+        out.append(dict(numbers(ws), at=r["at"]))
     return out
 
 
@@ -201,12 +210,35 @@ def places(log):
     for w in log["windows"]:
         if w["draws"] > 300:   # (menus, loads and films are left out)
             by.setdefault(w["at"], []).append(w)
-    table = {}
-    for at, ws in by.items():
-        fps = sorted(w["fps"] for w in ws)
-        gpu = [w["gpu"] for w in ws if "gpu" in w]
-        table[at] = {"n": len(ws), "fps": sum(fps) / len(fps), "low": fps[len(fps) // 20], "gpu": sum(gpu) / len(gpu) if gpu else 0, "draws": max(w["draws"] for w in ws)}
-    return table
+    return {at: numbers(ws) for at, ws in by.items()}
+
+
+def held(windows):
+    """What the windows under 58 fps waited for: a thread or a GPU that takes nearly all of a frame's 16.7 ms, or neither (a load, an arrival, a film)"""
+    rows = {}
+    slow = [w for w in windows if w["fps"] < 58 and "gpu" in w and "thread" in w]
+    for w in slow:
+        a, b = w["thread"] > 15.2, w["gpu"] > 15.2
+        by = rows.setdefault("the render thread and graphics" if a and b else "the render thread" if a else "graphics" if b else "neither (loads, arrivals)", {})
+        by[place_name(w["at"])] = by.get(place_name(w["at"]), 0) + 1
+    said = ["%s %d (%s)" % (k, sum(by.values()), ", ".join("%s %d" % x for x in sorted(by.items(), key=lambda x: -x[1])[:4])) for k, by in sorted(rows.items(), key=lambda x: -sum(x[1].values()))]
+    return "under 58 fps for %d of %d windows%s" % (len(slow), len(windows), ", held by " + "; ".join(said) if said else "")
+
+
+def heaviest(windows):
+    """The views with the most draws: what the render thread and graphics take there, and why draws go the long way"""
+    ws = sorted((w for w in windows if "thread" in w and "gpu" in w), key=lambda w: -w["draws"])[:12]
+    mean = lambda k: sum(w[k] for w in ws if k in w) / max(1, sum(k in w for w in ws))
+    if not ws:
+        return ""
+    line = "the %d heaviest windows (%s): %.1f fps, %.0f draws, the render thread %.1f ms, graphics %.1f ms" % (len(ws), ", ".join(sorted({place_name(w["at"]) for w in ws})), mean("fps"), mean("draws"), mean("thread"), mean("gpu"))
+    whys, n = {}, sum("whys" in w for w in ws)
+    for w in ws:
+        for k, v in w.get("whys", {}).items():
+            whys[k] = whys.get(k, 0) + v / n
+    if any("short" in w for w in ws):
+        line += "; draws the short way %.0f, the whole way %.0f: %s" % (mean("short"), mean("whole"), ", ".join("%s %.0f" % x for x in sorted(whys.items(), key=lambda x: -x[1])[:7]))
+    return line
 
 
 def summary(path, version=None):
@@ -222,7 +254,7 @@ def summary(path, version=None):
         runs = []
     before = next((r for r in reversed(runs) if r["version"] != version), None)
     L = ["Longshot Trinity %s: %s, %s" % (version, log["console"] or "console not named", log["display"] or "display not named"), ""]
-    L.append("%-24s %6s %6s %8s %7s%s" % ("place", "fps", "low", "GPU ms", "draws", "   before (%s)" % before["version"] if before else ""))
+    L.append("%-24s %6s %6s %7s %7s %6s%s" % ("place", "fps", "low", "GPU ms", "thread", "draws", "   before (%s)" % before["version"] if before else ""))
     everything = [w for w in log["windows"] if w["draws"] > 300]
     route, seen = visits(log), {}
     for k, t in enumerate(route):   # (against the same visit of the run before: the second one of a place with its second)
@@ -230,12 +262,13 @@ def summary(path, version=None):
         seen[at] = seen.get(at, 0) + 1
         old = [v for v in (before or {}).get("visits", []) if v["at"] == at]
         old = old[seen[at] - 1] if len(old) >= seen[at] else before["places"].get(at) if before and not old else None
-        L.append("%-24s %6.1f %6.1f %8.1f %7d%s" % (("%d %s" % (k + 1, place_name(at)))[:24], t["fps"], t["low"], t["gpu"], t["draws"], "   %.1f fps, GPU %.1f" % (old["fps"], old["gpu"]) if old else ""))
+        L.append("%-24s %6.1f %6.1f %7.1f %7.1f %6d%s" % (("%d %s" % (k + 1, place_name(at)))[:24], t["fps"], t["low"], t["gpu"], t["thread"], t["draws"], "   %.1f fps, GPU %.1f" % (old["fps"], old["gpu"]) if old else ""))
     fps = [w["fps"] for w in everything]
     heavy = [w["fps"] for w in everything if w["draws"] >= 4000]
     L += ["", "all of it: %.1f fps on average, at 55 or more %.0f%% of the time" % (sum(fps) / len(fps), 100.0 * sum(f >= 55 for f in fps) / len(fps))]
     if heavy:
         L.append("the heaviest views (4,000 draws and more): %.1f fps" % (sum(heavy) / len(heavy)))
+    L += [held(everything), heaviest(everything)]
     if log["low"] is not None:
         L.append("the least free memory: %d MiB" % log["low"])
     if log["long"]:
@@ -248,7 +281,7 @@ def summary(path, version=None):
         if line:
             L += ["", line]
     if log["said"]:
-        L += ["", "worth a look:"] + ["- %s (%d times): %s" % (k, n, s) for k, (n, s) in log["said"].items()]
+        L += ["", "worth a look:"] + ["- %s (%d times): %s" % (k, n, "\n    ".join(s)) for k, (n, s) in log["said"].items()]
     text = "\n".join(L) + "\n"
     out = os.path.join(HOME, "trinity_%s.txt" % version)
     with open(out, "w") as f:

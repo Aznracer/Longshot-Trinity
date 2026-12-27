@@ -15,6 +15,7 @@ from srccut import block  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 ONE_LIST = ("{ return (uint32_t)(serial * 0x9E3779B97F4A7C15ull >> 56); }", "{ return 0; }")
+FEW_WAYS = ("static constexpr uint32_t kWays = 1024, kHeads = 256;", "static constexpr uint32_t kWays = 64, kHeads = 256;")   # (the book is full again and again)
 FEW_TABLES = ("static constexpr size_t kMost = 32;", "static constexpr size_t kMost = 2;")   # (each gives place to another soon)
 BROKEN = {
     "uniform updates": (" && updates == o.updates", ""),
@@ -24,10 +25,10 @@ BROKEN = {
     "a stream's address": ("if (stands && v.address == bk.vbuf[b].address && v.size == bk.vbuf[b].size && (uint32_t)s.vstream[b].stride == bk.strides[b]) continue;", "if (stands) continue;"),
     "the strides of another state": ("if (stands && strides && ", "if (stands && "),
     "another program": ("((gen && gen == bk.cur_gen) || (s.prog.serial == bk.cur_serial && !std::memcmp(&s.prog, &r->prog, sizeof r->prog)))", "true"),
-    "another pass": [("if (cmd != bk.cmd || st_passes != bk.pass || ", "if ("), ("if (buffers < 0 || !ps.open || st_passes != bk.pass) return", "if (buffers < 0) return")],
+    "another pass": [("cmd == bk.cmd && st_passes == bk.pass && s.rt_serial", "s.rt_serial"), ("if (buffers < 0 || (!opens && (!ps.open || st_passes != bk.pass))) return", "if (buffers < 0) return")],
     "a pipeline bound by others": ("cb.pipeline != r.pipeline || ", ""),
-    "streams bound by others": (" || !cb.vb_valid) return run_no(bk, kRunKept);", ") return run_no(bk, kRunKept);"),
-    "dynamic state set by others": ("if (!ps.open || !cb.dyn_valid || ", "if (!ps.open || "),
+    "streams bound by others": ("    if (!cb.vb_valid) std::memset(&cb.vb, 0xff, sizeof cb.vb);", ""),
+    "dynamic state set by others": ("const bool bare = !cb.dyn_valid || ", "const bool bare = "),
     "descriptors pushed by others": ("pd.cmd == cmd && pd.layout == p.layout && pd.packed_n == r.n * 24 :", "true :"),
     "a set bound by others": (": pd.set_cmd == cmd && pd.set_layout == p.layout;", ": true;"),
     "another state": ("if (!alike || !run_state_same(state, *r)) {", "if (!alike) {"),
@@ -38,21 +39,44 @@ BROKEN = {
     "a character's textures": ("    const bool defer = !character_draw(s, d);   // (v1.3.1:", "    const bool defer = true;   // (v1.3.1:"),
     "a texture the pass draws into": ("if (!run_readable(hr, targets) || targets) return", "if (!run_readable(hr, targets)) return"),
     "from a texture the pass draws into": ("if (good && !run_target_bits(k.tex)) r->movable", "if (good) r->movable"),
-    "a depth texture not ready to be read": ("        if (t->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) return false;\n", ""),
+    "a depth texture not ready to be read": ("        if (!opens && t->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) return false;\n", ""),
     "a depth twin not read yet": ("if (depth_twin_pending(t) || temporal_scene_waits(t)) return false;", "if (temporal_scene_waits(t)) return false;"),
     "the scene before its first reader": ("if (depth_twin_pending(t) || temporal_scene_waits(t)) return false;", "if (depth_twin_pending(t)) return false;"),
-    "an earlier pass's program": ("    if (ahead_program(s, ProgramKind::Graphics, types, cached_targets) != &p) return no(kRunProgram);\n", ""),
+    "an earlier pass's program": ("    if (is = ahead_program(s, ProgramKind::Graphics, types, cached_targets); is != &p) return no(kRunProgram);\n", ""),
+    "the targets set again": ("r.pass == bk.pass && r.rt_serial == bk.rt_serial", "r.pass == bk.pass"),
+    "a pass's first: the state's own targets": [("(targets(const_cast<NvnState&>(s)), cached_targets)", "cached_targets"), (" || at.rt_serial != s.rt_serial) return", ") return")],
+    "the masks of the colours there are": ("!((m.mask ^ n.mask) & (uint32_t)((1ull << 4 * colours) - 1)) && ", ""),
+    "a pass's first: how the depth was held before it": ("opening ? run_open_read_only(cmd, ps, cached_targets) :", "opening ? false :"),
+    "a pass's first: a depth texture drawn just before": ("        texture_transition_layout(cmd, o.read[i], VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);\n", ""),
+    "a pass's first: the pass before ends for that": ("        if (o.read[i]->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) end_pass(cmd);\n", ""),
+    "a pass's first: the draws before some steps": ("(r.writes & pass_resume.sampled_targets))) pass_resume_drop();", "(r.writes & pass_resume.sampled_targets))) (void)0;"),
+    "a pass's first: one that goes on after a clear": ("(!opens || run_goes_on(ps, cached_targets, opening.layout)) && run_hazard(*r, ps)", "!opens && run_hazard(*r, ps)"),
+    "a pass's first: targets with blocks": (" || at.has_block_images", ""),
+    "a pass's first: a way for a pass that never began": ("    if (!opening) r.pass = bk.pass, ", "    r.pass = bk.pass, "),
+    "the self-check: one place by way of two buffers": ("return at && at + ao == run_address(b) + bo;", "return false;"),
+    "the self-check: what was written between its looks": ("if (asked && !as_short && (!as_whole || fresh >> i & 1 || !still)) {", "if (false) {"),
+    "the self-check: a mistake is one": ("(!as_whole || fresh >> i & 1 || !still)", "true"),
+    "the self-check: what was asked for anew": ("    r.fresh = fresh;\n", ""),
+    "the self-check: a program that keeps differing": (" own.never = kRunDiffered;", " (void)0;"),
+    "the self-check: one that differs once in a long time": ("own.differ >= 3 && own.differ * 500 > own.checks", "own.differ >= 3"),
+    "the self-check: three far apart": ("run_st.all_checked[kind] - when[0] < 1000;", "run_st.all_checked[kind] - when[0] < 100000;"),
+    "a way of the open pass given back": ("const int64_t old = std::min(of[used / 4], pass - 1);", "const int64_t old = of[used / 4];"),
+    "when a way was drawn last": ("placed = r, pass_of[r->no] = pass, ", "placed = r, "),
+    "what sort its targets were": ("sort_of[r->no] = sort, ", ""),
+    "a full book forgets it all": ("if (!spares && used == kWays) give_back();", "if (!spares && used == kWays) forget();"),
+    "a place given before the way is whole": ("if (spares) return ways[spare[spares - 1]].get();", "if (spares) return ways[spare[--spares]].get();"),
+    "another translation's own way": ("        if (of && r->p != of) continue;\n", ""),
     "an earlier pass's pipeline": ("PipeEntry* const entry = ahead_pipeline(p, s, cached_targets, r.topo, types);", "PipeEntry* const entry = r.entry;"),
     "an earlier pass's textures": ("std::memcpy(r.packed + i * 24, &hr.img, 20);\n            if (targets)", "if (targets)"),
     "which targets it reads now": ("            if (targets) samples |= targets;\n            else r.movable |= 1ull << i;\n", "            r.movable |= 1ull << i;\n"),
     "what it writes now": ("    if (depth_writes_enabled(s, cached_targets)) writes |= 1u << 8;\n", ""),
     "a target it reads and writes": ("    if (samples & writes) return no(kRunFeedback);\n    if (cached_targets.depth", "    if (cached_targets.depth"),
-    "how the depth is held": ("        return no(kRunLayout);\n", "        no(kRunLayout);\n"),
+    "how the depth is held": ("        else if (held != ps.depth_layout) return no(kRunLayout);\n", ""),
     "an earlier recording's words": ("std::memcpy(r.packed + i * 24, &words, 24);", ";"),
     "an earlier recording's copies": ("        r.placed = r.noted = 0;\n        run_gens_set(r, RunGens{~0ull, 0, 0, 0});\n", ""),
     "what is bound in the tail": ("    if (g_co_tail) run_gens_set(*r, RunGens{~0ull, 0, 0, 0});   // (all of it is asked for anew)\n", ""),
     "what the tail leaves bound": ("    if (g_co_tail) run_gens_set(*r, RunGens{~0ull, 0, 0, 0});   // (nor does what is bound there stand for the next)\n", ""),
-    "the streams bound in the tail": ("const uint64_t vb_stamp = g_co_tail ? ~0ull : bk.vb_stamp;", "const uint64_t vb_stamp = bk.vb_stamp;"),
+    "the streams bound in the tail": ("uint64_t vb_stamp = g_co_tail ? ~0ull : bk.vb_stamp;", "uint64_t vb_stamp = bk.vb_stamp;"),
     "what the pass is told of it": ("        ps.sampled_targets |= r->samples, ps.sampled_alone |= (uint16_t)(r->samples & ~r->writes), ps.written |= r->writes;", "        ;"),
     "a hazard with the pass": ("return (r.samples & ps.written & ~r.writes) || (r.writes & ps.sampled_targets); }", "return r.writes & ps.sampled_targets; }"),
     "a handle read from memory": ("(sh.from_memory || std::memcmp(s.tex_gen", "(std::memcmp(s.tex_gen"),
@@ -76,7 +100,7 @@ BROKEN = {
     "a table that gave place to another": [FEW_TABLES, ("                if (a.is == is) a.is = nullptr;\n", "                ;\n")],
     "an array's other textures": ("tex_desc_memo::c2_handle_of(s, b.ns, *b.tex, b.element)", "tex_desc_memo::c2_handle_of(s, b.ns, *b.tex, 0)"),
     "an array's word": ("const uint32_t off = t.cbuf_offset + (element << t.size_shift);", "const uint32_t off = t.cbuf_offset;"),
-    "what ends a pass": ("    if (jump && run_hazard(*r, ps)) return run_no(bk, kRunHazard);\n", ""),
+    "what ends a pass": ("    if (jump && (!opens || run_goes_on(ps, cached_targets, opening.layout)) && run_hazard(*r, ps)) return run_no(bk, kRunHazard);\n", ""),
     "all the descriptors of a jump": ("if ((jump || images | buffers) && ", "if ((images | buffers) && "),
     "the constants of a jump": ("        push_constants(cmd, p, &cached_targets);\n", ""),
     "the state of a jump": ("    if (jump || restate) {\n", "    if (restate) {\n"),
@@ -185,7 +209,7 @@ def main():
         r = run(d, "good")
         print(r.stdout[-1500:], end="")
         assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs"
-        for name, change in (("every program in one list", ONE_LIST), ("room for two tables", FEW_TABLES)):
+        for name, change in (("every program in one list", ONE_LIST), ("room for two tables", FEW_TABLES), ("room for few ways", FEW_WAYS)):
             r = run(d, name.replace(" ", "-"), change)
             assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs with %s: %s" % (name, r.stdout[-300:])
         if not a.quick:
