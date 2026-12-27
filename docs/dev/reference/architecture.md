@@ -442,9 +442,12 @@ thread stands: a stand of 25 ms or more has a line with the game's code it waits
 ([`stand_watch.h`](../../../host/stand_watch.h)). `ps5/tools/trinity_run.py` puts all of it into its summary. A release has each of them off.
 
 What cannot be worked out is tried, in play and in turn, there and back, so that a view that gets heavier weighs on each way alike (v1.4.9):
-[`layout_trial.h`](../../../gpu/vk/layout_trial.h) (`RX_VK_LAYOUT_TRIAL`) puts the renderer's three threads on three layouts of the console's cores, whose last cache is in two halves,
-and logs the render thread's time for a draw under each; [`network_trial.h`](../../../gpu/vk/network_trial.h) (`RX_VK_NETWORK_TRIAL`) times the game's upscaler two ways and compares
-pictures made both ways.
+[`network_trial.h`](../../../gpu/vk/network_trial.h) (`RX_VK_NETWORK_TRIAL`) times the game's upscaler two ways and compares pictures made both ways, and the new way's with itself.
+
+Where the renderer's threads run was tried so as well (v1.4.9, v1.5.0). The console's last cache is in two halves, one of logical processors 0 to 7 and one of 8 to 12, and the render thread
+waits for memory half of its time. With the render thread, the thread that prepares its draws and the recorder alone in the second half, 1,000 draws took the render thread 3.87 ms where
+they took 4.28, and 15.7 % of the frames came late where 21.5 % did. That is the layout in play since v1.6.0 ([`play_cores.h`](../../../gpu/vk/play_cores.h), `RX_VK_PLAY_CORES`); while the game
+loads, its threads have every core but the render thread's.
 
 ### The picture to the screen
 

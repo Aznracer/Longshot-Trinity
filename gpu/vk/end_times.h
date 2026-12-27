@@ -15,7 +15,7 @@ namespace mkwvk::end_times {
 
 inline bool on() {
 #ifdef __PROSPERO__
-    constexpr int normal = TRINITY_TEST_BUILD;
+    constexpr int normal = TRINITY_TEST_BUILD && TRINITY_TEST_ENDS;
 #else
     constexpr int normal = 0;
 #endif

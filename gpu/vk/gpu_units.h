@@ -248,7 +248,7 @@ struct Rig {
 /// As the renderer starts, its device made and nothing submitted yet
 inline void at_start() {
 #ifdef __PROSPERO__
-    constexpr int normal = TRINITY_TEST_BUILD;
+    constexpr int normal = TRINITY_TEST_BUILD && TRINITY_TEST_UNITS;
 #else
     constexpr int normal = 0;
 #endif

@@ -364,7 +364,7 @@ int hos_ps5_render_core(int core, int *refused) {
     pthread_mutex_unlock(&live_mu);
     return moved;
 }
-/* (Longshot Trinity v1.4.9, gpu/vk/layout_trial.h) The same with more to say: which processors the render thread (the caller), the thread that prepares its draws, the recorder and all the
+/* (Longshot Trinity v1.4.9; gpu/vk/play_cores.h) The same with more to say: which processors the render thread (the caller), the thread that prepares its draws, the recorder and all the
    others may run on, those that come later too. The first two by their names, whether they were pinned or not. How many threads were placed, -1: nothing changed */
 int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t others, int *refused) {
     int32_t scePthreadSetaffinity(pthread_t thread, uint64_t mask);

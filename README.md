@@ -89,8 +89,9 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v1.5.0 (a test, not released) | | not measured yet | |
-| v1.4.9 (a test, not released) | | not measured yet | |
+| v1.6.0 (a test, not released) | | not measured yet | |
+| v1.5.0 (a test, not released) | 59.5 fps on average, a full 60 riding Epona; 56 to 58 for moments when the camera turns all the way round | 59.7 fps on average over all places, at 55 or more for 98% of the time: a full 60 in the Sacred Grove and Kokiri Forest, 59.6 in the Graveyard and Kakariko. 59.8 in the twelve heaviest views | TV: 1440p output, 4K display |
+| v1.4.9 (a test, not released) | | not measured: v1.5.0 has all of it | |
 | v1.4.8 (a test, not released) | 59 fps on average, 52 to 57 riding Epona where the most is in view | 59.4 fps on average over all places, at 55 or more for 97% of the time: 60 in the Sacred Grove and Kokiri Forest, 59 in the Graveyard and Kakariko. A full 60 in Kokiri Forest's heaviest view | TV: 1440p output, 4K display |
 | v1.4.7 (a test, not released) | | stopped with an error on arriving at Lake Hylia: fixed in v1.4.8 | |
 | v1.4.6 (a test, not released) | | not measured yet | |
@@ -127,6 +128,10 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.6.0:** a test, the last one planned before the release: the drawing threads get one half of the processor's cache to themselves while you play, and the game's threads the other. v1.5.0
+  tried three ways in turn, and this one took a tenth off the busiest thread's time in heavy views; while the game loads, it has every core as before. The test no longer times its passes
+  while you play: that was the drop in Kakariko in v1.5.0. And one command records a new play profile and builds with it. v1.5.0's own changes, measured: the game's upscaler takes 1.8 ms
+  of the graphics chip's time where it took 3.2, and each picture's way to the screen 0.7 where it took 0.9.
 - **v1.5.0:** a test: the picture goes to an HDR screen in one step instead of three. It was scaled and sharpened, then made HDR, then copied to the screen, each over the whole 4K picture, and
   with frame generation twice for every frame of the game. One step does all of it, which leaves the graphics chip more room where the most is in view, and frees 66 MB. The picture is the
   same but for the darkest tones, which are smoother: in between, it was kept in 8 bits. The test times both ways, compares two pictures made both ways, and says for the first time what

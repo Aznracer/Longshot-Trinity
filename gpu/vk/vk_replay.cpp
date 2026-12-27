@@ -75,7 +75,7 @@
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
 #include "early_start.h"      // (v0.9.0: a frame's recording begun before the game's signal)
-#include "layout_trial.h"
+#include "play_cores.h"
 #include "frame_notes.h"   // (v1.2.0: how long a load was, what a long frame did)
 #include "occ_trust.h"     // (v1.3.0: when the GPU's occlusion counts are believed)
 #include "occ_words.h"     // (v1.3.3: which conditions are on such a count)
@@ -6390,37 +6390,29 @@ void log_frame_stats() {
     }
 }
 
-/// (Longshot Trinity v1.4.9, layout_trial.h) A test build's own look at where the renderer's threads are best, on the render thread at each present
+/// (Longshot Trinity v1.6.0, play_cores.h, RX_VK_PLAY_CORES) In play the renderer's three threads have their half of the console's cache to themselves; while the game loads its threads
+/// have every core but the render thread's, as before. On the render thread at each present
 #ifdef __PROSPERO__
 }   // namespace
 extern "C" int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t others, int* refused);   // (host/posix/win32_posix.c)
 namespace {
 #endif
-void layout_trial_tick(int64_t took_ns, int64_t draws, int64_t work_ns) {
+void play_cores_tick(int64_t took_ns, int64_t draws) {
 #ifdef __PROSPERO__
-    constexpr int normal = TRINITY_TEST_BUILD;
-    static bool on = env_on_or("RX_VK_LAYOUT_TRIAL", normal) && env_int("RX_VK_RENDER_CORE", 6) == 6 && !getenv("RX_VK_AHEAD_CORE") && !getenv("RX_VK_RECORDER_PIN");
-    if (!on) return;
-    static layout_trial::Trial trial;
-    const auto what = trial.present((double)draws, work_ns / 1e6, took_ns / 1e6, !gprof_on());
-    if (what == layout_trial::Trial::kStay) return;
-    static int is = 0;
-    if (trial.now != is) {
-        const auto& l = layout_trial::kLayouts[(size_t)trial.now];
-        int refused = 0;
-        const int placed = hos_ps5_layout(l.render, l.ahead, l.recorder, l.others, &refused);
-        static int told = 0;
-        if (told++ < 3) logf("vk: where the threads run, tried in turn (RX_VK_LAYOUT_TRIAL): %s: %d threads placed, %d refused", l.name, placed, refused);
-        if (placed < 0) return on = false, logf("vk: where the threads run: not tried, the processors are others than thought");
-        is = trial.now;
-    }
-    if (what == layout_trial::Trial::kRound) {
-        char said[900];
-        trial.say(said, sizeof said);
-        logf("vk: where the threads run, tried in turn, %s", said);
-    }
+    static bool on = env_on_or("RX_VK_PLAY_CORES", 1) && env_int("RX_VK_RENDER_CORE", 6) == 6 && !getenv("RX_VK_AHEAD_CORE") && !getenv("RX_VK_RECORDER_PIN");
+    static play_cores::Rule rule;
+    if (!on || !rule.present(draws, took_ns)) return;
+    const auto& c = rule.playing ? play_cores::kPlaying : play_cores::kLoading;
+    int refused = 0;
+    const int placed = hos_ps5_layout(c.render, c.ahead, c.recorder, c.others, &refused);
+    if (placed < 0) return on = false, logf("vk: the threads' cores stay as they were: the processors are others than thought (RX_VK_PLAY_CORES)");
+    static int told = 0;
+    if (told++ < 4 || refused)
+        if (told < 40)
+            logf("vk: the threads' cores (RX_VK_PLAY_CORES): %s; %d threads placed, %d refused",
+                 rule.playing ? "in play, the renderer's three have their half of the cache to themselves" : "little is drawn, the game's threads have every core but the render thread's", placed, refused);
 #else
-    (void)took_ns, (void)draws, (void)work_ns;
+    (void)took_ns, (void)draws;
 #endif
 }
 
@@ -6459,7 +6451,7 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
     hos_ps5_frame_draws(gprof_on() ? 0 : (int)draws);   // (HOS_PS5_SAMPLE: the profiler's sign of a heavy view, and of the thread that prepares it; not while the passes are timed)
 #endif
     occ_say(took_ns, draws, prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT]);
-    layout_trial_tick(took_ns, draws, prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT]);
+    play_cores_tick(took_ns, draws);
     std::memcpy(l_prof, prof, sizeof prof), std::memcpy(l_main, main, sizeof main);
     l_wait = wait, l_loads = read, l_uploads = up, l_bytes = bytes, l_imports = imports, l_import_ns = import_ns;
 }

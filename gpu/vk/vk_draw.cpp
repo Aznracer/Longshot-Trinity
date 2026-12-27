@@ -15417,9 +15417,10 @@ void packed_network_make(Program& p) {
 struct NetworkTrial {
     network_trial::Plan plan;
     VkQueryPool pool = VK_NULL_HANDLE;
-    VkBuffer buffers[2] = {};
-    VmaAllocation memory[2] = {};
-    void* mapped[2] = {};
+    static constexpr int kCopies = 3;   // (the new way's, the first way's, the new way's once more)
+    VkBuffer buffers[kCopies] = {};
+    VmaAllocation memory[kCopies] = {};
+    void* mapped[kCopies] = {};
     uint32_t wide = 0, high = 0;
     bool off = false;
     uint32_t first = 0;   // (the pool's query of the dispatch being timed)
@@ -15494,28 +15495,32 @@ struct NetworkTrial {
         // (read and written apart: a second run over the first one's output would be another picture)
         if (!in || !out || in == out || in->image == out->image || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(out->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return;
         wide = std::max(1u, out->width >> level), high = std::max(1u, out->height >> level);
-        for (int k = 0; k < 2; k++)
+        for (int k = 0; k < kCopies; k++)
             if (!buffers[k] && !create_buffer(uint64_t{wide} * high * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, buffers[k], memory[k], &mapped[k])) return wide = 0, void();
         copy_out(cmd, *out, level, 0);
         again(false);
         copy_out(cmd, *out, level, 1);
-        again(true);   // (what is shown is the new way's again)
+        again(true);   // (what is shown is the new way's again; and whether that is the same picture twice says what the other pair's difference is worth)
+        copy_out(cmd, *out, level, 2);
     }
     void compare_later(uint64_t key) {
         // (as many of the upscaler's frames later as the picture took to be copied, and its buffers are not written again for minutes)
+        struct Copies { VkBuffer buffer[kCopies]; VmaAllocation memory[kCopies]; const uint32_t* at[kCopies]; } c;
+        for (int k = 0; k < kCopies; k++) c.buffer[k] = buffers[k], c.memory[k] = memory[k], c.at[k] = (const uint32_t*)mapped[k];
         const uint64_t texels = uint64_t{wide} * high;
         const bool last = plan.n >= plan.kPictures.back();
-        const VkBuffer b[2] = {buffers[0], buffers[1]};
-        const VmaAllocation m[2] = {memory[0], memory[1]};
-        void* const at[2] = {mapped[0], mapped[1]};
         const uint32_t w = wide, h = high;
-        if (last) buffers[0] = buffers[1] = VK_NULL_HANDLE;
+        if (last) for (VkBuffer& b : buffers) b = VK_NULL_HANDLE;
         wide = 0;
         jobs_push([=] {
-            char said[320];
-            network_trial::say(said, sizeof said, network_trial::compare((const uint32_t*)at[0], (const uint32_t*)at[1], texels));
-            logf("vk: the game's upscaler %016llx, one frame both ways (%ux%u): %s", (unsigned long long)key, w, h, said);
-            if (last) for (int k = 0; k < 2; k++) destroy_buffer(b[k], m[k]);
+            char steps[320], seen[320];
+            network_trial::say(steps, sizeof steps, network_trial::compare(c.at[1], c.at[0], texels));
+            network_trial::say(seen, sizeof seen, network_trial::shown(c.at[1], c.at[0], texels));
+            logf("vk: the game's upscaler %016llx, one frame both ways (%ux%u): %s; as a screen shows them: %s", (unsigned long long)key, w, h, steps, seen);
+            network_trial::say(steps, sizeof steps, network_trial::compare(c.at[0], c.at[2], texels));
+            network_trial::say(seen, sizeof seen, network_trial::shown(c.at[0], c.at[2], texels));
+            logf("vk: the game's upscaler %016llx, the same frame the new way twice: %s; as a screen shows them: %s", (unsigned long long)key, steps, seen);
+            if (last) for (int k = 0; k < kCopies; k++) destroy_buffer(c.buffer[k], c.memory[k]);
         });
     }
 };

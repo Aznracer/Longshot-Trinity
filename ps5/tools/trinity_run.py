@@ -7,13 +7,18 @@
     python3 trinity_run.py --log v1.4.7            only the log and its summary (the build is installed already)
     python3 trinity_run.py --install v1.4.7        installs a build made earlier, then the log
     python3 trinity_run.py --sum ~/klog_v147.txt   only the summary of a log there is
+    python3 trinity_run.py --profile <patch>       records a new play profile first: a build that counts what the renderer
+        does (slower to play), 10 to 15 minutes of play, the profile made from it, then the build made with it, as above
+    python3 trinity_run.py --profile-take <patch>  the same from the play on: the counting build is installed and was played
 
 The summary has frame rates, times and memory by place, in the order you went. A test build measures itself where the most is in view, for some seconds: what the graphics
 chip's passes took, and where the busiest processor thread's time went, by the names of the port's own functions. Nothing of the game. Send that; the whole log only if it is
 asked for."""
 import bisect
 import collections
+import hashlib
 import json
+import lzma
 import os
 import re
 import subprocess
@@ -40,8 +45,8 @@ def place_name(at):
     return PLACES.get(first, first)
 
 
-def build(patch):
-    """The kit's own build, its words on the screen and in a file. The folder it made, and the version"""
+def build(patch, count=False):
+    """The kit's own build, its words on the screen and in a file. The folder it made, and the version. count: one that counts what the renderer does, for a play profile"""
     patch = os.path.abspath(os.path.expanduser(patch))
     if not os.path.isfile(patch):
         stop("No patch at %s" % patch)
@@ -50,10 +55,10 @@ def build(patch):
     kit = os.environ.get("NXNATIVE", os.path.join(HOME, "nxnative"))
     out = os.path.join(HOME, "Desktop", "Trinity-" + short(version))
     words = os.path.join(HOME, "ls_%s.txt" % short(version))
-    print("Building %s. Its output goes to %s" % (version, words), flush=True)
+    print("Building %s%s. Its output goes to %s" % (version, ", the one that counts" if count else "", words), flush=True)
     began = time.time()
     with open(words, "w") as f:
-        p = subprocess.Popen([sys.executable, "ls_build.py", "--patch", patch, "--no-send", "--out", out], cwd=kit, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p = subprocess.Popen([sys.executable, "ls_build.py", "--patch", patch, "--no-send", "--out", out] + (["--vk-pgo", "count"] if count else []), cwd=kit, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for line in iter(p.stdout.readline, b""):
             text = line.decode("utf-8", "replace")
             f.write(text)
@@ -110,6 +115,65 @@ def record(version):
         finally:
             p.terminate()
     return path
+
+
+RAW = os.path.join(HOME, "trinity_vk.profraw")
+ON_CONSOLE = "/data/longshottrinity/vk.profraw"
+
+
+def recording():
+    """The counting build's recording on the console, brought over: its digest, or None (none there, or cut short)"""
+    if os.path.isfile(RAW):
+        os.remove(RAW)
+    r = subprocess.run(["/usr/bin/curl", "-sS", "--retry", "2", "-o", RAW, "ftp://%s:2121%s" % (PS5, ON_CONSOLE)], stderr=subprocess.DEVNULL)
+    if r.returncode or not os.path.isfile(RAW) or os.path.getsize(RAW) < 1 << 20:
+        return None
+    with open(RAW, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def take_profile(version, before):
+    """The recording made into the profile that the next build takes (ls_build.py's, in its VM), and a copy to send"""
+    while True:
+        input("\nClose the game on the PS5, then press Enter to fetch the recording... ")
+        now = recording()
+        if now and now != before:
+            break
+        print("No %srecording on the console (%s). It is written every 30 seconds while the counting build runs: is that one installed, was it played, and is the FTP server on?" % ("new " if now else "", ON_CONSOLE))
+    copy = os.path.join(HOME, "Downloads", "trinity_profile_%s.xz" % short(version))
+    with open(RAW, "rb") as f, lzma.open(copy, "wb") as to:
+        to.write(f.read())
+    print("The recording: %.1f MB, a copy to send in %s" % (os.path.getsize(RAW) / 1e6, copy))
+    os.environ["PATH"] = "/opt/homebrew/bin" + os.pathsep + os.environ.get("PATH", "")
+    made = "$HOME/trinity_vk.profdata"   # (where ls_build.py looks)
+    todo = "p=$(command -v llvm-profdata-18 || command -v llvm-profdata) && $p merge -o %s.new '%s' && mv -f %s.new %s && $p show %s | tail -4" % (made, RAW, made, made, made)
+    try:
+        ok = subprocess.run(["limactl", "shell", "--workdir", "/", "kit", "bash", "-lc", todo]).returncode == 0
+    except OSError:
+        ok = False
+    if not ok:
+        stop("The recording could not be made into a profile. It may have been cut short as the game closed: start the game for a minute, close it, and run this again with --profile-take in place of "
+             "--profile. If it says the same again, send %s." % copy)
+    return copy
+
+
+def with_profile(patch, played):
+    """A new play profile, then the build made with it"""
+    copy = None
+    if not played:
+        out, version = build(patch, True)
+        before = recording()   # (one of an earlier version may lie there)
+        install(out)
+        print("\nThis build counts what the renderer does, so it runs slower than the real one: that is as it should be. Play 10 to 15 minutes, the places that matter most.")
+        record(version + "count")
+        copy = take_profile(version, before)
+    else:
+        found = re.search(r"v\d+(?:\.\d+)+", os.path.basename(patch))
+        copy = take_profile(found.group(0) if found else "test", None)
+    print("\nNow the build made with that profile.")
+    out, version = build(patch)
+    print("\nSend %s along with this run's summary: it goes into the release." % copy)
+    return out, version
 
 
 def functions(link_map):
@@ -291,9 +355,9 @@ def read(path):
             m = re.search(r"vk: (the GPU's own speed.*|the GPU's units: .*)", s)
             if m:
                 out["units"].append(m.group(1).strip())
-            m = re.search(r"vk: ((the game's upscaler [0-9a-f]{16}, timed|the game's upscaler: \d+ matrix|the game's upscaler [0-9a-f]{16} with its|the game's upscaler [0-9a-f]{16}, one frame|software matrix multiplies two at a time|where the threads run, tried in turn, |where the threads run: not|the end of a frame, the picture to the screen, timed|the end of a frame, the picture to the screen:|the end of a frame, one picture|the end of a frame, frame generation).*)", s)
+            m = re.search(r"vk: ((the game's upscaler [0-9a-f]{16}, timed|the game's upscaler: \d+ matrix|the game's upscaler [0-9a-f]{16} with its|the game's upscaler [0-9a-f]{16}, one frame|the game's upscaler [0-9a-f]{16}, the same frame|software matrix multiplies two at a time|where the threads run, tried in turn, |where the threads run: not|the threads' cores|the end of a frame, the picture to the screen, timed|the end of a frame, the picture to the screen:|the end of a frame, one picture|the end of a frame, frame generation).*)", s)
             if m:   # (what the build tried in play, v1.4.9: each one's last, and every picture compared)
-                many = m.group(2).endswith(("one frame", "one picture"))
+                many = m.group(2).endswith(("one frame", "the same frame", "one picture"))
                 out["tried"][(m.group(2), len(out["tried"]) if many else 0)] = m.group(1).strip()
             m = re.search(r"frame interpolation by: (.*)", s)
             if m:
@@ -468,6 +532,9 @@ def main():
         version = a[1] if a[1].startswith("v") else "v" + a[1]
         if a[0] == "--install":
             install(os.path.join(HOME, "Desktop", "Trinity-" + short(version)))
+    elif a[0] in ("--profile", "--profile-take") and len(a) == 2:
+        out, version = with_profile(a[1], a[0] == "--profile-take")
+        install(out)
     elif len(a) == 1 and not a[0].startswith("-"):
         out, version = build(a[0])
         install(out)

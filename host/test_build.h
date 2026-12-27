@@ -8,5 +8,9 @@
 #define TRINITY_TEST_BUILD 1
 /* (v1.4.9) Of what a test build measures, how often: the passes timed (gpu/vk/pass_timing_self.h: at most so many looks of 20 s, each some 2 ms of the render thread's time a frame), and the
    render thread sampled (1) or not. v1.4.8 did all of it, and the player saw it: 56 fps for 20 s at the entrance of Kokiri Forest, twice */
-#define TRINITY_TEST_LOOKS 1
+#define TRINITY_TEST_LOOKS 0
 #define TRINITY_TEST_SAMPLES 0
+/* (v1.6.0) The graphics chip timed at the start (gpu/vk/gpu_units.h), and a picture's way to the screen in play (gpu/vk/end_times.h): 1 or 0. v1.4.6 and v1.5.0 answered both. And no passes
+   are timed: v1.5.0's one look of 25 s was the only place Kakariko fell under 60, with 60 before it and after */
+#define TRINITY_TEST_UNITS 0
+#define TRINITY_TEST_ENDS 0

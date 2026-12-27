@@ -3,7 +3,8 @@
 - the plan: 240 dispatches timed, each way as often as the other and there and back, so a scene that gets heavier weighs on both alike; the times read once, well after the last;
   a picture is never made while times are taken, each is read before the next one is made, and after the last nothing is done any more;
 - the comparison, in steps of B10G11R11: the largest channel's difference decides, in every channel; the same picture is the same; an infinity or a NaN on one side alone is said;
-- in the renderer: the dispatch's end goes to the trial, a second picture is made only of an input that is not the output, and the new way is what is shown after it.
+- and as a screen shows them: levels of 255, brighter by the more the more light, the shift with its sign, the noise ratio as worked out by hand;
+- in the renderer: the dispatch's end goes to the trial, the new way runs once more and is compared with itself, a second picture is made only of an input that is not the output, and the new way is what is shown after it.
 """
 import argparse
 import subprocess
@@ -49,6 +50,24 @@ int main() {
     CHECK(d.broken == 3);
     char said[320];
     CHECK(say(said, sizeof said, d) < (int)sizeof said && std::strstr(said, "BROKEN") && std::strstr(said, "99.30 % of the picture the same"));
+
+    // as a screen shows them: a step of a dark texel is nothing, the same step count of a bright one is seen
+    CHECK(level_of(0, 6) == 0 && std::fabs(level_of(15 << 6, 6) - 255 * std::pow(0.5, 1 / 2.2)) < 1e-3 && std::fabs(level_of(15 << 5, 5) - level_of(15 << 6, 6)) < 1e-6);
+    for (uint32_t i = 1; i < 0x7c0; i++) CHECK((i < 0x600 ? level_of(i, 6) > level_of(i - 1, 6) : level_of(i, 6) >= level_of(i - 1, 6)) && level_of(i, 6) < 255.001f);   // (the lightest: within a float's steps)
+    std::vector<uint32_t> x(3000, texel(700, 700, 350)), y = x;
+    Shown s = shown(x.data(), y.data(), x.size());
+    CHECK(s.db == 99 && s.shift == 0 && !s.half && !s.most && s.texels == 3000);
+    for (int i = 0; i < 30; i++) y[i] = texel(700, 700 + 64, 350);          // (twice as bright in green)
+    s = shown(x.data(), y.data(), x.size());
+    const double by = level_of(764, 6) - level_of(700, 6);
+    CHECK(by > 2 && s.two == 30 && s.half == 30 && std::fabs(s.most - by) < 1e-4 && std::fabs(s.shift - by * 30 / 9000) < 1e-6);
+    CHECK(std::fabs(s.db - 10 * std::log10(255.0 * 255.0 * 9000 / (30 * by * by))) < 1e-4);
+    const double up = s.shift;
+    CHECK(std::fabs(shown(y.data(), x.data(), x.size()).shift + up) < 1e-9);
+    std::vector<uint32_t> dark(3000, 0), darker(3000, texel(20, 0, 0));      // (20 steps, and all of them under two levels)
+    s = shown(dark.data(), darker.data(), dark.size());
+    CHECK(compare(dark.data(), darker.data(), dark.size()).largest == 20 && s.most < 2 && s.most > 1);
+    CHECK(say(said, sizeof said, s) < (int)sizeof said && std::strstr(said, " dB, ") && std::strstr(said, " levels on average"));
     return 0;
 }
 """
@@ -67,7 +86,7 @@ def main():
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     picture = draw[draw.index("    void picture(VkCommandBuffer cmd, const NvnState& s, const Program& p, Again again) {"):draw.index("    void compare_later(")]
     assert "in == out || in->image == out->image" in picture
-    steps = [picture.index(x) for x in ("copy_out(cmd, *out, level, 0);", "again(false);", "copy_out(cmd, *out, level, 1);", "again(true);")]
+    steps = [picture.index(x) for x in ("copy_out(cmd, *out, level, 0);", "again(false);", "copy_out(cmd, *out, level, 1);", "again(true);", "copy_out(cmd, *out, level, 2);")]
     assert steps == sorted(steps)
     assert draw.index("const bool new_way = !trial || network_trials.begin(cmd);") < draw.index("network_trials.end(cmd, s, p, [&](bool packed) {")
     print("PASS: the game's upscaler, two ways compared")

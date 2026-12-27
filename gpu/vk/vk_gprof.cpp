@@ -217,12 +217,12 @@ void gprof_report(int frames) {
 }
 void gprof_self(int frames, double draws) {
 #ifdef __PROSPERO__
-    constexpr int normal = TRINITY_TEST_BUILD;
+    constexpr int normal = TRINITY_TEST_BUILD && TRINITY_TEST_LOOKS;
 #else
     constexpr int normal = 0;
 #endif
     static const bool on = env_on_or("RX_VK_PASS_TIMING_SELF", normal) && !set_level();
-    self.on = on, self.may = TRINITY_TEST_LOOKS;
+    self.on = on, self.may = TRINITY_TEST_LOOKS ? TRINITY_TEST_LOOKS : 1;   // (0 and the switch set by hand: one look)
     const pass_timing::Self::What what = self.presents(frames, draws);
     if (what == pass_timing::Self::kBegins) {
         logf("vk: the passes are timed now, %d of at most %d looks (RX_VK_PASS_TIMING_SELF): %.0f draws a frame", self.looks, self.may, draws);
