@@ -222,10 +222,10 @@ void gprof_self(int frames, double draws) {
     constexpr int normal = 0;
 #endif
     static const bool on = env_on_or("RX_VK_PASS_TIMING_SELF", normal) && !set_level();
-    self.on = on;
+    self.on = on, self.may = TRINITY_TEST_LOOKS;
     const pass_timing::Self::What what = self.presents(frames, draws);
     if (what == pass_timing::Self::kBegins) {
-        logf("vk: the passes are timed now, %d of at most %d looks (RX_VK_PASS_TIMING_SELF): %.0f draws a frame", self.looks, pass_timing::Self::kMost, draws);
+        logf("vk: the passes are timed now, %d of at most %d looks (RX_VK_PASS_TIMING_SELF): %.0f draws a frame", self.looks, self.may, draws);
     } else if (what != pass_timing::Self::kNothing) {
         acc_frames = pass_timing::Self::kPresents;
         if (pool) say(40);

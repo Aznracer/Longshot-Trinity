@@ -11,12 +11,17 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vk_internal.h"
 #include "vk_draw.h"   // (extern_guarded_shader_module, extern_guarded_compute)
+#include "mma_packed.h"
+#include "network_packed.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/backend/spirv/mma_software.h"
 #include <sirit/sirit.h>
@@ -677,6 +682,59 @@ void choose_staged_b(Shader::Backend::SPIRV::SoftwareMmaForm form, bool quad, co
          "(RX_VK_MMA_STAGE_B=0: through shuffles)", kSoftwareTestLanes);
 }
 
+/// (Longshot Trinity v1.4.9, mma_packed.h) The f16 sums two at a time, tried on this device: the self-test's own program, changed as a game's network
+/// would be, on fragments of a network's sizes (f16 normals of 2^-5 to 2^4), each sum against the exact one. A sum of halves rounded at every step
+/// may be off by an f16 rounding (2^-11) of what it has added up to then: ten of them bound it, and a lane or a word taken for another is off by whole
+/// values. RX_VK_MMA_PACKED=0: never; 1: on any GPU; unset: on the PS5, where it was looked at
+std::atomic<bool> packed_ready{false};
+std::mutex packed_mu;
+std::unordered_map<uint64_t, std::vector<uint32_t>> packed_code;   // (by program: its SPIR-V changed, under packed_mu)
+bool packed_wanted(const char* env) {
+#ifdef __PROSPERO__
+    constexpr bool normal = true;
+#else
+    constexpr bool normal = false;
+#endif
+    return env ? !env_value_off(env) : normal;
+}
+void try_packed(bool quad, bool staged) {
+    if (!packed_wanted(std::getenv("RX_VK_MMA_PACKED"))) return;
+    const mma_packed::Result changed = mma_packed::rewrite(software_test_shader(Shader::Backend::SPIRV::SoftwareMmaForm::UnrolledF16, quad, staged));
+    if (changed.code.empty()) return logf("vk: software matrix multiplies two at a time: %s: not used", changed.why);
+    std::vector<uint32_t> data(10 * kSoftwareTestLanes, 0);
+    uint32_t x = 0x6a09e667u;
+    const auto next = [&x] { x ^= x << 13, x ^= x >> 17, x ^= x << 5; return x; };
+    const auto half = [&] { return (next() & 0x8000) | (10 + next() % 10) << 10 | (next() & 0x3ff); };
+    for (uint32_t i = 0; i < 8 * kSoftwareTestLanes; i++) { const uint32_t lo = half(); data[i] = lo | half() << 16; }
+    if (!run_shader(changed.code, data, kSoftwareTestLanes / (staged ? kSoftwareStagedLanes : 32), "matrix multiplies two at a time, the test", staged))
+        return logf("vk: software matrix multiplies two at a time: the test did not run: not used");
+    const auto at = [&](uint32_t word, uint32_t upper) { return (double)from_half((uint16_t)(upper ? data[word] >> 16 : data[word] & 0xffff)); };
+    double worst = 0;
+    uint32_t far = 0;
+    for (uint32_t warp = 0; warp < kSoftwareTestLanes / 32; warp++) {
+        double a[16][16], b[16][8];
+        for (int t = 0; t < 32; t++) {
+            const uint32_t lane = (warp * 32 + (uint32_t)t) * 8;
+            for (int e = 0, r, k; e < 8; e++) console_a(t, e, r, k), a[r][k] = at(lane + (uint32_t)e / 2, (uint32_t)e & 1);
+            for (int e = 0, k, n; e < 4; e++) console_b(t, e, k, n), b[k][n] = at(lane + 4 + (uint32_t)e / 2, (uint32_t)e & 1);
+        }
+        for (int t = 0; t < 32; t++)
+            for (int e = 0, r, n; e < 4; e++) {
+                console_c(t, e, r, n);
+                const double c = at((warp * 32 + (uint32_t)t) * 8 + 6 + (uint32_t)e / 2, (uint32_t)e & 1);
+                double sum = c, size = 0;
+                for (int k = 0; k < 16; k++) sum += a[r][k] * b[k][n], size += std::fabs(a[r][k] * b[k][n]);
+                const double got = at(8 * kSoftwareTestLanes + (warp * 32 + (uint32_t)t) * 2 + (uint32_t)e / 2, (uint32_t)e & 1);
+                const double share = std::fabs(got - sum) / ((10 * size + std::fabs(c)) * 0x1p-11 + 0x1p-20);
+                worst = std::max(worst, share), far += !(share <= 1.0);
+            }
+    }
+    if (far) return logf("vk: software matrix multiplies two at a time: %u of %u sums off by more than f16's rounding: not used", far, 4 * kSoftwareTestLanes);
+    logf("vk: software matrix multiplies two at a time (v_pk_fma_f16) for the game's upscaler: right to f16's rounding for %u sums, at most %.0f %% of what ten "
+         "roundings allow (RX_VK_MMA_PACKED=0: one at a time)", 4 * kSoftwareTestLanes, worst * 100);
+    packed_ready.store(true, std::memory_order_release);
+}
+
 void choose_software_form() {
     using Shader::Backend::SPIRV::SoftwareMmaForm;
     namespace spirv = Shader::Backend::SPIRV;
@@ -740,6 +798,7 @@ void choose_software_form() {
             logf("vk: software matrix multiplies %s%s: %s (RX_VK_MMA_UNROLL=0: looped)", name,
                  quad ? ", A through quad broadcasts" : "", how);
             choose_staged_b(form, quad, words);
+            if (form == SoftwareMmaForm::UnrolledF16) try_packed(quad, spirv::mma_software_staged_b != 0);
             return;
         }
         if (!r.ran())
@@ -942,6 +1001,27 @@ void coopmat_init() {
     }
     dev.native_mma = true;
     logf("vk: native matrix multiplies on (cooperative matrices, the console's fragment layout checked)");
+}
+
+bool packed_network_wanted() { return packed_ready.load(std::memory_order_acquire); }
+void packed_network_keep(uint64_t program, const std::vector<uint32_t>& spirv) {
+    if (!packed_network_wanted()) return;
+    std::lock_guard lk(packed_mu);
+    packed_code[program] = spirv;
+}
+std::vector<uint32_t> packed_network_kept(uint64_t program) {
+    std::lock_guard lk(packed_mu);
+    const auto it = packed_code.find(program);
+    if (it == packed_code.end()) return {};
+    std::vector<uint32_t> spirv = std::move(it->second);
+    packed_code.erase(it);
+    return spirv;
+}
+std::vector<uint32_t> packed_network_change(const std::vector<uint32_t>& spirv) {
+    mma_packed::Result r = mma_packed::rewrite(spirv);
+    if (r.code.empty()) logf("vk: the game's upscaler keeps its multiplies one at a time: %s", r.why);
+    else logf("vk: the game's upscaler: %d matrix multiplies made two at a time (%zu words of SPIR-V, %zu before)", r.calls, r.code.size(), spirv.size());
+    return std::move(r.code);
 }
 
 } // namespace mkwvk

@@ -426,7 +426,8 @@ for memory back when the card is nearly full. `tests/test_mem_account.py` checks
 The driver describes one GPU for both consoles, a base PS5's with 36 compute units; a Pro has 60. The masks that say which units take pixels and vertices would keep pixels
 to 32 of them by that description, but they are sent as 0 (the winsys never sets `spi_cu_en`), which the hardware is said to ignore. What it does is measured, not
 read off: `RX_VK_UNITS_TEST` ([`gpu_units.h`](../../../gpu/vk/gpu_units.h)) times the same arithmetic in compute and in pixel shaders once at the start, and
-`vk: the GPU's own speed` says how many units' worth each did. A Pro's answer (v1.4.4): compute shaders all 60, pixel shaders 32.
+`vk: the GPU's own speed` says how many units' worth each did. A Pro's answer: compute shaders all 60, and pixel shaders too (v1.4.7). They seemed to do half as much until then
+(v1.4.4 to v1.4.6): that was the test's own doing.
 
 The units are not idle, though. `vk: the GPU's units` says which SIMDs ran the waves (`gl_CoreIDARM`, the console's own number for them by `ps5/mesa-patches/0007`), how many there
 were at once, with how many lanes at work, and the GPU's own clock meanwhile. Pixel shaders' waves ran on all 120 SIMDs of a Pro alike (v1.4.5), as many at once as compute shaders',
@@ -434,11 +435,26 @@ and each still did half as much; eight ways to deal the screen out to the shader
 kinds are timed in waves of 64 and of 32 lanes, with instructions of eight bytes and of four.
 
 A test build (`host/test_build.h`) also looks at itself in play, so that an ordinary run says what the next version needs to know. Where two counts of 120 presents in a row had
-3,400 draws a frame or more, 600 presents are timed by pass and 600 more by program ([`pass_timing_self.h`](../../../gpu/vk/pass_timing_self.h)), at most three times and only for
-more than the look before; draws go the short way meanwhile, so what is timed is what is played. In frames of 3,700 draws the render thread is sampled every millisecond for 30 s
-(`HOS_PS5_SAMPLE=self`). `vk: the render thread's core runs at` is its real clock ([`core_clock.h`](../../../gpu/vk/core_clock.h)). And a thread looks every 4 ms whether the game's main
+3,400 draws a frame or more, 600 presents are timed by pass and 600 more by program ([`pass_timing_self.h`](../../../gpu/vk/pass_timing_self.h)), as often as `TRINITY_TEST_LOOKS`
+says (it costs the render thread some 2 ms a frame) and only for more than the look before; draws go the short way meanwhile, so what is timed is what is played. In frames of 3,700 draws the render thread is sampled every millisecond for 30 s
+(`HOS_PS5_SAMPLE=self`; `TRINITY_TEST_SAMPLES` 0: not in this build). `vk: the render thread's core runs at` is its real clock ([`core_clock.h`](../../../gpu/vk/core_clock.h)). And a thread looks every 4 ms whether the game's main
 thread stands: a stand of 25 ms or more has a line with the game's code it waits in, who was on the game's cores meanwhile, and the files read
 ([`stand_watch.h`](../../../host/stand_watch.h)). `ps5/tools/trinity_run.py` puts all of it into its summary. A release has each of them off.
+
+What cannot be worked out is tried, in play and in turn, there and back, so that a view that gets heavier weighs on each way alike (v1.4.9):
+[`layout_trial.h`](../../../gpu/vk/layout_trial.h) (`RX_VK_LAYOUT_TRIAL`) puts the renderer's three threads on three layouts of the console's cores, whose last cache is in two halves,
+and logs the render thread's time for a draw under each; [`network_trial.h`](../../../gpu/vk/network_trial.h) (`RX_VK_NETWORK_TRIAL`) times the game's upscaler two ways and compares
+pictures made both ways.
+
+### The game's upscaler, two sums at a time
+
+The game's own upscaler is a network: program `9dc98871eb7fc101` over the whole 2560x1440, 3.0 to 3.1 ms of every frame on a PS5 Pro, the longest single piece of it. Most of
+that is one matrix multiply, called many times, which the translator writes with 64 f32 multiply-adds a lane (`mma_software.h`). The chip has no f16 dot product, but it has `v_pk_fma_f16`, two f16
+multiply-adds in one instruction. [`mma_packed.h`](../../../gpu/vk/mma_packed.h) rewrites that one function in the finished SPIR-V: 102 vector instructions become 51. It is a
+pass over the program's code and not a form of the translator's, because the translator's sources are in the shader stamp and a change there has every player make every shader again.
+At start the device runs the rewritten multiply on 32,768 sums and compares them with the exact ones (`vk_coopmat.cpp` `try_packed`); in play a worker makes the second pipeline
+(`packed_network_make`), and the dispatch binds it once it is there. A sum is rounded at each step instead of every eight, so it is about twice as far from the exact one as before,
+0.67 of an f16 rounding on average against 0.33 (`tests/test_mma_packed.py`). `RX_VK_MMA_PACKED=0` keeps the old one.
 
 ### What a barrier asks of a PS5's driver
 

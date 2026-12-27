@@ -227,8 +227,47 @@ inline void run_place_ask(uint64_t key, int ways) {
     for (int i = 0; i < ways; i++) {
         const DrawRun* const r = at.way[i].load(std::memory_order_relaxed);
         if (!r) return;
-        lines(r, 0, offsetof(DrawRun, handle) + n * 4), lines(r, offsetof(DrawRun, packed), n * 24), lines(r, offsetof(DrawRun, at), n * sizeof(RunAt));
+        // (v1.4.9: not the state, a dozen lines: it is told by its number, which the book has)
+        lines(r, 0, offsetof(DrawRun, prog)), lines(r, offsetof(DrawRun, movable), offsetof(DrawRun, handle) - offsetof(DrawRun, movable) + n * 4);
+        lines(r, offsetof(DrawRun, packed), n * 24), lines(r, offsetof(DrawRun, at), n * sizeof(RunAt));
     }
+}
+/// (v1.4.9) A state in 64 bits: all that a way holds of one (state1, state2) and its program's words, what run_state_same and the program's compare say yes to. A way was found by
+/// comparing the bytes themselves, 752 of them, with each of its program's ways until one was the same: every one lay cold, 5 KB from the next, and what was compared most often was
+/// another. 3.6 % of the render thread's time in Kokiri Forest (v1.4.8's samples). The book keeps each way's number beside its program, so the others are passed over in the cache.
+/// Two states with one number are drawn alike: one in 2^64 a pair, and a draw in sixty is compared whole all the same (RunCheck). (wyhash's mixing, by Wang Yi, in the public domain)
+struct RunHash {
+    uint64_t a = 0x2d358dccaa6c78a5ull, b = 0x8bb84b93962eacc9ull, c = 0x4b33a62ed433d4a3ull;
+    static uint64_t mix(uint64_t x, uint64_t y) {
+        const unsigned __int128 m = (unsigned __int128)x * y;
+        return (uint64_t)m ^ (uint64_t)(m >> 64);
+    }
+    static uint64_t word(const uint8_t* p) {
+        uint64_t v;
+        std::memcpy(&v, p, 8);
+        return v;
+    }
+    void add(const void* from, size_t n) {
+        const uint8_t* p = static_cast<const uint8_t*>(from);
+        for (; n >= 48; p += 48, n -= 48) {
+            a = mix(word(p) ^ 0x8ebc6af09c88c6e3ull, word(p + 8) ^ a);
+            b = mix(word(p + 16) ^ 0x589965cc75374cc3ull, word(p + 24) ^ b);
+            c = mix(word(p + 32) ^ 0x1d8e4e27c47d124full, word(p + 40) ^ c);
+        }
+        for (; n >= 16; p += 16, n -= 16) a = mix(word(p) ^ 0x8ebc6af09c88c6e3ull, word(p + 8) ^ a);
+        if (n) {
+            uint64_t rest[2] = {};
+            std::memcpy(rest, p, n);
+            b = mix(rest[0] ^ 0x589965cc75374cc3ull ^ n, rest[1] ^ b);
+        }
+    }
+    uint64_t end() const { return mix(a ^ 0x2d358dccaa6c78a5ull, mix(b ^ 0x8bb84b93962eacc9ull, c ^ 0x4b33a62ed433d4a3ull)); }
+};
+inline uint64_t run_state_hash(const NvnState& s) {
+    const uint8_t* const now = reinterpret_cast<const uint8_t*>(&s);
+    RunHash h;
+    h.add(&s.prog, sizeof s.prog), h.add(now + DrawRun::kAt1, DrawRun::kTo1 - DrawRun::kAt1), h.add(now + DrawRun::kAt2, DrawRun::kTo2 - DrawRun::kAt2);
+    return h.end();
 }
 /// The ways of drawing met: in the open pass, and (v1.4.1) in the ones before it
 struct RunBook {
@@ -245,6 +284,7 @@ struct RunBook {
     uint16_t spare[kWays];
     int64_t pass_of[kWays];             // (the pass each was drawn in last; and that one's targets, by what a translation goes by)
     uint64_t sort_of[kWays];
+    uint64_t state_of[kWays];           // (v1.4.9: and the state it stands in, run_state_hash)
     // (v1.4.4: found by a list of their programs that stays in the cache. A way is ~5 KB, 1,024 of them 5 MB: the list went through the ways themselves, each step a wait
     // for the memory, and the four or so that share a head were most often other programs'. 11 % of the render thread's time at 4,200 draws a frame, v1.4.2's samples)
     struct Head { uint64_t turn = 0; int32_t first = -1; } heads[kHeads];
@@ -1086,23 +1126,26 @@ inline uint64_t run_targets_sort(const Targets& at) {
 }
 /// The way kept for the bound program and this state; one in a state near it where there is none (near: only looked for). Of two alike, the one drawn into targets of this sort:
 /// (v1.4.6) the other may be another translation of the program, and each took the other's place in turn, a whole draw every time. of: that translation's own alone
-DrawRun* run_find(const RunBook& bk, const NvnState& s, int prim, bool& near, const Program* of = nullptr) {
-    const uint8_t* const now = reinterpret_cast<const uint8_t*>(&s);
+/// is: the state's own number (run_state_hash). (v1.4.9) By their numbers first: a way in another state is not looked at, unless none is in this one
+DrawRun* run_find(const RunBook& bk, const NvnState& s, int prim, uint64_t is, bool& near, const Program* of = nullptr) {
     DrawRun *other = nullptr, *alike = nullptr;
     near = false;
-    for (int i = bk.first(s.prog.serial); i >= 0; i = bk.next_of[i]) {
-        if (bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;
+    const int first = bk.first(s.prog.serial);
+    for (int i = first; i >= 0; i = bk.next_of[i]) {
+        if (bk.state_of[i] != is || bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;
         DrawRun* const r = bk.ways[(size_t)i].get();
         if (of && r->p != of) continue;
-        if (!run_state_near(now, *r, cached_targets.n) || std::memcmp(&s.prog, &r->prog, sizeof r->prog)) continue;
-        if (run_state_same(now, *r)) {
-            if (of || bk.sort_of[i] == bk.sort) return r;
-            if (!alike) alike = r;
-        } else if (!other || r->pass == bk.pass) {
-            other = r;   // (one of this pass before one that is to be renewed)
-        }
+        if (of || bk.sort_of[i] == bk.sort) return r;
+        if (!alike) alike = r;
     }
     if (alike) return alike;
+    const uint8_t* const now = reinterpret_cast<const uint8_t*>(&s);
+    for (int i = first; i >= 0; i = bk.next_of[i]) {
+        if (bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;
+        DrawRun* const r = bk.ways[(size_t)i].get();
+        if ((of && r->p != of) || !run_state_near(now, *r, cached_targets.n) || std::memcmp(&s.prog, &r->prog, sizeof r->prog)) continue;
+        if (!other || r->pass == bk.pass) other = r;   // (one of this pass before one that is to be renewed)
+    }
     return near = other != nullptr, other;
 }
 /// What is new of a draw there is no way for (the log's: which of a state's parts is another at each draw)
@@ -1188,7 +1231,7 @@ inline bool run_open_read_only(VkCommandBuffer cmd, const Pass& ps, const Target
 /// (v1.4.1) A way kept from another pass, made right for a draw of the open one: what hung on that pass is asked again, as draw() asks it, and its buffers are to be
 /// looked at anew. Its pipeline now; null: only the whole way will do (why). is: the program's translation for this draw, where it is not the way's; opening: for the first draw of
 /// a pass that is to begin (nothing is recorded here)
-[[gnu::noinline]] PipeEntry* run_renew(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, const RunBook& bk, DrawRun& r, const Pass& ps, RunWhy& why, const Program*& is, RunOpening* opening) {
+[[gnu::noinline]] PipeEntry* run_renew(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, RunBook& bk, DrawRun& r, const Pass& ps, RunWhy& why, const Program*& is, RunOpening* opening) {
     const auto no = [&](RunWhy w) { return why = w, nullptr; };
     RunShape& sh = *r.shape;
     Program& p = *r.p;
@@ -1264,6 +1307,7 @@ inline bool run_open_read_only(VkCommandBuffer cmd, const Pass& ps, const Target
     r.kind = kind, r.writes = writes, r.samples = samples, r.entry = entry, r.pipeline = entry->pipeline.load(std::memory_order_acquire), r.prog_gen = state_prog_vattr_gen(s);
     const uint8_t* const state = reinterpret_cast<const uint8_t*>(&s);   // (it may have been one in a state near this)
     std::memcpy(r.state1, state + DrawRun::kAt1, sizeof r.state1), std::memcpy(r.state2, state + DrawRun::kAt2, sizeof r.state2);
+    bk.state_of[r.no] = run_state_hash(s);
     if (!opening) r.pass = bk.pass, r.rt_serial = bk.rt_serial;   // (else once it is open)
     return entry;
 }
@@ -1317,12 +1361,13 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     bool jump = false, renewed = false;
     // (v1.4.4: another program's number says at once that it is not: the words themselves lay cold in the way before)
     const bool alike = r && bk.cur_prim == d.prim && ((gen && gen == bk.cur_gen) || (s.prog.serial == bk.cur_serial && !std::memcmp(&s.prog, &r->prog, sizeof r->prog)));
-    if (!alike || !run_state_same(state, *r)) {
+    const uint64_t is = alike || jumps ? run_state_hash(s) : 0;
+    if (!alike || bk.state_of[r->no] != is) {
         bool near = alike && run_state_near(state, *r, cached_targets.n);
         if (jumps) {
             DrawRun* const last = near ? r : nullptr;
             const RunWhy why = alike ? kRunState : r ? kRunProgram : kRunFirst;
-            r = run_find(bk, s, d.prim, near);
+            r = run_find(bk, s, d.prim, is, near);
             if (last && near) r = last;   // (of those near it the last one's own)
             if (!r) return run_no(bk, why);
             jump = r != last;
@@ -1336,9 +1381,9 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
         if (!jumps || !runs_on(kRunAgain)) return run_no(bk, !run_right(*r, bk) ? kRunFirst : kRunSlots);
         for (bool again = false;; again = true) {
             RunWhy why = kRunFirst;
-            const Program* is = nullptr;
+            const Program* other = nullptr;
             ub_prog_key = r->p->key;
-            restate = run_renew(cmd, s, d, bk, *r, ps, why, is, opens ? &(opening = {}) : nullptr);
+            restate = run_renew(cmd, s, d, bk, *r, ps, why, other, opens ? &(opening = {}) : nullptr);
             ub_prog_key = 0;
             if (restate) {
                 run_st.other_ways += again;
@@ -1346,7 +1391,7 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
             }
             // (v1.4.6: translated otherwise for these targets or textures: that translation's own way, where there is one)
             bool nearly = false;
-            DrawRun* const own = !again && why == kRunProgram && is ? run_find(bk, s, d.prim, nearly, is) : nullptr;
+            DrawRun* const own = !again && why == kRunProgram && other ? run_find(bk, s, d.prim, is, nearly, other) : nullptr;
             if (!own) return run_no(bk, why);
             r = own;
         }
@@ -1424,6 +1469,7 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
             run_st.renewed++;
         } else if (restate) {
             std::memcpy(r->state1, state + DrawRun::kAt1, sizeof r->state1), std::memcpy(r->state2, state + DrawRun::kAt2, sizeof r->state2);
+            bk.state_of[r->no] = is;
             run_st.restated++;
         }
         ps.sampled_targets |= r->samples, ps.sampled_alone |= (uint16_t)(r->samples & ~r->writes), ps.written |= r->writes;   // (as draw() notes its own; the pass may not have heard of a way made right for it)
@@ -1498,7 +1544,8 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
     const DescTemplate* const dt = desc_template_for(p);
     if (!cb.vb_valid || !cb.dyn_valid || cb.pipeline != pipeline || !dt || !(p.push ? dt->push_tpl[0] : dt->set_tpl) || dt->data_bytes != sh.units * 24 || (p.push && pushed()[0].cmd != cmd)) return no(kRunKept);
     bool near = false;
-    DrawRun* r = run_find(bk, s, d.prim, near, &p);
+    const uint64_t is = run_state_hash(s);
+    DrawRun* r = run_find(bk, s, d.prim, is, near, &p);
     if (r && near) r = nullptr;
     const bool known = r != nullptr;
     if (!known && !(r = bk.place())) return no(kRunMany);   // (taken below, once it is whole)
@@ -1544,6 +1591,7 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
     std::memcpy(r->tex_gen, s.tex_gen, sizeof r->tex_gen);
     const uint8_t* const state = reinterpret_cast<const uint8_t*>(&s);
     std::memcpy(r->state1, state + DrawRun::kAt1, sizeof r->state1), std::memcpy(r->state2, state + DrawRun::kAt2, sizeof r->state2);
+    bk.state_of[r->no] = is;
     if (!sh.tables) std::memcpy(r->packed, packed, sh.n * 24);
     else
         for (uint32_t i = 0; i < sh.n; i++) std::memcpy(r->packed + i * 24, packed + sh.unit(i) * 24, 24);
@@ -1614,5 +1662,6 @@ void draw_runs_log(double frames) {
     for (RunShape& sh : run_shapes_store()) sh.whole = 0, std::memset(sh.whys, 0, sizeof sh.whys);
     run_st.tables = run_st.tables_asked = run_st.tables_ready = 0;
     std::memset(run_st.why, 0, sizeof run_st.why);
-    run_st.moved = run_st.restated = run_st.renewed = run_st.whole = run_st.kept = run_st.read = run_st.unread = 0;
+    run_st.moved = run_st.restated = run_st.renewed = run_st.whole = run_st.kept = run_st.read = run_st.unread = run_st.other_ways = 0;
+    std::memset(run_st.fresh, 0, sizeof run_st.fresh);   // (v1.4.9: it went on adding up, and "a frame" was the session's)
 }

@@ -31,7 +31,11 @@ BROKEN = {
     "dynamic state set by others": ("const bool bare = !cb.dyn_valid || ", "const bool bare = "),
     "descriptors pushed by others": ("pd.cmd == cmd && pd.layout == p.layout && pd.packed_n == r.n * 24 :", "true :"),
     "a set bound by others": (": pd.set_cmd == cmd && pd.set_layout == p.layout;", ": true;"),
-    "another state": ("if (!alike || !run_state_same(state, *r)) {", "if (!alike) {"),
+    "another state": ("if (!alike || bk.state_of[r->no] != is) {", "if (!alike) {"),
+    "a state's number: the viewport's half": (", h.add(now + DrawRun::kAt2, DrawRun::kTo2 - DrawRun::kAt2);", ";"),
+    "a state's number: the blending's half": (", h.add(now + DrawRun::kAt1, DrawRun::kTo1 - DrawRun::kAt1)", ""),
+    "a way made right for its pass keeps its old state's number": ("    bk.state_of[r.no] = run_state_hash(s);\n", ""),
+    "a way in another state keeps its old state's number": ("            bk.state_of[r->no] = is;\n", ""),
     "textures registered anew": ("(registrations_generation() != r->registered || texture_destroy_generation() != r->destroyed ||\n", "(texture_destroy_generation() != r->destroyed ||\n"),
     "textures of an earlier submission": (" || texture_epoch() != r->epoch))) {", "))) {"),
     "a texture of another type": ("(!h || !was || run_answer(known, h) != run_answer(known, was)) && ", "(!h || !was) && "),
@@ -111,7 +115,7 @@ BROKEN = {
     "past a stream's end": ("return at + n <= s.size ? static_cast<const uint8_t*>(s.mapped) + at : nullptr;", "return static_cast<const uint8_t*>(s.mapped) + at;"),
     "a stream not come to yet": ("i < cur->si && i < cur->streams.size()", "i < cur->streams.size()"),
     # (every program in one list: the numbers of the test's few would hardly ever share one)
-    "another program's way (v1.4.4's list)": [ONE_LIST, ("if (bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;\n", ""), (" || std::memcmp(&s.prog, &r->prog, sizeof r->prog)) continue;", ") continue;")],
+    "another program's way (v1.4.4's list)": [ONE_LIST, ("if (bk.state_of[i] != is || bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;", "if (bk.state_of[i] != is) continue;"), ("h.add(&s.prog, sizeof s.prog), ", "")],
     "whose way was drawn last": ("cur = r, cur_serial = r->prog.serial, cur_gen = r->prog_gen, cur_prim = r->prim;", "cur = r; if (!cur_serial) cur_serial = r->prog.serial, cur_gen = r->prog_gen; cur_prim = r->prim;"),
     "a set not to be had": ("    if (!set) return false;\n    const RunShape& sh = *r.shape;\n    cur->pool_sets++", "    if (!set) return true;\n    const RunShape& sh = *r.shape;\n    cur->pool_sets++"),
 }

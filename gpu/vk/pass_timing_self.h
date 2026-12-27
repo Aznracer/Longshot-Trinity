@@ -16,6 +16,7 @@ struct Self {
     bool on = false;
     int level = 0;                  // (what a recording that begins now is timed by: 0 nothing, 1 passes, 2 programs too)
     int looks = 0;                  // (taken so far, the one under way among them)
+    int may = kMost;                // (v1.4.9: how many at most)
     enum What : int { kNothing, kBegins, kNext, kLast };
     /// n more presents, of so many draws each. What it comes to: a look begins (kBegins); or what was timed is to be said, and the next level begins (kNext) or the look is over (kLast)
     What presents(int n, double draws) {
@@ -33,7 +34,7 @@ struct Self {
         const double want = most > 0 ? most * kMore : kDraws;
         const bool heavy = draws >= want && before >= want;
         before = draws;
-        if (!heavy || rest > 0 || looks >= kMost) return kNothing;
+        if (!heavy || rest > 0 || looks >= may) return kNothing;
         looks++, most = draws;
         return begin(1), kBegins;
     }

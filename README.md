@@ -89,7 +89,8 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v1.4.8 (a test, not released) | | not measured yet | |
+| v1.4.9 (a test, not released) | | not measured yet | |
+| v1.4.8 (a test, not released) | 59 fps on average, 52 to 57 riding Epona where the most is in view | 59.4 fps on average over all places, at 55 or more for 97% of the time: 60 in the Sacred Grove and Kokiri Forest, 59 in the Graveyard and Kakariko. A full 60 in Kokiri Forest's heaviest view | TV: 1440p output, 4K display |
 | v1.4.7 (a test, not released) | | stopped with an error on arriving at Lake Hylia: fixed in v1.4.8 | |
 | v1.4.6 (a test, not released) | | not measured yet | |
 | v1.4.5 (a test, not released) | 59 fps on average | 58.3 fps on average over all places, at 55 or more for 83% of the time: 60 in the Sacred Grove, 59 in the Graveyard and Kakariko, 56.5 in Kokiri Forest and 53.3 where the most is in view there (v1.4.6 has why) | Remote Play: 1440p output, 1080p display |
@@ -125,6 +126,10 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.9:** a test: less work for the graphics chip and the busiest processor thread, where riding Epona through Hyrule Field still falls under 60. The game's own upscaler, 3 ms of
+  every frame, does its sums two at a time, which a PS5's graphics chip can and its shaders did not. The sums stay right to the format's own rounding, and the test compares four
+  pictures made both ways. The upscaler and its picture size are the same as before. A thing drawn before is found again by a number for its state, not by comparing the whole of it. The test tries
+  which processor cores the drawing threads are best on. And it measures its passes once, for 20 seconds, not in each new place: that was the drop to 56 fps on arriving in Kokiri Forest.
 - **v1.4.8:** the stop at Lake Hylia is fixed. Many draws are made from what the same thing's last draw left, and one that then went the long way for a check kept another program's
   list of where each entry lies. The draw after it wrote its data in the wrong places, and the driver read a buffer as a picture. The fault was possible since v1.1.0, and likely since
   v1.4.6; v0.8.98 does not have it. And where the game does stop with an error, it now closes itself: v1.4.7 ran into the same error again and again, and the console hung as the

@@ -166,6 +166,7 @@ void program_cache_borrow_all(uint64_t key, const std::function<void(std::vector
 /// program_cache_load): its SPIR-V is read and its module made here, before the first use of the module (vk_draw.cpp dispatch).
 /// True: it is whole (or was). False: its code did not read or made no module; it is marked failed
 bool program_cache_complete(Program& p);
+bool program_cache_code_of(const Program& p, std::vector<uint32_t>& spirv);   // (v1.4.9: the code of a compute program still without it, read and nothing else)
 /// (longshot) The same without waiting for Intel's compiler gate on Windows (IntelDriverGate): while another thread holds it,
 /// *busy is set, false comes back and the program is left as it was, its code still to read (a worker completes it)
 bool program_cache_complete_ask(Program& p, bool* busy);

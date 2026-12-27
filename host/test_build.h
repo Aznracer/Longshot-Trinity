@@ -6,3 +6,7 @@
    by the version's row in the README. */
 #pragma once
 #define TRINITY_TEST_BUILD 1
+/* (v1.4.9) Of what a test build measures, how often: the passes timed (gpu/vk/pass_timing_self.h: at most so many looks of 20 s, each some 2 ms of the render thread's time a frame), and the
+   render thread sampled (1) or not. v1.4.8 did all of it, and the player saw it: 56 fps for 20 s at the entrance of Kokiri Forest, twice */
+#define TRINITY_TEST_LOOKS 1
+#define TRINITY_TEST_SAMPLES 0

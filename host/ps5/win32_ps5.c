@@ -1402,7 +1402,7 @@ static void *sampler_main(void *arg) {
 void hos_ps5_sample_start(void) {
     const char *e = getenv("HOS_PS5_SAMPLE");
     int start = 0, seconds = 0, busy = 3500;
-    if (!e) e = TRINITY_TEST_BUILD ? "self,30,3700" : "";
+    if (!e) e = TRINITY_TEST_BUILD && TRINITY_TEST_SAMPLES ? "self,30,3700" : "";
     if (!strncmp(e, "busy,", 5) || !strncmp(e, "self,", 5)) {
         if (sscanf(e + 5, "%d,%d", &seconds, &busy) < 1 || seconds <= 0 || busy <= 0) return;
         sample_self = *e == 's';

@@ -17,11 +17,12 @@ def main():
     now = int(re.search(r"^#define TRINITY_TEST_BUILD ([01])$", read("host/test_build.h"), re.M).group(1))
     assert now == (1 if row.group(1) else 0), "%s is %s, and host/test_build.h says %d" % (version, "a test" if row.group(1) else "a release", now)
     for path, what in (("gpu/vk/gpu_units.h", 'env_on_or("RX_VK_UNITS_TEST", normal)'), ("gpu/vk/vk_gprof.cpp", 'env_on_or("RX_VK_PASS_TIMING_SELF", normal)'),
-                       ("host/hos_thread.c", 'env_on_or("HOS_STAND_WATCH", normal)')):
+                       ("host/hos_thread.c", 'env_on_or("HOS_STAND_WATCH", normal)'), ("gpu/vk/vk_draw.cpp", 'env_on_or("RX_VK_NETWORK_TRIAL", normal)')):
         text = read(path)
         at = text.index(what)
         assert re.search(r"(?:constexpr|const) int normal = TRINITY_TEST_BUILD;\n#else\n\s*(?:constexpr|const) int normal = 0;", text[max(0, at - 400):at]), "%s: %s" % (path, what)
-    assert 'getenv("HOS_PS5_SAMPLE")' in read("host/ps5/win32_ps5.c") and 'e = TRINITY_TEST_BUILD ? "self,30,3700" : "";' in read("host/ps5/win32_ps5.c")
+    assert re.search(r"constexpr int normal = TRINITY_TEST_BUILD;\n    static bool on = env_on_or\(\"RX_VK_LAYOUT_TRIAL\", normal\)", read("gpu/vk/vk_replay.cpp"))
+    assert 'getenv("HOS_PS5_SAMPLE")' in read("host/ps5/win32_ps5.c") and 'e = TRINITY_TEST_BUILD && TRINITY_TEST_SAMPLES ? "self,30,3700" : "";' in read("host/ps5/win32_ps5.c")
     print("PASS: %s is a %s, and measures itself%s" % (version, "test build" if now else "release", "" if now else " not at all"))
 
 

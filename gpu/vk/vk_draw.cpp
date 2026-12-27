@@ -85,6 +85,9 @@
 #include "vk_shader.h"
 #include "vk_texture.h"
 #include "movie_upscale_policy.h"
+#include "network_packed.h"
+#include "network_trial.h"
+#include "../../host/test_build.h"
 #include "skip_code.h"
 #include "driver_faults.h"
 #include "driver_cache_env.h"   // (the drivers' own caches as the environment chooses them, Linux)
@@ -15380,6 +15383,144 @@ void compute_optimize(Program& q) {
         logf("vk: compute pipeline of %016llx: optimized in %lld ms, bound from now on", (unsigned long long)q.key, (long long)ms);
 }
 
+/// (Longshot Trinity v1.4.9, network_packed.h) The game's upscaler with its multiplies two at a time: made on a worker from the code kept, once a
+/// session, and bound from then on in place of the first one, which stays (a recording may hold it, and the trial below goes back to it)
+void packed_network_make(Program& p) {
+    static std::mutex mu;
+    static std::unordered_set<const Program*> asked;
+    {
+        std::lock_guard lk(mu);
+        if (!asked.insert(&p).second) return;
+    }
+    jobs_push([q = &p] {
+        std::vector<uint32_t> code = packed_network_kept(packed_network_id(q->key, q->variant));
+        if (code.empty() && !program_cache_code_of(*q, code)) return logf("vk: the game's upscaler %016llx keeps its multiplies one at a time this session: its code was not read from the cache", (unsigned long long)q->key);
+        if ((code = packed_network_change(code)).empty()) return;
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = code.size() * 4, mi.pCode = code.data();
+        VkShaderModule module = VK_NULL_HANDLE;
+        VkPipeline made = VK_NULL_HANDLE;
+        const auto t0 = std::chrono::steady_clock::now();
+        if (extern_guarded_shader_module(&mi, &module) == VK_SUCCESS && module) {
+            VkComputePipelineCreateInfo ci = compute_pipeline_info(*q, true);
+            ci.stage.module = module;
+            if (shared_compute_pipeline(&ci, &made) != VK_SUCCESS) made = VK_NULL_HANDLE;
+            vkDestroyShaderModule(dev.device, module, nullptr);
+        }
+        if (made) q->compute_optimized.store(made, std::memory_order_release), pcache_built_since_save++, st_pipelines++;
+        logf("vk: the game's upscaler %016llx with its multiplies two at a time: %s (%lld ms)", (unsigned long long)q->key, made ? "made, bound from now on" : "not made, stays as it was",
+             (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+    });
+}
+
+/// (v1.4.9, network_trial.h) A test build's comparison of the two, in play. On the thread that records the dispatches
+struct NetworkTrial {
+    network_trial::Plan plan;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    VkBuffer buffers[2] = {};
+    VmaAllocation memory[2] = {};
+    void* mapped[2] = {};
+    uint32_t wide = 0, high = 0;
+    bool off = false;
+    uint32_t first = 0;   // (the pool's query of the dispatch being timed)
+    static bool wanted() {
+#ifdef __PROSPERO__
+        constexpr int normal = TRINITY_TEST_BUILD;
+#else
+        constexpr int normal = 0;
+#endif
+        static const bool on = env_on_or("RX_VK_NETWORK_TRIAL", normal);
+        return on;
+    }
+    /// Before the dispatch: whether it is the new way's, and its first time stamp
+    bool begin(VkCommandBuffer cmd) {
+        if (!wanted() || off || plan.done()) return true;
+        if (!pool) {
+            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP, qi.queryCount = 2 * plan.kTimed;
+            if (vkCreateQueryPool(dev.device, &qi, nullptr, &pool) != VK_SUCCESS) return pool = VK_NULL_HANDLE, off = true;
+        }
+        if (plan.timed()) {
+            first = 2 * plan.n;
+            vkCmdResetQueryPool(cmd, pool, first, 2);
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, first);
+        }
+        return plan.packed();
+    }
+    void copy_out(VkCommandBuffer cmd, const Texture& out, uint32_t level, int which) {
+        full_barrier(cmd, "barrier (the upscaler's trial)");
+        const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1}, {0, 0, 0}, {wide, high, 1}};
+        vkCmdCopyImageToBuffer(cmd, out.image, VK_IMAGE_LAYOUT_GENERAL, buffers[which], 1, &c);
+        full_barrier(cmd, "barrier (the upscaler's trial)");
+    }
+    /// After it. again: the same dispatch once more with the first way's pipeline or the new one's
+    template <class Again>
+    void end(VkCommandBuffer cmd, const NvnState& s, const Program& p, Again again) {
+        if (!wanted() || off || plan.done()) return;
+        if (plan.timed()) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, first + 1);
+        if (plan.times_due()) say_times(p.key);
+        if (plan.picture()) picture(cmd, s, p, again);
+        if (plan.picture_due() && wide) compare_later(p.key);
+        plan.n++;
+    }
+    void say_times(uint64_t key) {
+        std::vector<uint64_t> at(2 * plan.kTimed);
+        if (vkGetQueryPoolResults(dev.device, pool, 0, 2 * plan.kTimed, at.size() * 8, at.data(), 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+            return logf("vk: the upscaler's two ways: the times did not come back");
+        std::vector<double> ms[2];
+        for (uint32_t i = 0; i < plan.kTimed; i++) {
+            network_trial::Plan then;
+            then.n = i;
+            if (at[2 * i + 1] > at[2 * i]) ms[then.packed()].push_back((double)(at[2 * i + 1] - at[2 * i]) * dev.props.limits.timestampPeriod / 1e6);
+        }
+        double half[2] = {};
+        for (int w = 0; w < 2; w++) {
+            if (ms[w].empty()) return logf("vk: the upscaler's two ways: no times");
+            std::sort(ms[w].begin(), ms[w].end()), half[w] = ms[w][ms[w].size() / 2];
+        }
+        logf("vk: the game's upscaler %016llx, timed in turn: %.2f ms a frame with its multiplies one at a time, %.2f ms two at a time: %.2f ms %s (%u frames)",
+             (unsigned long long)key, half[0], half[1], std::fabs(half[0] - half[1]), half[1] < half[0] ? "less" : "MORE", plan.kTimed);
+    }
+    template <class Again>
+    void picture(VkCommandBuffer cmd, const NvnState& s, const Program& p, Again again) {
+        wide = high = 0;
+        const Stage& st = p.stages[0];
+        if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return;
+        Texture *in = nullptr, *out = nullptr;
+        uint32_t level = 0;
+        const auto& od = st.info.image_descriptors[0];
+        if (const uint32_t h = handle_of(s, st, st.info.texture_descriptors[0], 0)) texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &in);
+        if (const uint32_t h = handle_of(s, st, od, 0)) texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+        // (read and written apart: a second run over the first one's output would be another picture)
+        if (!in || !out || in == out || in->image == out->image || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(out->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return;
+        wide = std::max(1u, out->width >> level), high = std::max(1u, out->height >> level);
+        for (int k = 0; k < 2; k++)
+            if (!buffers[k] && !create_buffer(uint64_t{wide} * high * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, buffers[k], memory[k], &mapped[k])) return wide = 0, void();
+        copy_out(cmd, *out, level, 0);
+        again(false);
+        copy_out(cmd, *out, level, 1);
+        again(true);   // (what is shown is the new way's again)
+    }
+    void compare_later(uint64_t key) {
+        // (as many of the upscaler's frames later as the picture took to be copied, and its buffers are not written again for minutes)
+        const uint64_t texels = uint64_t{wide} * high;
+        const bool last = plan.n >= plan.kPictures.back();
+        const VkBuffer b[2] = {buffers[0], buffers[1]};
+        const VmaAllocation m[2] = {memory[0], memory[1]};
+        void* const at[2] = {mapped[0], mapped[1]};
+        const uint32_t w = wide, h = high;
+        if (last) buffers[0] = buffers[1] = VK_NULL_HANDLE;
+        wide = 0;
+        jobs_push([=] {
+            char said[320];
+            network_trial::say(said, sizeof said, network_trial::compare((const uint32_t*)at[0], (const uint32_t*)at[1], texels));
+            logf("vk: the game's upscaler %016llx, one frame both ways (%ux%u): %s", (unsigned long long)key, w, h, said);
+            if (last) for (int k = 0; k < 2; k++) destroy_buffer(b[k], m[k]);
+        });
+    }
+};
+NetworkTrial network_trials;
+
 void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     PROF(PROF_DISPATCH);
     mesh_batch_drop();   // (RX_VK_MESH_CONV=2: it may write the counts of the draws after it)
@@ -15727,8 +15868,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         Program* q = &p;
         jobs_push_serial([q] { compute_optimize(*q); });
     }
-    const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize)
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);
+    const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);   // (compute_optimize, packed_network_make)
+    const bool upscaler = packed_network_key(p.key) && packed_network_wanted();   // (v1.4.9)
+    if (upscaler && !optimized) packed_network_make(p);
+    const bool trial = upscaler && optimized && !indirect && p.key == 0x9dc98871eb7fc101ull;
+    const bool new_way = !trial || network_trials.begin(cmd);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized && new_way ? optimized : pipe);
     push_constants_disturbed();
     if (!(draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
     push_constants(cmd, p, nullptr);
@@ -15802,6 +15947,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             vkCmdDispatchIndirect(cmd, args.buffer, args.offset);
         } else {
             vkCmdDispatch(cmd, x, y, z);
+            if (trial)
+                network_trials.end(cmd, s, p, [&](bool packed) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, packed ? optimized : pipe);
+                    vkCmdDispatch(cmd, x, y, z);
+                });
         }
     }
     row.done(cmd, work_epoch, &p, plain);

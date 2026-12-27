@@ -82,6 +82,11 @@ static void the_rule() {
     CHECK(s.presents(120, 5000) == Self::kBegins);
     look(5000), none(9000, 200);                                  // (three are enough)
     CHECK(s.looks == 3);
+    Self once;                                                    // (and one, where one is asked for)
+    once.on = true, once.may = 1;
+    int begun = 0;
+    for (int i = 0; i < 400; i++) begun += once.presents(120, 4000 + i * 100) == Self::kBegins;
+    CHECK(begun == 1 && once.looks == 1);
 }
 
 // ---- a session: frames of three recordings, each of a pass of two programs and one of its own ----
@@ -122,7 +127,7 @@ int main(int argc, char** argv) {
     }
     the_rule();
     CHECK(frames(1200, 1000) == 0 && said.empty());
-    CHECK(frames(240, 4000) == 0 && count("vk: the passes are timed now, 1 of at most 3 looks") == 1);
+    CHECK(frames(240, 4000) == 0 && count("vk: the passes are timed now, 1 of at most 1 looks") == 1);
     const int64_t one = frames(600, 4000);
     CHECK(one == 600 * 3 * 6);
     CHECK(count("vk: GPU pass timing, ") == 0 && frames(120, 4000) == 0 && count("vk: GPU pass timing, 600 presents") == 1);
@@ -143,7 +148,7 @@ BROKEN = {
     "one count is enough": ("pass_timing_self.h", "draws >= want && before >= want", "draws >= want"),
     "no rest": ("pass_timing_self.h", "!heavy || rest > 0 || ", "!heavy || "),
     "as many again": ("pass_timing_self.h", "most > 0 ? most * kMore : kDraws", "kDraws"),
-    "no end to it": ("pass_timing_self.h", " || looks >= kMost) return", ") return"),
+    "no end to it": ("pass_timing_self.h", " || looks >= may) return", ") return"),
     "read before the last are done": ("pass_timing_self.h", "level = 0, draining = true;", "draining = true;"),
     "by pass alone": ("pass_timing_self.h", "if (at < kLevels) return", "if (false) return"),
     "decided in the middle": ("vk_gprof.cpp", "    now_level = set_level() ? set_level() : self.level;\n", ""),
@@ -166,7 +171,7 @@ def main():
         w = Path(d) / name / "gpu" / "vk"
         (w / "compat").mkdir(parents=True)
         (w.parents[1] / "host").mkdir()
-        (w.parents[1] / "host" / "test_build.h").write_text("#define TRINITY_TEST_BUILD 1\n", encoding="utf-8")
+        (w.parents[1] / "host" / "test_build.h").write_text("#define TRINITY_TEST_BUILD 1\n#define TRINITY_TEST_LOOKS 1\n", encoding="utf-8")
         for f in ("vk_gprof.cpp", "vk_gprof.h", "pass_timing_self.h", "compat/longshot_env.h"):
             text = (ROOT / "gpu/vk" / f).read_text(encoding="utf-8")
             if change and change[0] == f:

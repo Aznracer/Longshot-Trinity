@@ -46,7 +46,7 @@ def main():
          "the optimized build is queued in the front lane, ahead of the passes still to be built")
     # (bound once made, the quick one kept: a recording may hold it)
     need("const VkPipeline optimized = p.compute_optimized.load(std::memory_order_acquire);" in dispatch and
-         "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);" in dispatch,
+         "vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized && new_way ? optimized : pipe);" in dispatch,
          "the dispatch does not bind the optimized pipeline once made")
     opt = block(draw, "void compute_optimize(Program& q) {")
     need("compute_pipeline_info(q, true)" in opt and "DISABLE_OPTIMIZATION" not in opt, "the second build is not the optimized one")

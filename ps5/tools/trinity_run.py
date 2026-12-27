@@ -165,7 +165,7 @@ def profile(samples, link_map):
             for c in {c for c, _ in chain}:
                 under[c] += n
             if chain[0][0] == "(the system)":
-                by[next((c for c, _ in chain if c != "(the system)"), "?")] += n
+                by[next((c for c, _ in chain if c not in ("(the system)", "(not named)")), "?")] += n   # (a word of its stack that is no address of the build's is passed over)
     if not total:
         return []
     out = ["", "== the render thread's time where the most is in view: %d samples; in the function itself, and with what it calls" % total]
@@ -225,7 +225,7 @@ def sampled(path, version):
 
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": []}
+    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": []}
     seconds, timed, block, left = 0.0, False, None, 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
@@ -291,6 +291,10 @@ def read(path):
             m = re.search(r"vk: (the GPU's own speed.*|the GPU's units: .*)", s)
             if m:
                 out["units"].append(m.group(1).strip())
+            m = re.search(r"vk: ((the game's upscaler [0-9a-f]{16}, timed|the game's upscaler: \d+ matrix|the game's upscaler [0-9a-f]{16} with its|the game's upscaler [0-9a-f]{16}, one frame|software matrix multiplies two at a time|where the threads run, tried in turn, |where the threads run: not).*)", s)
+            if m:   # (what the build tried in play, v1.4.9: each one's last, and every picture compared)
+                many = m.group(2).endswith("one frame")
+                out["tried"][(m.group(2), len(out["tried"]) if many else 0)] = m.group(1).strip()
             m = re.search(r"frame interpolation by: (.*)", s)
             if m:
                 out["by"] = m.group(1).strip()
@@ -433,6 +437,8 @@ def summary(path, version=None):
     for line in ("\n".join(log["units"]), log["ab"] and "compared: " + log["ab"], log.get("ab_gpu", "")):
         if line:
             L += ["", line]
+    if log["tried"]:
+        L += ["", "what this build tried as it was played:"] + ["- " + x for x in log["tried"].values()]
     if log["said"]:
         L += ["", "worth a look:"] + ["- %s (%d times): %s" % (k, n, "\n    ".join(s)) for k, (n, s) in log["said"].items()]
     P = []

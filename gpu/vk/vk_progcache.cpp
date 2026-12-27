@@ -55,6 +55,7 @@
 #include "vk_paths.h"
 #include "spirv_pack.h"
 #include "lazy_modules.h"
+#include "network_packed.h"
 #include "vk_internal.h"
 #include "vk_progcache.h"
 #include "prepare_workers.h"
@@ -988,6 +989,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
             p.stages[k].lane_free = fallback_lanes::spirv_lane_free(spirv[k].data(), spirv[k].size());
         }
     descriptor_arrays_note(p);   // (its indexed descriptor arrays counted: every translated program passes here, vk_programs.cpp)
+    if (p.compute && packed_network_key(p.key) && !spirv.empty()) packed_network_keep(packed_network_id(p.key, p.variant), spirv[0]);   // (v1.4.9: translated in this session)
     disk_init();
     if (!disk_on || spirv.size() != p.stages.size()) return;
     std::vector<uint8_t> o;
@@ -1218,6 +1220,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
                 break;
             }
             st.module = lazy_module(spirv, key);   // (packed on the console: lazy_modules.h)
+            if (packed_network_key(key)) packed_network_keep(packed_network_id(key, p->variant), spirv);   // (v1.4.9)
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
             st.lane_free = fallback_lanes::spirv_lane_free(spirv.data(), spirv.size());
@@ -1355,6 +1358,7 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
         ok = read_code(in, mu, code_at, st, spirv);   // (from the file, or the shader store)
     }
     if (ok) st.module = make_module(spirv, p.key, busy);
+    if (ok && st.module && packed_network_key(p.key)) packed_network_keep(packed_network_id(p.key, p.variant), spirv);   // (v1.4.9)
     if (ok && !st.module && busy && *busy) {   // (not made yet, not failed: a worker completes it, behind the gate)
         p.code_at = code_at, p.code_words = packed;
         return false;
@@ -1374,6 +1378,25 @@ bool complete_from(Program& p, FILE* in, std::mutex* mu, bool* busy = nullptr) {
     return true;
 }
 }   // namespace
+/// (Longshot Trinity v1.4.9, network_packed.h) The code of a compute program still without it, read and nothing else: the program stays as it was. false: it has its module, or it did not read
+bool program_cache_code_of(const Program& p, std::vector<uint32_t>& spirv) {
+    std::lock_guard lk(light_mu);
+    if (!p.code_words || p.stages.empty()) return false;
+    program_cache_flush();
+    const uint64_t words = program_code_words(p);
+    spirv.assign((size_t)words, 0);
+    bool ok;
+    if (p.code_at < 0) {
+        std::vector<uint8_t> plain;
+        const size_t off = (size_t)(p.code_words >> 32);
+        ok = disk_in != nullptr && zstd_record_plain(disk_in, &disk_mu, p.key, -p.code_at - 1, plain) && off + words * 4 <= plain.size();
+        if (ok) std::memcpy(spirv.data(), plain.data() + off, (size_t)words * 4);
+    } else {
+        ok = read_code(disk_in, &disk_mu, p.code_at, p.stages[0], spirv);
+    }
+    if (!ok) spirv.clear();
+    return ok;
+}
 bool program_cache_complete(Program& p) {
     std::lock_guard lk(light_mu);
     return complete_from(p, disk_in, &disk_mu);
