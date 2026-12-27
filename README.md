@@ -89,8 +89,9 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.4.1 (a test, not released) | | not measured yet | |
 | v1.4.0 (a test, not released) | | not measured yet | |
-| v1.3.3 (a test, not released) | | not measured yet | |
+| v1.3.3 (a test, not released) | 58 fps on average, 50 to 55 where the most is in view | 57 fps on average, at 55 or more for 80% of the time, over the same places as v1.3.1; 49 to 51 at the entrance of Kokiri Forest | Remote Play: 1440p output, 1080p display |
 | v1.3.2 (a test, not released) | | not measured | |
 | v1.3.1 (a test, not released) | 51 to 55 fps on average | 38 to 60 fps, 53 on average, 4 less than v1.0.0 (v1.3.3 has why), over the Sacred Grove, the Graveyard, Kakariko, Hyrule Field and Kokiri Forest | Remote Play: 1440p output, 1080p display |
 | v1.3.0 (a test, not released) | | not measured yet | |
@@ -117,6 +118,8 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.1:** a test: what is worked out for an object is kept for the next drawing pass and the next frame. A busy view prepared 1,000 to 1,400 objects a frame from nothing;
+  most of them can now take the short way the others take. Characters take it again too: since v1.3.1 none of theirs did
 - **v1.4.0:** a test: a second processor thread runs a few hundred objects ahead of the one that prepares each frame. It finds the shaders each object needs and
   brings what will be read closer. Its answers are compared with the first thread's own before they are used, and it switches itself off should they ever differ
   (after PC Longshot's draw-ahead thread by Veix and HumanBean)

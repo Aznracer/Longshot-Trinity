@@ -88,6 +88,8 @@ VkImageView temporal_reshade_depth(VkCommandBuffer cmd, uint32_t width, uint32_t
 /// the pipeline, viewport, vertex streams and descriptors bound are not the draw's any more (vk_draw.cpp: bound().reset())
 bool temporal_pre_bloom(VkCommandBuffer cmd, uint64_t key, const std::vector<const Texture*>& sampled, Texture* const* colors,
                         int n);
+/// (v1.4.1, draw_runs.h) Whether a texture is this frame's scene, whose first reader temporal_pre_bloom may have something to do before
+bool temporal_scene_waits(const Texture* t);
 /// (longshot) The engine takes the scene's linear colour before the tone map (temporal_pre_bloom wanted for this run and
 /// mode): DLSS makes its feature for HDR colour then, with its own exposure (vk_dlss.cpp prepare)
 bool temporal_hdr_input();

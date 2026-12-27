@@ -280,7 +280,7 @@ void ahead_say(double frames) {
     const double draws = take(h.draws), late = take(h.late), none = take(h.no_program), memory = take(h.in_memory), rt = take(h.no_targets), pipes = take(h.no_pipeline), busy = take(h.busy_ns) / 1e6,
                  jobs = take(h.jobs), sleeps = take(h.sleeps);
     if (ah::st.asked)
-        logf("vk: draws prepared ahead (RX_VK_DRAW_AHEAD), a frame: %.0f that went the whole way; taken from the helper: %.0f programs, %.0f pipelines; not there yet %.0f, something changed %.0f, "
+        logf("vk: draws prepared ahead (RX_VK_DRAW_AHEAD), a frame: %.0f that asked for theirs; taken from the helper: %.0f programs, %.0f pipelines; not there yet %.0f, something changed %.0f, "
              "told to it %.0f; waited for at a job's end %.3f ms (%.2f at most); right so far: %lld programs and %lld pipelines compared, %d and %d wrong%s", ah::st.asked / frames, ah::st.taken_programs / frames, ah::st.taken_pipelines / frames,
              ah::st.missing / frames, ah::st.refused / frames, ah::st.unknown / frames, ah::st.waited / 1e6 / frames, ah::st.waited_most / 1e6, (long long)ah::programs_proof.same, (long long)ah::pipelines_proof.same, ah::programs_proof.wrong,
              ah::pipelines_proof.wrong, ah::programs_proof.off() ? ": OFF" : "");

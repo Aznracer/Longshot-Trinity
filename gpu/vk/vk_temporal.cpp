@@ -1983,6 +1983,10 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     return draw_engine(cmd, s, mode, cam, key, false, in, in_view, out, out_view, out_level);
 }
 
+bool temporal_scene_waits(const Texture* t) {
+    const State& s = st();
+    return t && s.pre_scene.load(std::memory_order_relaxed) == t && s.pre_scene_frame.load(std::memory_order_relaxed) == texture_frame_no();
+}
 bool temporal_pre_bloom(VkCommandBuffer cmd, uint64_t key, const std::vector<const Texture*>& sampled, Texture* const* colors,
                         int n) {
     State& s = st();

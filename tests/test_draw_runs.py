@@ -29,20 +29,41 @@ BROKEN = {
     "descriptors pushed by others": ("pd.cmd == cmd && pd.layout == p.layout && pd.packed_n == r.n * 24 :", "true :"),
     "a set bound by others": (": pd.set_cmd == cmd && pd.set_layout == p.layout;", ": true;"),
     "another state": ("if (!alike || !run_state_same(state, *r)) {", "if (!alike) {"),
-    "textures registered anew": ("        return run_no(bk, kRunSlots);", "        run_no(bk, kRunSlots);"),
-    "a texture of another type": (" || run_answer(known, h) != run_answer(known, was)) return -1;\n        const VkImageViewType", ") return -1;\n        const VkImageViewType"),
+    "textures registered anew": ("(registrations_generation() != r->registered || texture_destroy_generation() != r->destroyed ||\n", "(texture_destroy_generation() != r->destroyed ||\n"),
+    "textures of an earlier submission": (" || texture_epoch() != r->epoch))) {", "))) {"),
+    "a texture of another type": ("(!h || !was || run_answer(known, h) != run_answer(known, was)) && ", "(!h || !was) && "),
+    "nothing where a texture was": ("(!h || !was || run_answer(known, h) != run_answer(known, was)) && ", "(run_answer(known, h ? h : was) != run_answer(known, was ? was : h)) && "),
+    "a character's textures": ("    const bool defer = !character_draw(s, d);   // (v1.3.1:", "    const bool defer = true;   // (v1.3.1:"),
+    "a texture the pass draws into": ("if (!run_readable(hr, targets) || targets) return", "if (!run_readable(hr, targets)) return"),
+    "from a texture the pass draws into": ("if (good && !run_target_bits(k.tex)) r->movable", "if (good) r->movable"),
+    "a depth texture not ready to be read": ("        if (t->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) return false;\n", ""),
+    "a depth twin not read yet": ("if (depth_twin_pending(t) || temporal_scene_waits(t)) return false;", "if (temporal_scene_waits(t)) return false;"),
+    "the scene before its first reader": ("if (depth_twin_pending(t) || temporal_scene_waits(t)) return false;", "if (depth_twin_pending(t)) return false;"),
+    "an earlier pass's program": ("    if (ahead_program(s, ProgramKind::Graphics, types, cached_targets) != &p) return no(kRunProgram);\n", ""),
+    "an earlier pass's pipeline": ("PipeEntry* const entry = ahead_pipeline(p, s, cached_targets, r.topo, types);", "PipeEntry* const entry = r.entry;"),
+    "an earlier pass's textures": ("std::memcpy(r.packed + i * 24, &hr.img, 20);\n            if (targets)", "if (targets)"),
+    "which targets it reads now": ("            if (targets) samples |= targets;\n            else r.movable |= 1ull << i;\n", "            r.movable |= 1ull << i;\n"),
+    "what it writes now": ("    if (depth_writes_enabled(s, cached_targets)) writes |= 1u << 8;\n", ""),
+    "a target it reads and writes": ("    if (samples & writes) return no(kRunFeedback);\n    if (cached_targets.depth", "    if (cached_targets.depth"),
+    "how the depth is held": ("        return no(kRunLayout);\n", "        no(kRunLayout);\n"),
+    "an earlier recording's words": ("std::memcpy(r.packed + i * 24, &words, 24);", ";"),
+    "an earlier recording's copies": ("        r.placed = r.noted = 0;\n        run_gens_set(r, RunGens{~0ull, 0, 0, 0});\n", ""),
+    "what is bound in the tail": ("    if (g_co_tail) run_gens_set(*r, RunGens{~0ull, 0, 0, 0});   // (all of it is asked for anew)\n", ""),
+    "what the tail leaves bound": ("    if (g_co_tail) run_gens_set(*r, RunGens{~0ull, 0, 0, 0});   // (nor does what is bound there stand for the next)\n", ""),
+    "the streams bound in the tail": ("const uint64_t vb_stamp = g_co_tail ? ~0ull : bk.vb_stamp;", "const uint64_t vb_stamp = bk.vb_stamp;"),
+    "what the pass is told of it": ("        ps.sampled_targets |= r->samples, ps.sampled_alone |= (uint16_t)(r->samples & ~r->writes), ps.written |= r->writes;", "        ;"),
+    "a hazard with the pass": ("return (r.samples & ps.written & ~r.writes) || (r.writes & ps.sampled_targets); }", "return r.writes & ps.sampled_targets; }"),
     "a handle read from memory": ("(sh.from_memory || std::memcmp(s.tex_gen", "(std::memcmp(s.tex_gen"),
     "what a handle is read through": ("return same(b.through[0], at.addr, at.size) && same(b.through[1], at.from, at.from_size);", "return true;"),
     "a handle written since": ("if (!stands || !bound || ", "if (!bound || "),
     "the bank a handle's buffer is in": (" || r.banks[i] != s.ssbo_gen[b.ns]", ""),
-    "a handle not taken": ("return -1;\n        const VkImageViewType", "return run_through(s, b, r, i), -1;\n        const VkImageViewType"),
     "a storage buffer's bank": (" && from == at.from && from_size == at.from_size", ""),
     "how far a uniform buffer is read": ("uniform_quick(s, *b.st, b.index, &now, b.offset)", "uniform_quick(s, *b.st, b.index, &now, 0)"),
     "what ends a pass": ("    if (jump && run_hazard(*r, ps)) return run_no(bk, kRunHazard);\n", ""),
     "all the descriptors of a jump": ("if ((jump || images | buffers) && ", "if ((images | buffers) && "),
     "the constants of a jump": ("        push_constants(cmd, p, &cached_targets);\n", ""),
     "the state of a jump": ("    if (jump || restate) {\n", "    if (restate) {\n"),
-    "a way whose texture went": ("        if (known) r->prim = -1;   // (it is not found again)\n", ""),
+    "a way half written": ("    r->pass = -1;   // (until it is whole)\n", ""),
     "copies in two streams taken unseen": ("return x && y && !std::memcmp(x, y, az);", "return x && y;"),
     "past a stream's end": ("return at + n <= s.size ? static_cast<const uint8_t*>(s.mapped) + at : nullptr;", "return static_cast<const uint8_t*>(s.mapped) + at;"),
     "a stream not come to yet": ("i < cur->si && i < cur->streams.size()", "i < cur->streams.size()"),
@@ -112,6 +133,10 @@ def main():
     whole = whole[:whole.index("\n}\n")]
     assert whole.index("RunCheck run_check;") < whole.index("draw_run_next(cmd, s, d, run, run_check)") < whole.index("Targets at ="), "the short way comes first, its check outlives the draw"
     assert whole.rstrip().endswith("draw_run_begin(cmd, s, d, p, pe, pl, topo, at, samples, writes);"), "a run begins with a whole draw's end"
+    # (what draw() does by a program's key it does in each pass: such a one is not kept for the next)
+    keys = {k.lower() for k in re.findall(r"\b(?:cp->|p\.)key == (0x[0-9a-fA-F]+)", whole)}
+    listed = {k.lower() for k in re.findall(r"0x[0-9a-f]{8,}", block(body, "[[gnu::noinline, gnu::cold]] RunShape* run_shape_make("))}
+    assert len(keys) >= 5 and keys <= listed, "draw() has something of its own for %s" % sorted(keys - listed)
     assert "if (!d.indirect && !depth_fb && !prev_depth_fb && !pre_recorded) draw_run_begin(" in whole
 
     def run(d, name, change=None):
