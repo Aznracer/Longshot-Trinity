@@ -85,6 +85,21 @@ static pthread_key_t key;
 static Table *pool;
 static long tables_now, tables_most, asked, no_slot, left_behind;   /* (for the report) */
 
+/* (Longshot Trinity v1.4.5) One thread is told without a call, by where its stack is: the renderer's, whose draws ask for these variables tens of thousands of times a frame
+   (2 % of its time at Kokiri Forest's entrance, and pthread_self() a third of that). It says so itself near its start (hos_ps5_tls_pin): from where it stands, this many bytes
+   down are its own, and nobody else runs there while it lives. For one thread, once: its table's end undoes it. HOS_PS5_TLS_FAST=0: not done */
+static struct {
+    _Alignas(64) uintptr_t lo;
+    uintptr_t size;   /* (0: nobody's) */
+    Table *t;
+} pinned;
+static int pin_taken;
+static inline uintptr_t stack_pointer(void) {
+    uintptr_t sp;
+    __asm__("movq %%rsp, %0" : "=r"(sp));
+    return sp;
+}
+
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define COUNT(n, d) __atomic_add_fetch(&(n), (d), __ATOMIC_RELAXED)
 
@@ -152,6 +167,7 @@ static void let_go(Table *t) {
 /* the key's destructor. The table is nobody's first: what the heap or a later destructor asks for from here is a new table's */
 static void ends(void *p) {
     Table *t = (Table *)p;
+    if (t == pinned.t) __atomic_store_n(&pinned.size, 0, __ATOMIC_RELEASE);
     has_ended();
     let_go(t);
     uintptr_t n = __atomic_load_n(&variables, __ATOMIC_ACQUIRE);
@@ -240,8 +256,8 @@ static __attribute__((noinline, cold)) void *slow(Control *c) {
     return p;
 }
 
-/* (hidden: a name a system module might know is not to be exported, which the title converter refuses) */
-__attribute__((hot, aligned(64), visibility("hidden"))) void *__emutls_get_address(Control *c) {
+/* by who asks: every thread's way but the one told by its stack. (Apart, so that that one's has no registers to save) */
+static __attribute__((hot, noinline)) void *by_who(Control *c) {
     if (LIKELY(__atomic_load_n(&on, __ATOMIC_RELAXED))) {
         const uintptr_t i = __atomic_load_n(&c->object.index, __ATOMIC_ACQUIRE) - 1;
         if (LIKELY(i < TLS_VARS)) {
@@ -254,6 +270,24 @@ __attribute__((hot, aligned(64), visibility("hidden"))) void *__emutls_get_addre
         }
     }
     return slow(c);
+}
+/* (hidden: a name a system module might know is not to be exported, which the title converter refuses) */
+__attribute__((hot, aligned(64), visibility("hidden"))) void *__emutls_get_address(Control *c) {
+    if (stack_pointer() - __atomic_load_n(&pinned.lo, __ATOMIC_RELAXED) >= __atomic_load_n(&pinned.size, __ATOMIC_ACQUIRE)) return by_who(c);
+    const uintptr_t i = __atomic_load_n(&c->object.index, __ATOMIC_ACQUIRE) - 1;
+    if (LIKELY(i < TLS_VARS)) {
+        void *const p = pinned.t->data[i];
+        if (LIKELY(p)) return p;
+    }
+    return slow(c);
+}
+
+/* The thread that calls is told by its stack from here on: `below` bytes under this call's frame, which its stack must have */
+void hos_ps5_tls_pin(size_t below) {
+    if (!__atomic_load_n(&on, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&pin_taken, 1, __ATOMIC_ACQ_REL)) return;
+    pinned.t = mine();
+    __atomic_store_n(&pinned.lo, stack_pointer() - below, __ATOMIC_RELAXED);
+    __atomic_store_n(&pinned.size, below, __ATOMIC_RELEASE);   /* (last: until it is there nobody is taken for it) */
 }
 
 /* The start of a thread: a table left at its address by one that ended without its destructors is not its own */
@@ -303,9 +337,10 @@ void hos_ps5_tls_start(char *line, size_t cap) {
 }
 /* For the scheduling report: how it goes. Asks past the slots are the ones that cost what they always did */
 void hos_ps5_tls_report(char *line, size_t cap) {
-    snprintf(line, cap, "thread_locals %s: %lu variables, %ld threads have some (%ld at the most), %ld asks of the thread library, %ld of "
+    snprintf(line, cap, "thread_locals %s%s: %lu variables, %ld threads have some (%ld at the most), %ld asks of the thread library, %ld of "
              "them for want of a slot, %ld tables left behind", !__atomic_load_n(&on, __ATOMIC_RELAXED) ? "by the thread library"
              : __atomic_load_n(&by_self, __ATOMIC_RELAXED) ? "by pthread_self()" : "by the thread pointer",
+             __atomic_load_n(&pinned.size, __ATOMIC_RELAXED) ? ", the render thread's by its stack" : "",
              (unsigned long)__atomic_load_n(&variables, __ATOMIC_RELAXED), __atomic_load_n(&tables_now, __ATOMIC_RELAXED),
              __atomic_load_n(&tables_most, __ATOMIC_RELAXED), __atomic_load_n(&asked, __ATOMIC_RELAXED),
              __atomic_load_n(&no_slot, __ATOMIC_RELAXED), __atomic_load_n(&left_behind, __ATOMIC_RELAXED));

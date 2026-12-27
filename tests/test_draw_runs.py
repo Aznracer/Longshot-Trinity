@@ -15,6 +15,7 @@ from srccut import block  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 ONE_LIST = ("{ return (uint32_t)(serial * 0x9E3779B97F4A7C15ull >> 56); }", "{ return 0; }")
+FEW_TABLES = ("static constexpr size_t kMost = 32;", "static constexpr size_t kMost = 2;")   # (each gives place to another soon)
 BROKEN = {
     "uniform updates": (" && updates == o.updates", ""),
     "captures": (" && view == o.view", ""),
@@ -60,6 +61,21 @@ BROKEN = {
     "the bank a handle's buffer is in": (" || r.banks[i] != s.ssbo_gen[b.ns]", ""),
     "a storage buffer's bank": (" && from == at.from && from_size == at.from_size", ""),
     "how far a uniform buffer is read": ("uniform_quick(s, *b.st, b.index, &now, b.offset)", "uniform_quick(s, *b.st, b.index, &now, 0)"),
+    "a table read again when something was written": (" && known->gens == gens", ""),
+    "what a table is read by": (" && !std::memcmp(known->at, at, sizeof at)) return", ") return"),
+    "a table in another pass": ("t.pass == pass_now && t.epoch", "t.pass >= 0 && t.epoch"),
+    "a table in another submission": ("t.epoch == texture_epoch() && t.registered", "t.registered"),
+    "a table's textures made anew": ("t.registered == registrations_generation() && ", ""),
+    "a table brought up to date for another way": ("if (t == r.table[j] && t->version == r.table_version[j]) continue;", "if (t == r.table[j]) continue;"),
+    "a table that asks for another translation": ("        if (t->first != r.table_first[j] && !run_holds(s, r, registrations_generation())) return why = kRunAnswer, -1;\n", ""),
+    "a table's first, whatever its count": ("const uint32_t first = h[0] ? h[0] : stage_handle(s, *t.st, t.tex->handle_program, 0);", "const uint32_t first = h[0];"),
+    "where descriptors lie past a table": ("            if (i >= table[j].before) at += table[j].tex->count;\n", ""),
+    "a shadow map being drawn": ("                    if (tex->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) return false;\n", ""),
+    "a shadow map's twin not read yet": ("if (run_target_bits(tex) || depth_twin_pending(tex)) return false;", "if (run_target_bits(tex)) return false;"),
+    "a colour texture among the shadow maps": ("            if (view && tex && t.depth && !is_depth_format(tex->format)) view = VK_NULL_HANDLE, tex = nullptr;\n", ""),
+    "a table that gave place to another": [FEW_TABLES, ("                if (a.is == is) a.is = nullptr;\n", "                ;\n")],
+    "an array's other textures": ("tex_desc_memo::c2_handle_of(s, b.ns, *b.tex, b.element)", "tex_desc_memo::c2_handle_of(s, b.ns, *b.tex, 0)"),
+    "an array's word": ("const uint32_t off = t.cbuf_offset + (element << t.size_shift);", "const uint32_t off = t.cbuf_offset;"),
     "what ends a pass": ("    if (jump && run_hazard(*r, ps)) return run_no(bk, kRunHazard);\n", ""),
     "all the descriptors of a jump": ("if ((jump || images | buffers) && ", "if ((images | buffers) && "),
     "the constants of a jump": ("        push_constants(cmd, p, &cached_targets);\n", ""),
@@ -71,7 +87,7 @@ BROKEN = {
     # (every program in one list: the numbers of the test's few would hardly ever share one)
     "another program's way (v1.4.4's list)": [ONE_LIST, ("if (bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;\n", ""), (" || std::memcmp(&s.prog, &r->prog, sizeof r->prog)) continue;", ") continue;")],
     "whose way was drawn last": ("cur = r, cur_serial = r->prog.serial, cur_gen = r->prog_gen, cur_prim = r->prim;", "cur = r; if (!cur_serial) cur_serial = r->prog.serial, cur_gen = r->prog_gen; cur_prim = r->prim;"),
-    "a set not to be had": ("    if (!set) return false;\n    cur->pool_sets++", "    if (!set) return true;\n    cur->pool_sets++"),
+    "a set not to be had": ("    if (!set) return false;\n    const RunShape& sh = *r.shape;\n    cur->pool_sets++", "    if (!set) return true;\n    const RunShape& sh = *r.shape;\n    cur->pool_sets++"),
 }
 
 
@@ -100,7 +116,7 @@ int main() {
             for (int k = 0; k < 3; k++) {
                 Shader::TextureDescriptor t;
                 t.cbuf_offset = off, t.has_secondary = k == 1, t.secondary_cbuf_offset = 0x20, t.secondary_shift_left = 20, t.shift_single_word = k == 2, t.shift_left = k == 2 ? 4 : 0;
-                const uint32_t at = run_word(ns, t);
+                const uint32_t at = run_word(ns, t, 0);
                 if (at == RunBuf::kNoWord) continue;
                 uint32_t h;
                 std::memcpy(&h, reinterpret_cast<const uint8_t*>(s.get()) + at, 4), direct++;
@@ -126,6 +142,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cxx", default=shutil.which("clang++") or shutil.which("g++") or "c++")
     ap.add_argument("--quick", action="store_true", help="without the broken variants")
+    ap.add_argument("--only", action="append", default=[], help="of the broken variants, those with these words")
     a = ap.parse_args()
     text = (ROOT / "gpu/vk/draw_runs.h").read_text(encoding="utf-8")
     # (the namespaces and the log's half, which the stand-ins do without)
@@ -145,14 +162,20 @@ def main():
     assert len(keys) >= 5 and keys <= listed, "draw() has something of its own for %s" % sorted(keys - listed)
     assert "if (!d.indirect && !depth_fb && !prev_depth_fb && !pre_recorded) draw_run_begin(" in whole
 
-    def run(d, name, change=None):
-        w = Path(d) / name
-        w.mkdir()
+    def changed(name, change):
         t = body
         for old, new in change if isinstance(change, list) else [change] if change else []:
             assert t.count(old) == 1, "%s: %r is there %d times" % (name, old, t.count(old))
             t = t.replace(old, new)
-        (w / "draw_runs.h").write_text(t, encoding="utf-8")
+        return t
+
+    for name, change in BROKEN.items():   # (known before the long part)
+        changed(name, change)
+
+    def run(d, name, change=None):
+        w = Path(d) / name
+        w.mkdir()
+        (w / "draw_runs.h").write_text(changed(name, change), encoding="utf-8")
         exe = w / ("t.exe" if sys.platform == "win32" else "t")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-w", "-I", str(w), str(ROOT / "tests/draw_runs_test.cpp"), "-o", str(exe)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True, timeout=600)
@@ -162,13 +185,15 @@ def main():
         r = run(d, "good")
         print(r.stdout[-1500:], end="")
         assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs"
-        r = run(d, "one-list", ONE_LIST)
-        assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs with every program in one list: " + r.stdout[-300:]
+        for name, change in (("every program in one list", ONE_LIST), ("room for two tables", FEW_TABLES)):
+            r = run(d, name.replace(" ", "-"), change)
+            assert r.returncode == 0 and r.stdout.endswith("OK\n"), "the short way differs with %s: %s" % (name, r.stdout[-300:])
         if not a.quick:
             with ThreadPoolExecutor(2) as pool:
-                missed = [name for name, r in zip(BROKEN, pool.map(lambda x: run(d, "broken%d" % x[0], x[1]), enumerate(BROKEN.values()))) if r.returncode == 0]
+                these = {name: change for name, change in BROKEN.items() if not a.only or any(o in name for o in a.only)}
+                missed = [name for name, r in zip(these, pool.map(lambda x: run(d, "broken%d" % x[0], x[1]), enumerate(these.values()))) if r.returncode == 0]
             assert not missed, "not caught: " + ", ".join(missed)
-    print("PASS: draws in a row" + ("" if a.quick else ", and %d broken variants caught" % len(BROKEN)))
+    print("PASS: draws in a row" + ("" if a.quick else ", and %d broken variants caught" % len(these)))
 
 
 if __name__ == "__main__":

@@ -279,7 +279,8 @@ def main():
     texture = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     lean = (ROOT / "gpu/vk/draw_overhead_lean.h").read_text(encoding="utf-8")
     work = (ROOT / "gpu/vk/vk_work.h").read_text(encoding="utf-8")
-    notes = between(work, "inline void note_work() {", "/// (vk_gprof.cpp, RX_VK_PASS_TIMING=3")
+    # (up to the barriers' own way out, barrier_lean.h: here they go to the model as they are)
+    notes = between(work, "inline void note_work() {", "/// (v1.4.5, RX_VK_BARRIER_LEAN")
     for name, note in (("vkCmdDispatch", "note_dispatch"), ("vkCmdDispatchIndirect", "note_dispatch"), ("vkCmdPipelineBarrier2", "note_work"),
                        ("vkCmdFillBuffer", "note_other_work"), ("vkCmdEndRendering", "note_work"), ("vkCmdDraw", "note_work")):
         if f"#define {name}(...) (::mkwvk::{note}()," not in work:

@@ -4856,6 +4856,24 @@ void barrier_begin_recording() {
     static const bool on = env_int("RX_VK_COMPUTE_BARRIER", kComputeBarrierDefault) != 0;
     compute_barriers = host && host->ab_value ? host->ab_value("RX_VK_COMPUTE_BARRIER", on) != 0 : on;
 }
+/// (v1.4.5, barrier_lean.h) The recording this thread begins: what its barriers ask of the driver. HOS_AB may flip it: a recording is made one way
+void barrier_lean_begin(VkCommandBuffer cmd, VkCommandBuffer upload) {
+#ifdef __PROSPERO__
+    static const int env = std::clamp((int)env_int("RX_VK_BARRIER_LEAN", 2), 0, 2);
+#else
+    static const int env = 0;   // (the console's driver's rules: another's are not known)
+#endif
+    const int mode = !env && !(host && host->ab_value) ? 0 : std::clamp(host && host->ab_value ? host->ab_value("RX_VK_BARRIER_LEAN", env) : env, 0, 2);
+#ifndef __PROSPERO__
+    return g_lean.begin(0, dev.conditional_rendering, cmd, upload);
+#endif
+    g_lean.begin(mode, dev.conditional_rendering, cmd, upload);
+}
+void barrier_lean_log(double frames) {
+    barrier_lean::Slots& l = g_lean;
+    if (l.n) logf("vk: barriers (RX_VK_BARRIER_LEAN), a frame: %.0f; %.0f of them kept the GPU's cache, %.0f of those left the targets' caches alone too", l.n / frames, l.lean / frames, l.no_targets / frames);
+    l.n = l.lean = l.no_targets = 0;
+}
 void barrier_reasons_log(double frames) {
     static int64_t last[std::size(barrier_reasons)][3];
     struct Row { const char* why; double n[3], all; };

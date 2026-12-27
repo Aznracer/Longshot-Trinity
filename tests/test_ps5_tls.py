@@ -17,6 +17,9 @@ def build_has_it():
     assert 0 < entry.find("hos_ps5_tls_thread_starts();") < entry.index("r->fn(r->arg)"), "a host thread's first act"
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
     assert "hos_ps5_tls_start(" in main, "the start after the settings"
+    replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
+    body = replay[replay.index("void replay_thread_main() {"):][:900]
+    assert "hos_ps5_tls_pin(512 << 10);" in body, "the render thread says where its stack is"
 
 
 def main():
@@ -27,14 +30,14 @@ def main():
     wraps = "-Wl," + ",".join(f"--wrap={n}" for n in ("malloc", "calloc", "realloc", "free"))
     small = ["-DTLS_SLOTS=8"]
     clang, gcc = [a.cc, "-femulated-tls", "-fuse-ld=lld"], ["gcc", "-DBY_HAND"]
-    kinds = [("plain", clang, [], [("values", {}), ("churn", {}), ("rounds", {}), ("rounds", {"LATE": "4"}), ("rounds", {"LATE": "6"}), ("left", {}), ("switch", {}),
+    kinds = [("plain", clang, [], [("values", {}), ("churn", {}), ("rounds", {}), ("rounds", {"LATE": "4"}), ("rounds", {"LATE": "6"}), ("left", {}), ("switch", {}), ("pin", {}), ("pin", {"BY_SELF": "1"}),
                                  ("values", {"BEFORE": "1"}), ("churn", {"BEFORE": "1"}), *[(r, {"BY_SELF": "1", **e}) for r, e in
                                  (("values", {}), ("churn", {}), ("rounds", {"LATE": "6"}), ("left", {}), ("switch", {}))]]),
              ("small", clang, [*small, "-DTLS_VARS=8"], [("values", {"WANT_NO_SLOT": "1"}), ("churn", {}), ("rounds", {}), ("rounds", {"LATE": "6"}), ("switch", {}), ("churn", {"BY_SELF": "1"})]),
-             ("tsan", gcc, ["-g", "-fsanitize=thread"], [("values", {}), ("churn", {}), ("rounds", {"LATE": "2"}), ("switch", {}),
+             ("tsan", gcc, ["-g", "-fsanitize=thread"], [("values", {}), ("pin", {}), ("churn", {}), ("rounds", {"LATE": "2"}), ("switch", {}),
                                                          ("churn", {"BY_SELF": "1"}), ("switch", {"BY_SELF": "1"})]),
              ("tsan small", gcc, [*small, "-DTLS_VARS=8", "-g", "-fsanitize=thread"], [("churn", {}), ("switch", {})]),
-             ("asan", gcc, ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"], [("values", {}), ("churn", {}), ("rounds", {}), ("left", {}), ("switch", {}), ("churn", {"BY_SELF": "1"}), ("left", {"BY_SELF": "1"})])]
+             ("asan", gcc, ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"], [("values", {}), ("pin", {}), ("churn", {}), ("rounds", {}), ("left", {}), ("switch", {}), ("churn", {"BY_SELF": "1"}), ("left", {"BY_SELF": "1"})])]
     with tempfile.TemporaryDirectory(prefix="ps5-tls-") as tmp:
         made = []
         for name, cc, flags, runs in kinds:

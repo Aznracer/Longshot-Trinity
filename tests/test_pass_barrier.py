@@ -141,8 +141,10 @@ def check_sources():
             "note_other_work" if f in OTHER_WORK else None
         # (the count, then the diagnostics' call count and GPU profile glue span, which record nothing, then the recorder's
         # packer, vk_recorder.h rx_*: the driver's call, now or deferred in order)
-        shape = re.fullmatch(r"\((?:::mkwvk::(note_work|note_other_work|note_dispatch)\(\), )?(?:::mkwvk::call_count\(::mkwvk::CK_\w+\), )?"
-                             r"(?:MKWVK_GLUE\(\"%s\", __VA_ARGS__\), )?::mkwvk::rec::rx_%s\(__VA_ARGS__\)\)" % (f, f), body.strip())
+        # (and between them barrier_lean.h's note of what a command writes; the barriers go through it to the same packer: test_recorder_sync.py)
+        shape = re.fullmatch(r"\((?:::mkwvk::(note_work|note_other_work|note_dispatch)\(\), )?(?:::mkwvk::lean_note<\w+, \w+>\(MKWVK_CMD0\(__VA_ARGS__\)\), )?"
+                             r"(?:::mkwvk::call_count\(::mkwvk::CK_\w+\), )?(?:MKWVK_GLUE\(\"%s\", __VA_ARGS__\), )?%s\(__VA_ARGS__\)\)"
+                             % (f, "::mkwvk::lean_barrier" if f == "vkCmdPipelineBarrier2" else "::mkwvk::rec::rx_" + f), body.strip())
         if not shape or shape.group(1) != count:
             bad.append("vk_work.h: %s is not counted as %s, then the driver's call: %s" % (f, count or "nothing", body))
     for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",

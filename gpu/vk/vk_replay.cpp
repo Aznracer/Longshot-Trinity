@@ -80,12 +80,14 @@
 #include "draw_stretches.h"   // (v0.8.99: how much of a frame other cores could record)
 #include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
+#include "part_plan.h"
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 #ifdef __PROSPERO__
 extern "C" void hos_ps5_frame_draws(int draws);   // (host/ps5/win32_ps5.c)
 extern "C" int hos_ps5_raise_thread(int steps);
+extern "C" void hos_ps5_tls_pin(size_t below);   // (host/ps5/tls_fast.c)
 #endif
 
 namespace mkwvk {
@@ -840,6 +842,25 @@ struct {
     int64_t frames = 0, ns = 0, draws = 0, work = 0, gpu = 0;
 } occ_side[2];
 int occ_asks = 0;   // (now: occ_room's last answer)
+/// (v1.4.5, RX_VK_PART_PLAN: part_plan.h) What the GPU has to do by the draw's place in the frame, and whether it sets the pace. replay_mu; `on` is the recording's being made
+struct {
+    part_plan::Plan plan;
+    part_plan::Pace pace;
+    part_plan::Cut cut;
+    bool on = false;
+    int64_t jobs_ns = 0;                             // (the render thread's jobs so far)
+    int64_t ended = 0, presents = 0, paced = 0;      // (since the last log: parts ended by it, presents, those where the GPU set the pace)
+} gs;
+static_assert(part_plan::Plan::kSlots >= (uint32_t)kRecordings);
+/// Asked as a recording begins, so that HOS_AB may flip it
+bool part_plan_on() {
+#ifdef __PROSPERO__
+    static const bool env = env_on_or("RX_VK_PART_PLAN", 1);
+#else
+    static const bool env = env_on_or("RX_VK_PART_PLAN", 0);   // (not measured on another GPU)
+#endif
+    return host && host->ab_value ? host->ab_value("RX_VK_PART_PLAN", env) != 0 : env;
+}
 void gpu_time_collect(Recording& r) {
     if (!ts_pool || !ts_pending[r.slot]) return fo_collect(r, nullptr);
     ts_pending[r.slot] = false;
@@ -849,6 +870,7 @@ void gpu_time_collect(Recording& r) {
     if (t[1] <= t[0]) return fo_collect(r, nullptr);
     const int64_t ns = (int64_t)((t[1] - t[0]) * (double)dev.props.limits.timestampPeriod);
     st_gpu_ns += ns, occ_side[occ_asks].gpu += ns;
+    gs.plan.took((uint32_t)r.slot, ns);   // (part_plan.h)
     if (gtl_on())
         gtl_line('R', r.value, gtl_submit_ns[r.slot], (int64_t)(t[0] * (double)dev.props.limits.timestampPeriod),
                  (int64_t)(t[1] * (double)dev.props.limits.timestampPeriod), r.slot);
@@ -1414,6 +1436,7 @@ Recording& begin_recording(uint64_t value) {
         adaptive_mode, gprof_on(), fo_tracking(),
         rec::mode() == rec::THREAD || rec::mode() == rec::DEFER);
     r.adaptive_mode = adaptive_mode;
+    gs.on = part_plan_on();
     r.upload_eager = !lazy_upload;
     if (adaptive_mode == 2) part_adaptive_check.active.store(true, std::memory_order_relaxed);
     const auto up_plan = part_adaptive_fast::plan_begin_recording(r.upload_state, lazy_upload);
@@ -1440,6 +1463,7 @@ Recording& begin_recording(uint64_t value) {
     // Loads can submit work for many seconds between presents.
     if ((r.part & 31) == 0) texture_complete_writes(done);
     texture_begin_recording(r.upload, value);
+    barrier_lean_begin(r.cmd, r.upload);   // (RX_VK_BARRIER_LEAN)
     draw_begin_recording(r.slot, r.cmd, value);
     occ_chip_step(r.cmd, value);
     rec::slot_done();
@@ -1562,6 +1586,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     };
     if (rec_timeline) {   // (and its number on the recordings' timeline; every caller holds replay_mu: in order)
         seq = ++rec_seq;
+        gs.plan.sent((uint32_t)r.slot, seq);   // (part_plan.h)
         signals[nsig].semaphore = rec_timeline;
         signals[nsig].value = seq;
         signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -3251,6 +3276,28 @@ int feedback_index(uint64_t part, int parts) {
         return (::vkx::vkGetSemaphoreCounterValue)(dev.device, rec_timeline, &done) == VK_SUCCESS;
     });
 }
+/// (v1.4.5, part_plan.h) The last recording the GPU is through with, by its number
+uint64_t gs_done() {
+    uint64_t done = 0;
+    return rec_timeline && (::vkx::vkGetSemaphoreCounterValue)(dev.device, rec_timeline, &done) == VK_SUCCESS ? done : rec_seq;
+}
+/// Where the GPU sets the pace, a part is as long as the work it has left allows, chosen once a part: not by how many recordings that is in, since the six a frame begins with
+/// hold a microsecond each and counted as the GPU being behind
+int64_t gs_need(uint64_t part, int64_t min, int64_t max) {
+    static uint64_t last = 0;
+    static int64_t need = 0;
+    if (part == last) return need;
+    last = part;
+    const float ahead = gs.plan.ahead_ns(gs_done());
+    return need = ahead > 5e6f ? max : ahead > 2.5e6f ? std::min(max, min * 2) : min;
+}
+/// A draw or dispatch more; whether the part ends here though the game's pass goes on. (Sixteen parts a submission at most: a frame's recordings take the slots of two)
+[[gnu::noinline]] bool gs_ends_part() {
+    gs.plan.work();
+    if (!gs.on || !gs.pace.gpu() || !rec_cur || rec_parts + 1 >= 16 || dump_on() || !gs.cut.now(gs.plan, gs_done)) return false;
+    gs.ended++;
+    return true;
+}
 /// The draws or dispatches the part being recorded needs before it may end. (Apart from maybe_split, whose shape the play profile knows.
 /// Asked at each draw: the GPU is looked at once a part, and only by one that is long enough to end)
 [[gnu::always_inline]] inline int64_t part_need(int mode, int64_t first, int64_t min, int64_t max, bool ramp) {
@@ -3266,16 +3313,18 @@ void maybe_split(VkCommandBuffer& cmd) {
     // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other. An RX 580 was even with it, 19 Nov)
     static const int64_t kPartFirst = std::clamp<int64_t>(env_int("RX_VK_PART_FIRST", 32), 0, kPartMin);
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
-    const int64_t need = part_need(mode, kPartFirst, kPartMin, kPartMax, mode == 1);
+    const int64_t need = gs.on && gs.pace.gpu() && rec_cur && rec_parts >= 2 && part_work + 1 >= kPartMin ? gs_need(rec_cur->part, kPartMin, kPartMax)
+                                                                                                           : part_need(mode, kPartFirst, kPartMin, kPartMax, mode == 1);
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
             part_adaptive_check.mismatches.fetch_add(1, std::memory_order_relaxed);
     }
-    if (++part_work < need || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    const bool early = gs_ends_part();   // (RX_VK_PART_PLAN)
+    if ((++part_work < need && !early) || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
     const bool ceiling = part_work >= kPartMax;
-    if (!ceiling && draw_pass_open()) return;   // (the next place the game ends its pass)
-    (ceiling ? part_st.ceiling : part_st.at_pass_end)++;
+    if (!ceiling && !early && draw_pass_open()) return;   // (the next place the game ends its pass)
+    (ceiling || early ? part_st.ceiling : part_st.at_pass_end)++;
     if ((part_st.ceiling + part_st.at_pass_end) % 20000 == 0)
         logf("vk: a submission's parts ended: %lld where the game had ended its render pass, %lld at %lld draws",
              (long long)part_st.at_pass_end, (long long)part_st.ceiling, (long long)kPartMax);
@@ -6237,7 +6286,12 @@ void log_frame_stats() {
                  mc[6] / 120.0, stops[mesh_conv::kStopBarrier] / 120.0, stops[mesh_conv::kStopOp] / 120.0,
                  stops[mesh_conv::kStopEnd] / 120.0, stops[mesh_conv::kStopFull] / 120.0, cut.empty() ? " none" : cut.c_str());
             static int reasons;
-            if (++reasons % 5 == 0) barrier_reasons_log(600.0);
+            if (++reasons % 5 == 0) barrier_reasons_log(600.0), barrier_lean_log(600.0);
+            if (reasons % 5 == 0 && gs.presents) {
+                logf("vk: parts (RX_VK_PART_PLAN): the GPU set the pace in %lld of %lld presents: %.1f parts a frame there ended for a GPU nearly through with what it had", (long long)gs.paced,
+                     (long long)gs.presents, (double)gs.ended / (double)std::max<int64_t>(1, gs.paced));
+                gs.ended = gs.presents = gs.paced = 0;
+            }
             int64_t light[6];
             mesh_light_stats(light);
             if (light[3] + light[4] + light[5])
@@ -7154,6 +7208,8 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         memory_end_submission(r.cmd, r.part);
         full_barrier(r.cmd);
         memory_co_frame_end();   // (console_order.h)
+        gs.plan.frame_end(), gs.pace.present(st_gpu_ns, gs.jobs_ns);   // (part_plan.h)
+        gs.presents++, gs.paced += gs.on && gs.pace.gpu();
         submit_recording(r);   // (nothing is stopped at a present: drain)
         if (pushed.load() < value) pushed = value;
         done_max = std::max(done_max, value), signaled = std::max(signaled, value);
@@ -9919,7 +9975,8 @@ void early_start_run() {
         std::lock_guard lk(q_mu);
         while (!early.after.empty()) q_jobs.push_front(std::move(early.after.back())), early.after.pop_back();
     }
-    bh_st.job_ns[2] += bh_now() - t0;
+    const int64_t took = bh_now() - t0;
+    bh_st.job_ns[2] += took, gs.jobs_ns += took;
 }
 void early_start_log(double presents) {
     const EarlySettled& s = early.sum;
@@ -9939,6 +9996,9 @@ void early_start_log(double presents) {
 
 void replay_thread_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk replay");
+#ifdef __PROSPERO__
+    hos_ps5_tls_pin(512 << 10);   // (its thread_locals, asked for at every draw, without a call: of a stack of 2 MB, ps5platform/libc.h PS5_THREAD_STACK_BYTES)
+#endif
 #ifdef TRACY_ENABLE
     HT_THREAD_NAME("mkw_vk replay");
 #endif
@@ -10004,7 +10064,8 @@ void replay_thread_main() {
                    held_present.output_generation);
         bh_shown(held_present.queued);
         update_blocked();
-        bh_st.job_ns[1] += bh_now() - t0;
+        const int64_t took = bh_now() - t0;
+        bh_st.job_ns[1] += took, gs.jobs_ns += took;
         if (presents % 3600 == 0) log_order_stats();
         if (presents % 600 == 0) bh_log();
         std::lock_guard lk(q_mu);
@@ -10150,8 +10211,8 @@ void replay_thread_main() {
         }
         update_blocked();
         if (j.kind == JOB_PRESENT && !deferred && presents % 3600 == 0) log_order_stats();
-        bh_st.job_ns[j.kind == JOB_SUBMIT ? 0 : j.kind == JOB_PRESENT ? 1 : 2] +=
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();
+        const int64_t took = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();
+        bh_st.job_ns[j.kind == JOB_SUBMIT ? 0 : j.kind == JOB_PRESENT ? 1 : 2] += took, gs.jobs_ns += took;   // (part_plan.h: the pace)
         if (j.kind == JOB_PRESENT && !deferred && presents % 600 == 0) bh_log();
         if (present_held && !deferred && !cpu_wait_unmet()) held_present_run(false);
         // (RX_VK_GPU_TIMELINE: the job, handed over, begun and done; S a submit (its value, its command buffers), P a present)

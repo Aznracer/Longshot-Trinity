@@ -664,7 +664,7 @@ def build_exe(cxx, headers, out, rec_text, name):
     (d / "vk_loader.h").write_text(recsync.test_loader(), encoding="utf-8")
     (d / "vk_work.h").write_text((VK / "vk_work.h").read_text(encoding="utf-8"), encoding="utf-8")
     (d / "vk_recorder.h").write_text(rec_text, encoding="utf-8")
-    for h in ("gpu_wait_stats.h", "vk_new.h"):
+    for h in ("gpu_wait_stats.h", "vk_new.h", "barrier_lean.h"):
         shutil.copyfile(VK / h, d / h)
     src = d / "fast_test.cpp"
     src.write_text(CPP_SRC, encoding="utf-8")

@@ -828,7 +828,7 @@ def check_sources(source, main_cpp):
     assert 'getenv("RX_VK_FG_TIMELINE")' in display, "display_main: RX_VK_FG_TIMELINE=0 turns the times off"
     assert "set->shown < 0 && fixed_on_timeline(set->by_time, timeline_off)" in display, \
         "display_main: a set with its times is shown at them, whatever Frame pacing and the swapchain's mode"
-    assert "const int mhz = s.line ? display_refresh_mhz() : 0;" in display and \
+    assert "const int mhz = s.line || (s.auto_timed && auto_catches) ? display_refresh_mhz() : 0;" in display and \
         "s.refresh = mhz > 0 ? (int64_t)(1e12 / mhz) : 0;" in display, \
         "display_main: a set on the timeline takes the display's refresh for fifo_slot"
     slot = block(display, "if (s.refresh && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR) {",
@@ -855,7 +855,7 @@ def check_sources(source, main_cpp):
         "take: under FIFO a set whose game frame would be over a refresh late leaves made frames out (fifo_catch_up)"
     assert take.index("s.shown -= s.first") < take.index("s.ahead = present_ahead_wanted("), \
         "take: the frame left out before the set's copies"
-    assert display.count("const int f = s.first ? fifo_pick(j.set->made + 1, s.shown, k) : k;") == 2 and \
+    assert display.count("const int f = s.pick(k);") == 2 and "auto_timed ? first + k : fifo_pick(j.set->made + 1, shown, k)" in display and \
         "j.set->frame[k]" not in display and "j.set->game[k]" not in display, \
         "display_main: the copies and the presents take the set's frame the catch-up picked (fifo_pick)"
     assert "take(taken[1], j, spare - left, left);" in display, "take_early: the set before's frames still to show"

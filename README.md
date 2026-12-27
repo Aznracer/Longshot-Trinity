@@ -89,7 +89,8 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v1.4.4 (a test, not released) | | not measured yet | |
+| v1.4.5 (a test, not released) | | not measured yet | |
+| v1.4.4 (a test, not released) | 58 to 59 fps on average | 58.1 fps on average over all places, at 55 or more for 85% of the time (76% in v1.4.2); 55.3 where the most is in view (53.4) | Remote Play: 1440p output, 1080p display |
 | v1.4.3 (a test, not released) | | not measured yet | |
 | v1.4.2 (a test, not released) | 58 fps on average, 51 to 60 | 57.5 fps on average over all places, 53 to 54 at the Kokiri entrance, the heaviest view (49 to 51 in v1.3.3) | Remote Play: 1440p output, 1080p display |
 | v1.4.1 (a test, not released) | | never ran: it did not build | |
@@ -121,6 +122,10 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.5:** a test, for a steady 60. With frame generation on Auto the picture could fall up to three frames behind the game and stay there, which also held the game to
+  53 fps; it now catches up at once, about 40 ms less delay. Things that lights shine on, half of what was still drawn the slow way in Kokiri Forest, are drawn the short way
+  too. The graphics chip keeps its big cache between shaders that do not need it emptied, and gets the next work before it runs dry, both after Longshot Oberon. And the start
+  looks into why pixel work gets only half of a Pro's graphics chip, and uses the console's own setting where that helps.
 - **v1.4.4:** a test: the busiest thread waits less for memory. What a draw was made of last time is looked up in a small list that stays in the processor's cache, and the
   second thread now fetches it before the draw needs it: at the entrance of Kokiri Forest a tenth of that thread's time went into those waits. The game also times the graphics
   chip once at its start, and the log says how many of its compute units took part.

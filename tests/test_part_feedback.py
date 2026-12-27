@@ -19,6 +19,7 @@ CPP = r'''
 #include <cstdlib>
 #include <vector>
 #include "gpu/vk/part_adaptive_fast.h"
+#include "gpu/vk/part_plan.h"
 using namespace mkwvk;
 using VkCommandBuffer = int;
 struct Recording { uint64_t part = 1; int adaptive_mode = 5; } rec0, *rec_cur = &rec0;
@@ -73,7 +74,11 @@ int main() {
 
 def main():
     rp = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    cut = "\n".join(block(rp, m) for m in ("int feedback_index(uint64_t part, int parts) {",
+    # (part_plan.h's side of it, RX_VK_PART_PLAN: off here, tests/test_part_plan.py has it on)
+    plan = rp[rp.index("struct {\n    part_plan::Plan plan;"):]
+    plan = plan[:plan.index("} gs;\n") + 6]
+    cut = plan + "\n".join(block(rp, m) for m in ("uint64_t gs_done() {", "int64_t gs_need(uint64_t part, int64_t min, int64_t max) {", "[[gnu::noinline]] bool gs_ends_part() {",
+                                           "int feedback_index(uint64_t part, int parts) {",
                                            "[[gnu::always_inline]] inline int64_t part_need(int mode, int64_t first, int64_t min, int64_t max, bool ramp) {",
                                            "void maybe_split(VkCommandBuffer& cmd) {"))
     broken = {"the longest part whatever the GPU has": ("look ? feedback_index(rec_cur->part, rec_parts) : rec_parts", "rec_parts"),

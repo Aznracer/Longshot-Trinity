@@ -238,6 +238,20 @@ int auto_slots(int64_t last, int64_t now, int64_t period, int64_t& next, float* 
     return n;
 }
 
+/// (Longshot Trinity v1.4.5) Auto's catch-up (display_main's take): how many of a set's frames, its first ones, are left out because the display is past their times. Auto makes
+/// a frame for each refresh, so nothing ever made up for a delay: a game at 60.00 frames a second on a 119.88 Hz screen gives a frame too many every eight seconds, a long frame
+/// several at once, and each stayed until all three sets waited (v1.4.4's log: the game's frame shown 17 ms after its hand-over at first, 58 a minute later). Then the render thread
+/// waits for a set to be shown, a whole number of refreshes: a game that could do 57 stayed at 53.3 for half a minute, its CPU and GPU half idle. shown: the set's frames, due their times;
+/// slot: when the last frame was given to the screen (0: none yet). A frame goes when the next one the display can take is a refresh or more after its time; never the last.
+/// done: the GPU is past the game's frame already. Where it is not, the set waits for the GPU and not for the display, and leaving frames out would gain nothing
+int auto_catch_up(int shown, const int64_t* due, int64_t slot, int64_t refresh, int64_t now, bool done) {
+    if (!done || refresh <= 0) return 0;
+    const int64_t next = slot > 0 ? std::max(now, slot + refresh) : now;
+    int out = 0;
+    while (out < shown - 1 && due[out] + refresh <= next) out++;
+    return out;
+}
+
 /// (longshot) A fixed multiplier's set on the game's own timeline: of its made + 1 frames, frame k is shown at its place
 /// between the game's frame before (last) and this one (now), (k + 1) / (made + 1) of the way, delay later (pace_lead and
 /// pace_delay's). Shown evenly apart, the smoothed frame time over made + 1, the motion sped up and slowed down by as much
@@ -1182,6 +1196,8 @@ void display_main() {
     // most, a game frame (pace_delay))
     struct { int on_time, late, skipped; int64_t since; int by_time, early, waited, ready; int64_t ready_ns; int slotted, caught,
              games; int64_t game_ns; int clocked, below; int64_t lag_ns, lag_max; int capped; } stat{};
+    int auto_out = 0;   // (Auto: made frames left out since the last log, auto_catch_up)
+    static const bool auto_catches = env_on_or("RX_VK_FG_CATCH_UP", 1);
     int64_t next_show = 0, shown_at = 0, slot = 0;   // (slot: the time the last frame was given, for fifo_slot)
     int64_t fifo_refresh = 0;   // (the last set on the line's refresh, ns: take's catch-up under FIFO)
     int hist[7] = {};   // (<2 ms apart: two presents the screen hardly tells apart)
@@ -1197,7 +1213,9 @@ void display_main() {
         Job j{};
         bool auto_timed = false, line = false, timed = false, ahead = false, early = false, as_came = false;
         int shown = 0, copied = 0;
-        int first = 0;   // (made frames left out, spread over the set: FIFO's catch-up, take; frame k shown is fifo_pick's)
+        int first = 0;   // (made frames left out, spread over the set: FIFO's catch-up, take; frame k shown is fifo_pick's. Auto's: the first ones)
+        /// The set's frame that is shown k-th
+        int pick(int k) const { return !first ? k : auto_timed ? first + k : fifo_pick(j.set->made + 1, shown, k); }
         int64_t step = 0, ready_at = 0;
         int64_t refresh = 0;   // (on the game's timeline: the display's refresh, ns, for fifo_slot; 0 not known)
         uint64_t id = 0;       // (the sets taken so far, this one included: its presents' set for RX_VK_PRESENT_PROBE)
@@ -1213,7 +1231,7 @@ void display_main() {
     const auto copy = [&](Taken& s, int k) {
         const Job& j = s.j;
         const bool timed = s.timed;
-        const int f = s.first ? fifo_pick(j.set->made + 1, s.shown, k) : k;   // (the set's frame: the catch-up's picks)
+        const int f = s.pick(k);   // (the set's frame: the catch-up's picks)
         present_kind.store(timed ? (j.set->game[f] ? 0 : 1) : f < j.set->made ? 1 : 0);
         reflex_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->reflex_id : 0;
         antilag_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->antilag_id : 0;
@@ -1266,7 +1284,9 @@ void display_main() {
             if (lag.n)
                 logf("vk: frame interpolation: the game's frame presented %.1f ms after it was handed over (%.1f at most, %d "
                      "frames)", lag.sum / 1e6 / lag.n, lag.most / 1e6, lag.n);
-            lag = {};
+            if (auto_out)
+                logf("vk: frame interpolation: %d made frames left out where the display was behind (RX_VK_FG_CATCH_UP=0: none)", auto_out);
+            lag = {}, auto_out = 0;
             if (stat.by_time && !stat.clocked)
                 logf("vk: frame interpolation: none of the sets on the game's timeline placed on the game's presents, all "
                      "at their hand-over (%d with the game below its cap; RX_VK_FG_GAME_CLOCK=0, or no present's time known: "
@@ -1287,6 +1307,11 @@ void display_main() {
         const bool pace = opts.pace != 0;
         s.auto_timed = j.set->shown >= 0;   // (Auto: each frame at its own refresh's time)
         s.shown = s.auto_timed ? j.set->shown : j.set->made + 1;
+        if (s.auto_timed && auto_catches && s.shown > 1) {   // (v1.4.5: a display that is behind catches up)
+            const int mhz = display_refresh_mhz();
+            s.first = auto_catch_up(s.shown, j.set->due, slot, mhz > 0 ? (int64_t)(1e12 / mhz) : 0, now_ns(), vk_timeline_completed() >= j.value);
+            s.shown -= s.first, auto_out += s.first;
+        }
         // (longshot) FIFO's catch-up: a set whose game frame would come over a refresh late leaves made frames out, spread
         // over it, and their copies (fifo_catch_up, fifo_pick). Without it, 3x at 165 Hz and 60 a second puts the game frame
         // ~80 ms from its hand-over to the screen (~50 with it); 6x: 138 ms. left: the set before's frames still to show.
@@ -1317,7 +1342,9 @@ void display_main() {
         }
         // (fifo_slot's refresh; whether the swapchain is FIFO is read at each present: it is made again for a new mode. Asked
         // after the copies: once a second it asks Windows, which is not the first copy's time, taken in copy)
-        const int mhz = s.line ? display_refresh_mhz() : 0;
+        // (v1.4.5: Auto's too, where it catches up. Its frames went out at the game's 120.00 a second into a queue that gives 119.88: that filled first, unseen, two or three
+        // refreshes of delay before a frame was ever late here)
+        const int mhz = s.line || (s.auto_timed && auto_catches) ? display_refresh_mhz() : 0;
         s.refresh = mhz > 0 ? (int64_t)(1e12 / mhz) : 0;
         fifo_refresh = s.line ? s.refresh : 0;   // (the catch-up's: the last set's on the timeline; 0 off it or unknown)
     };
@@ -1393,7 +1420,7 @@ void display_main() {
         }
         const bool timed = s.timed;
         for (int k = 0; k < s.shown; k++) {
-            const int f = s.first ? fifo_pick(j.set->made + 1, s.shown, k) : k;   // (the set's frame: the catch-up's picks)
+            const int f = s.pick(k);   // (the set's frame: the catch-up's picks)
             int64_t due = timed ? j.set->due[f] : pace ? next_show : 0;
             // (a frame on the game's timeline is late against its own time, below; under FIFO against its refresh slot, a
             // refresh after the slot before, also where fifo_slot starts again from now: so a set late from the GPU or a

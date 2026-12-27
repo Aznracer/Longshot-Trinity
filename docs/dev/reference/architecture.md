@@ -257,7 +257,9 @@ frame k.
 5. `P(k)` is handed over (`RX_VK_PRESENT_AFTER_SIGNAL`, on). The render thread replays jobs as they come: the submits'
    memory work, then the signal's job, which records the frame's draws in parts and submits each part when it ends: a
    part ends at the first place the game has ended its render pass from `RX_VK_PART_MIN` (120) draws on (a submission's
-   first from `RX_VK_PART_FIRST`, 32), and at `RX_VK_PART_MAX` (512) at most ([threads.md](threads.md)). With **the
+   first from `RX_VK_PART_FIRST`, 32), and at `RX_VK_PART_MAX` (512) at most ([threads.md](threads.md)). Where the GPU
+   sets the pace, a part also ends as soon as the GPU is nearly through with what it has, by the last frame's times
+   (`RX_VK_PART_PLAN`, on on the PS5: [`part_plan.h`](../../../gpu/vk/part_plan.h), after Longshot Oberon). With **the
    frame gate** (`RX_VK_FRAME_GATE=1`, a test) it starts frame k's jobs only once `P(k)` is handed over: whole frames.
 6. The present's job records the copy into the window and calls `vkQueuePresentKHR`. On Linux, NVIDIA's driver holds
    that call until the copy is done.
@@ -376,6 +378,11 @@ side ([`draw_runs.h`](../../../gpu/vk/draw_runs.h), `RunBook`), and a way is rea
 bound (`run_places`), so that the second thread (`RX_VK_DRAW_AHEAD`) can ask for its lines some draws ahead, on a core that shares its last cache with the render
 thread's. A place decides nothing: it only says which lines to fetch.
 
+Tables of textures go the short way too (mode 9). What lights shine on has a table of 64 textures, the lights' shadow maps, which its pixels index. The whole way evaluates
+the table's program for each light and looks 64 handles up at every draw, and they are the same for everything that is lit. So a table is asked for once while nothing it is
+read from changed (`run_table_now`), its textures are looked up once a pass and submission (`run_table_ready`), and all the ways that have it share it.
+`vk: draws in a row, the programs that went the whole way most` names what is left.
+
 `RX_VK_DRAW_QUICK` covers smaller steps of every draw: the words the shaders' constants are read from
 ([`quick_words.h`](../../../gpu/vk/quick_words.h)), texture handles ([`handle_eval.h`](../../../gpu/vk/handle_eval.h)), and the descriptor push made as
 one block of bytes. `HOS_AB` can flip both switches within one run.
@@ -398,7 +405,20 @@ for memory back when the card is nearly full. `tests/test_mem_account.py` checks
 The driver describes one GPU for both consoles, a base PS5's with 36 compute units; a Pro has 60. The masks that say which units take pixels and vertices would keep pixels
 to 32 of them by that description, but they are sent as 0 (the winsys never sets `spi_cu_en`), which the hardware is said to ignore. What it does is measured, not
 read off: `RX_VK_UNITS_TEST` ([`gpu_units.h`](../../../gpu/vk/gpu_units.h)) times the same arithmetic in a compute and in a pixel shader once at the start, and
-`vk: the GPU's own speed` says how many units' worth each did.
+`vk: the GPU's own speed` says how many units' worth each did. A Pro's answer (v1.4.4): compute shaders all 60, pixel shaders 30.
+
+So the start looks closer (v1.4.5). `vk: the GPU's units` says which engine, array, unit and SIMD ran each wave (`gl_CoreIDARM`, the console's own number for it by
+`ps5/mesa-patches/0007`), and how many waves there were at once. Where pixels have less than compute shaders, the register that deals the screen out to the shader arrays
+(`PA_SC_TILE_STEERING_OVERRIDE`) is set to the value in the console's own table of defaults, behind each submission's preamble (`radv_ps5_set_state_words`), and the time is taken
+again. It stays for the run if pixels are a tenth quicker and a picture drawn with it is right. `RX_VK_UNITS_TRY=1` tries eight guesses as well; a wrong one may stop the GPU, so
+what was begun is noted first in `longshot_gpu_state.txt` in the shader cache folder, and one that the game did not come back from is not tried again.
+
+### What a barrier asks of a PS5's driver
+
+The console's driver turns a barrier into the caches it empties, by the kinds of access that are named: any write named as the source throws the whole second cache (4 MB) away,
+and a target's access flushes the targets' caches. A full barrier names everything, and Hyrule Field has some 370 of them a frame. So a barrier asks only for what the commands
+before it can have left behind (`RX_VK_BARRIER_LEAN`, [`barrier_lean.h`](../../../gpu/vk/barrier_lean.h), after Longshot Oberon): each command that writes by another way than a
+shader notes it (`vk_work.h`), and a barrier with none of those before it keeps the second cache, which shaders share. It waits for the same work as before.
 
 ### How long textures stay on a PS5
 
@@ -727,6 +747,12 @@ frame rate. `tests/test_framegen_fixed_pace.py` runs the timing functions throug
    - The GPU's delay is still fed back against the set's first frame.
    - `RX_VK_FG_FIFO_CAP=1` (off) uses Reflex to cap the game at the multiplier's share of refresh − refresh²/3600.
      This suits G-SYNC and FreeSync displays only: on a fixed-refresh display it leaves refreshes without a new frame.
+
+**Auto catches up too** (`auto_catch_up`, `RX_VK_FG_CATCH_UP`). It makes a frame for each refresh, so nothing ever made up for a delay. A game at 60.00 frames a second on a
+119.88 Hz screen gives one too many every eight seconds, and each stayed until all three sets waited: v1.4.4's log shows a game frame 17 ms after its hand-over at first and
+58 a minute later. Then the render thread waits for a set to be shown, a whole number of refreshes at a time, and a game that could do 60 stayed at 53. So Auto's frames get a refresh each
+as well (`fifo_slot`), and where the display is a refresh or more behind, the set's first frames are left out, unless the GPU is what is waited for.
+`tests/test_framegen_auto.py` plays the game, its sets, the display's thread and the screen for two minutes both ways.
 
 ## Rules for resources and presentation
 

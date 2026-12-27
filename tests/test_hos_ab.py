@@ -377,6 +377,9 @@ BROKEN_C = [
 WIRED = {
     # (each reads its switch at a recording's start, or a draw's, and keeps nothing across: their own tests have the flips)
     "RX_VK_CMD_FAST": "gpu/vk/vk_draw.cpp",
+    # (both asked as a recording begins, and kept to its end: a barrier before it left nothing that this one would not empty; a part that ends sooner is a part)
+    "RX_VK_BARRIER_LEAN": "gpu/vk/vk_texture.cpp",
+    "RX_VK_PART_PLAN": "gpu/vk/vk_replay.cpp",
     "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
     "RX_VK_DRAW_QUICK": "gpu/vk/vk_draw.cpp",
     "RX_VK_DRAW_RUNS": "gpu/vk/draw_runs.h",

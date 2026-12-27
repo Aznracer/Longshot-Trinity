@@ -118,6 +118,42 @@ static void dead_at(uintptr_t tp, const void *but) {   /* a table with everythin
     CHECK(slot_with(tp));
 }
 
+/* the thread told by its stack (hos_ps5_tls_pin): its own values there, further down than it said, and beside the others' */
+static __attribute__((noinline)) int deep(int k, int n) {
+    volatile char room[4096];
+    room[0] = (char)n;
+    still(k);
+    return n ? deep(k, n - 1) + room[0] : 0;
+}
+static uintptr_t pin_at;
+static void *pins(void *p) {
+    const int k = (int)(intptr_t)p;
+    hos_ps5_tls_pin(32 << 10);
+    CHECK(pinned.t == mine() && pinned.size == 32 << 10);
+    pin_at = pinned.lo;
+    fresh();
+    own(k);
+    for (int i = 0; i < 4000; i++) {
+        still(k);
+        if (!(i & 15)) deep(k, 24), sched_yield();
+    }
+    pthread_setspecific(late, (void *)(intptr_t)2);   /* (and its destructors ask for new ones, as any thread's) */
+    return NULL;
+}
+static int same_place;
+static __attribute__((noinline)) void looks(int k) {   /* (well under the frame the ended one stood in) */
+    volatile char room[2048];
+    room[0] = (char)k;
+    same_place += stack_pointer() - pin_at < 32 << 10;
+    fresh(), own(k), still(k + room[1000] * 0);
+}
+static void *next_there(void *p) {   /* (a thread on the stack the ended one had) */
+    looks((int)(intptr_t)p);
+    hos_ps5_tls_pin(32 << 10);
+    CHECK(!pinned.size);   /* (once, for one thread) */
+    return NULL;
+}
+
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e9 + t.tv_nsec; }
 static __attribute__((noinline)) int four(int k) { zero += k; __asm__ volatile("" ::: "memory"); return zero + forty + VAL(3) + VAL(7); }
 static double cost(void) {
@@ -195,13 +231,26 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 20; i++) many(48);
         __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
         CHECK(!pthread_join(s, NULL));
+    } else if (!strcmp(what, "pin")) {
+        pthread_t t;
+        CHECK(!pthread_key_create(&late, at_end));
+        CHECK(!pthread_create(&t, NULL, pins, (void *)77));
+        for (int i = 0; i < 6; i++) many(24);
+        CHECK(!pthread_join(t, NULL) && !pinned.size);
+        for (int i = 0; i < 20; i++) CHECK(!pthread_create(&t, NULL, next_there, (void *)(intptr_t)(i + 3)) && !pthread_join(t, NULL));
+        printf("%d of 20 threads ran where the ended one had\n", same_place);
+#ifndef __SANITIZE_THREAD__   /* (it gives each thread a new stack) */
+        CHECK(same_place);
+#endif
     } else if (!strcmp(what, "cost")) {
         start("0");
         const double lib = cost();
         start("1");
         const double fast = cost();
-        printf("a lookup: %.2f ns by the thread library, %.2f ns by %s\n", lib, fast, by_self ? "pthread_self()" : "the thread pointer");
-        CHECK(fast < lib);
+        hos_ps5_tls_pin(64 << 10);
+        const double stack = cost();
+        printf("a lookup: %.2f ns by the thread library, %.2f ns by %s, %.2f ns by the stack\n", lib, fast, by_self ? "pthread_self()" : "the thread pointer", stack);
+        CHECK(fast < lib && stack < lib);
         own(1000);   /* (it counted in one of them) */
     }
     still(1000);

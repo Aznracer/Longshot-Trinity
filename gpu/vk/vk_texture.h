@@ -295,6 +295,9 @@ void barrier_stats(int64_t* made, int64_t* left_out);
 /// (Longshot Trinity) This thread's barriers at a recording's start (RX_VK_COMPUTE_BARRIER), and the log line of what they were for
 void barrier_begin_recording();
 void barrier_reasons_log(double frames);
+/// (v1.4.5, RX_VK_BARRIER_LEAN: barrier_lean.h) a recording begins; and its line
+void barrier_lean_begin(VkCommandBuffer cmd, VkCommandBuffer upload);
+void barrier_lean_log(double frames);
 /// (Longshot Trinity, vk_draw.cpp fallback_light_begin) What a chain of compute steps with its own barriers needs of
 /// full_barrier's state. Clean: nothing recorded on cmd since the last full barrier. Other work: something but draw passes
 /// was, or the last full barrier was on another command buffer. Done: the chain's writes are visible to all that comes after

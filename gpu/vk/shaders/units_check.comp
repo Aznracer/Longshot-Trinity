@@ -1,0 +1,15 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+// (Longshot Trinity) how many pixels of the picture are not what the planes make them (units_plane.vert, .frag; gpu_units.h): each at its place, of the nearer plane
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 1) buffer Seen { uint waves, ticks, bad, other; uint unit[4096]; } seen;
+layout(set = 0, binding = 2) uniform texture2D picture;
+void main() {
+    const uvec2 p = gl_GlobalInvocationID.xy, size = uvec2(textureSize(picture, 0));
+    if (any(greaterThanEqual(p, size))) return;
+    const uvec4 c = uvec4(texelFetch(picture, ivec2(p), 0) * 255.0 + 0.5);
+    const vec2 z = 0.1 + 0.4 * (vec2(p) + 0.5) / vec2(size) + vec2(0.001, 0.0);
+    const bool place = c.x == (p.x & 255u) && c.y == (p.y & 255u) && c.z == (p.x >> 8 | p.y >> 8 << 4);
+    const bool plane = abs(z.x - z.y) < 0.0005 || c.w == (z.x < z.y ? 85u : 170u);   // (where they meet either will do)
+    if (!place || !plane) atomicAdd(seen.bad, 1u);
+}

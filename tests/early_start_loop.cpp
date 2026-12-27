@@ -72,6 +72,7 @@ static int64_t st_resume_captures = 0;
 static std::atomic<int> blocked_n{0};
 static std::chrono::steady_clock::time_point blocked_since;
 static struct { int64_t job_ns[3]; } bh_st;
+static struct { int64_t jobs_ns; } gs;   // (part_plan.h: the pace)
 static std::vector<std::vector<uint64_t>> frame_submits;
 static uint64_t frame_first_value = 0, burst_value = 0;
 static std::condition_variable q_cv, q_idle;

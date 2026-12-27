@@ -20,6 +20,8 @@ What Longshot Trinity added
     rules and hooks most of it is
   - the textures let go as memory runs out (gpu/vk/fast_release.h)
   - the draws never left out of a frame (gpu/vk/kept_draws.h), after Longshot Oberon 3.2.0
+  - what a barrier asks of the console's driver (gpu/vk/barrier_lean.h), and where a frame's recordings are cut (gpu/vk/part_plan.h), after
+    Longshot Oberon 4.5.0
   - the looks at the GPU's occlusion counts before they are believed (gpu/vk/occ_trust.h), the menus' after Longshot Oberon 4.0.0
   - the second thread that finds the next draws' programs and pipelines (gpu/vk/ahead.h, ahead_draw.h, ahead_walk.h), after PC
     Longshot's #4220 by Veix and HumanBean, whose idea and rules it follows

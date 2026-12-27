@@ -149,7 +149,12 @@ def check_sources():
     if set(macros) != set(calls):
         problems.append("vk_work.h's macros and RX_REC_CALLS differ: only in vk_work.h %s, only in vk_recorder.h %s"
                         % (sorted(set(macros) - set(calls)), sorted(set(calls) - set(macros))))
+    lean = work[work.index("inline void lean_barrier("):]
+    lean = lean[:lean.index("\n}\n")]
+    if lean.count("rec::rx_vkCmdPipelineBarrier2(cmd, ") != 2:   # (barrier_lean.h: as it is, or made lean; either way to its packer)
+        problems.append("vk_work.h: lean_barrier does not end in vkCmdPipelineBarrier2's packer")
     for f, body in macros.items():
+        body = body.replace("::mkwvk::lean_barrier(__VA_ARGS__)", "::mkwvk::rec::rx_vkCmdPipelineBarrier2(__VA_ARGS__)") if f == "vkCmdPipelineBarrier2" else body
         if "::mkwvk::rec::rx_%s(__VA_ARGS__)" % f not in body:
             problems.append("vk_work.h: %s does not call its packer: %s" % (f, body))
         if "::vkx::" in body:

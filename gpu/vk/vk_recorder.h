@@ -1295,7 +1295,10 @@ inline void boundary_parts(Bound k) {
 /// driver first. DEFER: drained; THREAD: on the producer, waits until the recorder has run all it published (vkDestroyDevice and
 /// vkDestroyInstance: the recorder stopped and joined first); RX_VK_RECORDER_PARTS: boundary_parts; the recorder's own calls (a
 /// part's ends and submit) wait for nothing; otherwise a relaxed load and a branch
+/// (barrier_lean.h) How often this thread said that code outside vk_work.h records next: what that writes is not seen here
+inline thread_local uint32_t g_direct_work = 0;
 inline void boundary(Bound k) {
+    if (k == B_DIRECT) g_direct_work++;
     const int m = g_mode.load(std::memory_order_relaxed);
     if (m == DEFER) {
         drain();

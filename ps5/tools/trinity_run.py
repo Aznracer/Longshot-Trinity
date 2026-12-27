@@ -8,7 +8,9 @@
     python3 trinity_run.py --install v1.4.4        installs a build made earlier, then the log
     python3 trinity_run.py --sum ~/klog_v144.txt   only the summary of a log there is
 
-The summary has frame rates, times and memory by place: nothing of the game. Send that; the whole log only if it is asked for."""
+It asks whether to try the GPU's settings too (gpu/vk/gpu_units.h: what may give pixel work a PS5 Pro's whole GPU). Enter alone says no.
+
+The summary has frame rates, times and memory by place, in the order you went: nothing of the game. Send that; the whole log only if it is asked for."""
 import json
 import os
 import re
@@ -20,7 +22,7 @@ PS5 = os.environ.get("PS5_IP", "192.168.1.18")
 FOLDER = "/data/homebrew/PPSA99198/"
 HOME = os.path.expanduser("~")
 RUNS = os.path.join(HOME, ".trinity_runs.json")
-PLACES = {"HyruleField": "Hyrule Field", "KokiriForest": "Kokiri Forest", "KakarikoVillage": "Kakariko", "SacredForestMeadow": "Sacred Grove", "LakeHylia": "Lake Hylia"}
+PLACES = {"HyruleField": "Hyrule Field/L. Hylia", "KokiriForest": "Kokiri Forest", "KakarikoVillage": "Kakariko", "SacredForestMeadow": "Sacred Grove", "LakeHylia": "Lake Hylia"}
 
 
 def stop(text):
@@ -81,6 +83,12 @@ def install(out):
     if r.returncode:
         stop("The console did not take it (curl %d): is its FTP server on?" % r.returncode)
     print("Installed (%d MB)" % (os.path.getsize(path) >> 20))
+    print("\nA PS5 Pro's pixel work seems to get half of its GPU. The game can try eight settings that may change that, once, as it starts.\n"
+          "A wrong one can stop the GPU: the game closes, or at worst the console has to be switched off at its power button.")
+    if input("Try them? Only if you can reach that button. y, or Enter for no: ").strip().lower() in ("y", "yes"):
+        ask = subprocess.run(["/usr/bin/curl", "-sS", "-T", "-", "ftp://%s:2121%scache/longshot_gpu_try.txt" % (PS5, FOLDER)], input=b"once\n")
+        print("They are tried at the next start. If the game closes by itself then, start it again: that setting is not tried twice." if not ask.returncode else
+              "The console did not take the note (curl %d): nothing is tried" % ask.returncode)
 
 
 def record(version):
@@ -108,7 +116,7 @@ def record(version):
 
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": "", "display": "", "low": None, "long": [], "said": {}, "ab": ""}
+    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": ""}
     seconds = 0.0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
@@ -137,9 +145,18 @@ def read(path):
             m = re.search(r"a long frame: (\d+) ms, at ([\d.]+) s", s)
             if m:
                 out["long"].append(int(m.group(1)))
-            m = re.search(r"vk: the GPU's own speed.*", s)
+            m = re.search(r"vk: (the GPU's own speed.*|the GPU's units: .*)", s)
             if m:
-                out["units"] = m.group(0)[4:].strip()
+                out["units"].append(m.group(1).strip())
+            m = re.search(r"frame interpolation by: (.*)", s)
+            if m:
+                out["by"] = m.group(1).strip()
+            m = re.search(r"the game's frame presented ([\d.]+) ms after it was handed over \(([\d.]+) at most", s)
+            if m:
+                out["made"].append((float(m.group(1)), float(m.group(2))))
+            m = re.search(r"vk: (barriers \(RX_VK_BARRIER_LEAN\).*|parts \(RX_VK_PART_PLAN\).*|draws in a row, tables of textures.*|frame interpolation: \d+ made frames left out where.*)", s)
+            if m:
+                out["parts"].append((m.group(1).split(",")[0][:24], m.group(1).strip()))
             m = re.search(r"ps5: display (\d+x\d+) at (\d+) mHz", s)
             if m and not out["display"]:
                 out["display"] = "%s at %d Hz" % (m.group(1), round(int(m.group(2)) / 1000))
@@ -157,6 +174,25 @@ def read(path):
                 if re.search(what, s) and "floor: the title closes itself under" not in s:
                     out["said"].setdefault(name, [0, s.strip()[:260]])[0] += 1
     out["windows"] = windows
+    return out
+
+
+def visits(log):
+    """The places in the order they were gone to: neighbouring windows of one map"""
+    rows = []
+    for w in log["windows"]:
+        if w["draws"] <= 300:
+            continue
+        if not rows or rows[-1]["at"] != w["at"]:
+            rows.append({"at": w["at"], "ws": []})
+        rows[-1]["ws"].append(w)
+    out = []
+    for r in rows:
+        ws = r["ws"]
+        if len(ws) < 3:
+            continue
+        fps, gpu = sorted(w["fps"] for w in ws), [w["gpu"] for w in ws if "gpu" in w]
+        out.append({"at": r["at"], "n": len(ws), "fps": sum(fps) / len(fps), "low": fps[len(fps) // 20], "gpu": sum(gpu) / len(gpu) if gpu else 0, "draws": max(w["draws"] for w in ws)})
     return out
 
 
@@ -186,13 +222,15 @@ def summary(path, version=None):
         runs = []
     before = next((r for r in reversed(runs) if r["version"] != version), None)
     L = ["Longshot Trinity %s: %s, %s" % (version, log["console"] or "console not named", log["display"] or "display not named"), ""]
-    L.append("%-22s %6s %6s %8s %7s%s" % ("place", "fps", "low", "GPU ms", "draws", "   before (%s)" % before["version"] if before else ""))
+    L.append("%-24s %6s %6s %8s %7s%s" % ("place", "fps", "low", "GPU ms", "draws", "   before (%s)" % before["version"] if before else ""))
     everything = [w for w in log["windows"] if w["draws"] > 300]
-    for at, t in sorted(table.items(), key=lambda kv: -kv[1]["n"]):
-        if t["n"] < 3:
-            continue
-        old = before["places"].get(at) if before else None
-        L.append("%-22s %6.1f %6.1f %8.1f %7d%s" % (place_name(at)[:22], t["fps"], t["low"], t["gpu"], t["draws"], "   %.1f fps, GPU %.1f" % (old["fps"], old["gpu"]) if old else ""))
+    route, seen = visits(log), {}
+    for k, t in enumerate(route):   # (against the same visit of the run before: the second one of a place with its second)
+        at = t["at"]
+        seen[at] = seen.get(at, 0) + 1
+        old = [v for v in (before or {}).get("visits", []) if v["at"] == at]
+        old = old[seen[at] - 1] if len(old) >= seen[at] else before["places"].get(at) if before and not old else None
+        L.append("%-24s %6.1f %6.1f %8.1f %7d%s" % (("%d %s" % (k + 1, place_name(at)))[:24], t["fps"], t["low"], t["gpu"], t["draws"], "   %.1f fps, GPU %.1f" % (old["fps"], old["gpu"]) if old else ""))
     fps = [w["fps"] for w in everything]
     heavy = [w["fps"] for w in everything if w["draws"] >= 4000]
     L += ["", "all of it: %.1f fps on average, at 55 or more %.0f%% of the time" % (sum(fps) / len(fps), 100.0 * sum(f >= 55 for f in fps) / len(fps))]
@@ -202,7 +240,11 @@ def summary(path, version=None):
         L.append("the least free memory: %d MiB" % log["low"])
     if log["long"]:
         L.append("long frames, loads included: %d, the longest %d ms" % (len(log["long"]), max(log["long"])))
-    for line in (log["units"], log["ab"] and "compared: " + log["ab"], log.get("ab_gpu", "")):
+    if log["made"]:
+        L.append("frame generation on (%s): a frame shown %.0f ms after the game handed it over on average, %.0f at most" % (log["by"] or "?", sum(a for a, _ in log["made"]) / len(log["made"]), max(b for _, b in log["made"])))
+    for line in dict(log["parts"]).values():   # (each one's last)
+        L.append(line)
+    for line in ("\n".join(log["units"]), log["ab"] and "compared: " + log["ab"], log.get("ab_gpu", "")):
         if line:
             L += ["", line]
     if log["said"]:
@@ -211,7 +253,7 @@ def summary(path, version=None):
     out = os.path.join(HOME, "trinity_%s.txt" % version)
     with open(out, "w") as f:
         f.write(text)
-    runs = [r for r in runs if r["version"] != version][-11:] + [{"version": version, "places": table}]
+    runs = [r for r in runs if r["version"] != version][-11:] + [{"version": version, "places": table, "visits": route}]
     with open(RUNS, "w") as f:
         json.dump(runs, f)
     print("\n" + text)

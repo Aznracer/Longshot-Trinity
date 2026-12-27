@@ -278,7 +278,9 @@ def main():
                 for name in ("MKWVK_CMD0_", "MKWVK_CMD0", "MKWVK_GLUE", "vkCmdPipelineBarrier2", "vkCmdUpdateBuffer", "vkCmdCopyBuffer")]
     prefix = PREFIX.replace("@@BUFFERREF@@", block((vk / "vk_internal.h").read_text(encoding="utf-8"), "struct BufferRef {")) \
                    .replace("@@UBUPDATE@@", block(replay, "struct UbUpdate {") + ";")
-    source = (prefix + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declaration + "\n" + barrier + "\n" +
+    # (barrier_lean.h, which vk_work.h includes: the barriers go through it, as they are while it is off)
+    lean = (vk / "barrier_lean.h").read_text(encoding="utf-8").replace("#pragma once", "") + "namespace mkwvk::rec { inline thread_local uint32_t g_direct_work = 0; }\n"
+    source = (lean + prefix + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declaration + "\n" + barrier + "\n" +
               "\n".join(parts) + SUFFIX)
     overlap = ("    if (next != b.held.end() && next->first < at + k) return false;\n"
                "    if (next != b.held.begin() && std::prev(next)->second > at) return false;\n")

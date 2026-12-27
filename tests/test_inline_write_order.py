@@ -174,10 +174,12 @@ def main():
         if len(lines) != 1:
             raise SystemExit("vk_work.h: wrapper not found once: " + name)
         wrappers.append(lines[0])
-    source = PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declarations[0] + "\n" + barrier + write + SUFFIX
+    # (barrier_lean.h, which vk_work.h includes: the barriers go through it, as they are while it is off)
+    lean = (vk / "barrier_lean.h").read_text(encoding="utf-8").replace("#pragma once", "") + "namespace mkwvk::rec { inline thread_local uint32_t g_direct_work = 0; }\n"
+    source = lean + PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declarations[0] + "\n" + barrier + write + SUFFIX
     variants = [("current", source, 0),
                 ("missing_barrier", source.replace("full_barrier(cmd);", ""), 1),
-                ("missing_work_count", source.replace('(::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer"', '(MKWVK_GLUE("vkCmdUpdateBuffer"'), 1)]
+                ("missing_work_count", source.replace('(::mkwvk::note_other_work(), ::mkwvk::lean_note<true, false>(MKWVK_CMD0(__VA_ARGS__)), MKWVK_GLUE("vkCmdUpdateBuffer"', '(MKWVK_GLUE("vkCmdUpdateBuffer"'), 1)]
     with tempfile.TemporaryDirectory(prefix="inline-write-") as tmp:
         for name, text, expected in variants:
             if name != "current" and text == source:

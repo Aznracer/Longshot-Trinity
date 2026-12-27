@@ -34,9 +34,9 @@ def facts(ref):
         kit = read("ps5", "builder", "build_kit.sh")
         rev = lambda name: re.search("^%s=(.*)$" % name, kit, re.M).group(1)
         patches = os.path.join(d, "ps5", "mesa-patches")
-        # (a driver patch that changes the code it makes, not only how it talks to the console)
+        # (a driver patch that changes the code it makes, not only how it talks to the console; one that touches the compiler and changes none says so)
         compiler = [f for f in sorted(os.listdir(patches)) if f.endswith(".patch") for text in [read("ps5", "mesa-patches", f)]
-                    if re.search(r"^\+\+\+ b/src/(amd/compiler|amd/common|compiler)/", text, re.M)]
+                    if re.search(r"^\+\+\+ b/src/(amd/compiler|amd/common|compiler)/", text, re.M) and not re.search(r"^Compiled shaders: the same\.$", text[:text.index("\ndiff ")], re.M)]
         return read("VERSION").strip(), {
             "shaders": (translator_files.stamp(os.path.join(d, "gpu", "vk")), rev("MESA_REV"), [read("ps5", "mesa-patches", f) for f in compiler],
                         re.findall(r"^constexpr uint32_t kDiskMagic.*$", read("gpu", "vk", "vk_progcache.cpp"), re.M)),

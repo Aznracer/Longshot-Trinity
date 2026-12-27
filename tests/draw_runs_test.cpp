@@ -26,7 +26,7 @@ using u32 = uint32_t;
 using VkBuffer = uint64_t; using VkImageView = uint64_t; using VkSampler = uint64_t; using VkPipeline = uint64_t; using VkPipelineLayout = uint64_t; using VkCommandBuffer = uint64_t;
 using VkDescriptorUpdateTemplate = uint64_t; using VkDescriptorSet = uint64_t; using VkDeviceSize = uint64_t; using VkShaderStageFlags = uint32_t; using VkQueryPool = uint64_t;
 constexpr uint64_t VK_NULL_HANDLE = 0, VK_WHOLE_SIZE = ~0ull;
-enum VkImageViewType { VK_IMAGE_VIEW_TYPE_2D = 1 };
+enum VkImageViewType { VK_IMAGE_VIEW_TYPE_2D = 1 }; enum VkFormat { VK_FORMAT_UNDEFINED };
 enum VkImageLayout : uint32_t { VK_IMAGE_LAYOUT_GENERAL = 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL = 3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL = 4 };
 enum VkIndexType { VK_INDEX_TYPE_UINT16 = 0, VK_INDEX_TYPE_UINT32 = 1, VK_INDEX_TYPE_UINT8_EXT = 2 };
 enum VkPrimitiveTopology { VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3 };
@@ -75,7 +75,7 @@ struct BufferRef { VkBuffer buffer = 0; uint64_t offset = 0, size = 0, address =
 struct Stage { int nvn_stage = 0; int vk_stage = 0; Shader::Info info; };
 struct Program { uint64_t key = 0, variant = 0; bool push = true, fallback = false, fallback_task = false, compute = false, uses_push = false; std::vector<Stage> stages; VkPipelineLayout layout = 0; uint32_t push_stages = 0; };
 struct PipeEntry { std::atomic<bool> ready{true}; std::atomic<VkPipeline> pipeline{0}; std::atomic<uint32_t> area{0}; };
-struct Texture { uint32_t id = 0; bool gpu_written = false; int format = 0; VkImageLayout layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL; bool twin = false, scene = false; uint32_t touched = 0; };
+struct Texture { uint32_t id = 0, levels = 2; bool gpu_written = false; int format = 0; VkImageLayout layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL; bool twin = false, scene = false; uint32_t touched = 0; };
 Texture depth_a, depth_b, colour_a, colour_b;   // (what is drawn into, and read)
 struct DrawArgs { int prim = 0; bool indexed = false; int itype = 1, count = 3, first = 0, base_vertex = 0, base_instance = 0, instances = 1; uint64_t ibuf = 0, indirect = 0; bool mesh = false; VkQueryPool occ_pool = 0; uint32_t occ_query = 0; };
 struct Targets { int n = 0; Texture* color[8]{}; Texture* depth = nullptr; uint32_t width = 0, height = 0; uint64_t rt_serial = 0; };
@@ -95,7 +95,7 @@ template <class K, class V> struct FlatMap { std::unordered_map<K, V> m; std::pa
 // ---- the world the draws are made from: every address is a place of its own, and what moves the places moves a generation ----
 std::mt19937_64 rng{20261225};
 uint32_t under(uint32_t n) { return (uint32_t)(rng() % n); }
-uint64_t w_stamp = 1, w_updates = 1, w_view = 1, g_co_writes = 0, w_reg = 1, w_destroy = 1, w_samp = 1, w_recording = 1, w_copy = 1; uint32_t w_epoch = 1; bool w_character = false;
+uint64_t w_table = 1, w_stamp = 1, w_updates = 1, w_view = 1, g_co_writes = 0, w_reg = 1, w_destroy = 1, w_samp = 1, w_recording = 1, w_copy = 1; uint32_t w_epoch = 1; bool w_character = false;
 int64_t w_noted = 0; bool g_co_on = true, g_co_tail = false; int64_t st_draws = 0, st_passes = 0;
 VkBuffer zero_buffer = 77;
 struct { bool null_descriptor = true, index_uint8 = true; } dev;
@@ -185,7 +185,7 @@ template <class A> void sync_generations(State&, uint64_t reg, uint64_t samp, A,
 bool c2_can_read(int, const Shader::TextureDescriptor& d) { return d.cbuf_index == 2 && d.handle_program == ~0u; }
 bool c0_ssbo_can_read(int, uint32_t index, uint32_t off) { return index == 0 && off % 16 == 0 && off >= 0x110; }
 void c0_ssbo_read(const NvnState& s, int ns, uint32_t off, uint64_t* a, uint64_t* n) { const auto& b = s.ssbo[ns][(off - 0x110) / 16]; *a = b.addr, *n = (uint32_t)b.size; }
-uint32_t c2_handle_of(const NvnState& s, int ns, const Shader::TextureDescriptor& d, uint32_t) { return (uint32_t)s.tex[ns][(d.cbuf_offset - 0x20) / 8]; }
+uint32_t c2_handle_of(const NvnState& s, int ns, const Shader::TextureDescriptor& d, uint32_t k) { return (uint32_t)s.tex[ns][(d.cbuf_offset - 0x20) / 8 + k]; }
 template <class A, class B, class C, class D> bool lookup(State&, uint32_t h, VkImageViewType, bool, bool defer, uint32_t epoch, uint64_t dgen, bool, VkImageView, HitResult& r, A, B, C, D) {
     CHECK(defer == !w_character && epoch == w_epoch && dgen == w_destroy);   // (a character's are kept by themselves)
     if (!h) return r = {{1, 0xD1, VK_IMAGE_LAYOUT_GENERAL}, nullptr, nullptr, true, false}, true;
@@ -204,14 +204,45 @@ template <class A, class B> PeekResult peek(const State&, uint32_t h, VkImageVie
 TLS_OBJECT(tex_desc_memo_tls, tex_desc_memo::State)
 void tex_desc_touch_slow(tex_desc_memo::State&, tex_desc_memo::Entry&, uint32_t, bool, uint64_t*) {}
 bool handle_is_storage_pointer(const Shader::Info&, const Shader::TextureDescriptor& d, uint32_t) { return d.handle_is_pointer_word; }
-uint32_t handle_of(const NvnState& s, const Stage& st, const Shader::TextureDescriptor& d, uint32_t) {
+// ---- a table of the lights' shadow maps, slots 40 to 47: how many there are, and a handle each, by where it lies and what was written there since ----
+uint64_t table_base(const NvnState& s, const Stage& st) {
+    const auto& d = st.info.storage_buffers_descriptors[0];
+    return stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset) | (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset + 4) << 32;
+}
+uint32_t table_word(uint64_t at) { return (uint32_t)((at * 0x9E3779B97F4A7C15ull ^ w_table * 0xBF58476D1CE4E5B9ull) >> 40); }
+uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint32_t element) {   // (whatever the table's count is; its second program's by a word of uniform buffer 4 too)
+    const uint64_t base = table_base(s, st);
+    if (!base) return 0;
+    const uint32_t w = table_word(base + 64 + element + (program ? 256 + (stage_cbuf_word(s, st, 4, 16) & 3) * 64 : 0));
+    return 40 + w % 8 | (1 + (w >> 5 & 1)) << 20;
+}
+void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key) {
+    CHECK(key);
+    const uint64_t base = table_base(s, st);
+    const uint32_t live = base ? table_word(base) % 5 : 0;
+    for (uint32_t k = 0; k < count; k++) out[k] = k < live ? stage_handle(s, st, program, k) : 0;
+}
+bool upload_defer_ok = false;
+bool is_depth_format(int f) { return f == 1; }
+bool is_depth_texture(const Texture* t) { return t->format == 1; }
+VkSampler sampler_for(int id, bool, bool one_level) { return id ? 0x900000 + id * 100 + w_samp + (one_level ? 50 : 0) : 1; }
+enum class ViewUse { Sample };
+VkImageView texture_view_of(uint32_t h, VkImageViewType, ViewUse, VkFormat, Texture** out) {
+    CHECK(upload_defer_ok && h);
+    Slot& t = slots[h & 63];
+    t.tex->touched = w_epoch, t.tex->gpu_written = t.written, *out = t.tex;
+    return view_of(h);
+}
+bool is_table(const Shader::TextureDescriptor& t) { return t.handle_program != ~0u && t.count > 1; }
+uint32_t handle_of(const NvnState& s, const Stage& st, const Shader::TextureDescriptor& d, uint32_t k) {
+    if (is_table(d)) return stage_handle(s, st, d.handle_program, k);
     if (d.handle_program != ~0u) {   // (a word of uniform buffer 4 says which word of the first storage buffer)
         const uint64_t base = stage_cbuf_word(s, st, st.info.storage_buffers_descriptors[0].cbuf_index, st.info.storage_buffers_descriptors[0].cbuf_offset);
-        return 1 + memory_word(base + (stage_cbuf_word(s, st, 4, 16) & 15)) % 63;
+        return 1 + memory_word(base + (stage_cbuf_word(s, st, 4, 16) & 15)) % 39;
     }
-    if (d.cbuf_index == 2) return tex_desc_memo::c2_handle_of(s, st.nvn_stage, d, 0);
+    if (d.cbuf_index == 2) return tex_desc_memo::c2_handle_of(s, st.nvn_stage, d, k);
     const auto& u = s.ubo[st.nvn_stage][d.cbuf_index - 3];
-    return u.addr ? 1 + memory_word(u.addr + d.cbuf_offset) % 63 : 0;
+    return u.addr ? 1 + memory_word(u.addr + d.cbuf_offset + k) % 39 : 0;
 }
 namespace draw_overhead_lean { bool image_unbindable(const VkDescriptorImageInfo& i, bool) { return !i.sampler; } bool skin_check_needed(bool, int, int, int) { return false; } bool hidden_depth_draw_needed(int, bool, bool) { return false; } }
 // ---- what is left ----
@@ -332,12 +363,17 @@ Hw from_nothing(const DrawArgs& d, Program& p, bool& stand_in) {
             }
             put(h.desc, &b, 24);
         }
-        for (const auto& t : st.info.texture_descriptors) {
-            const uint32_t v = t.handle_is_pointer_word ? 0 : handle_of(s, st, t, 0);
+        for (const auto& t : st.info.texture_descriptors) for (uint32_t k = 0; k < t.count; k++) {
+            uint32_t table[64];
+            if (is_table(t)) stage_handles(s, st, t.handle_program, t.count, table, 1);
+            const uint32_t v = t.handle_is_pointer_word ? 0 : is_table(t) ? table[k] : handle_of(s, st, t, k);
             VkDescriptorImageInfo i;
             memset(&i, 0, sizeof i);
             if (!v) i.sampler = 1, i.imageView = 0xD1, i.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            else i.sampler = sampler_of(v), i.imageView = slots[v & 63].dummy ? 0xD1 : view_of(v), i.imageLayout = slots[v & 63].depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            else if (is_table(t)) {   // (a colour texture among them is nothing)
+                const Slot& of = slots[v & 63];
+                i.sampler = sampler_of(v) + (of.depth && of.tex->levels == 1 ? 50 : 0), i.imageView = of.depth ? view_of(v) : 0xD1, i.imageLayout = of.depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            } else i.sampler = sampler_of(v), i.imageView = slots[v & 63].dummy ? 0xD1 : view_of(v), i.imageLayout = slots[v & 63].depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
             stand_in |= v && slots[v & 63].dummy;
             put(h.desc, &i, 24);
         }
@@ -371,10 +407,12 @@ void draw(const DrawArgs& d) {
     draw_writes = (uint16_t)((cached_targets.n && target_write_mask(p, s, 0) ? 1 : 0) | (s.ds.v[0] ? 0x100 : 0)), draw_reads = 0;
     draw_textures.clear();
     for (const Stage& g : p.stages)   // (which targets it reads: those bound as its textures)
-        for (const auto& t : g.info.texture_descriptors) {
-            const uint32_t h = t.handle_is_pointer_word ? 0 : handle_of(s, g, t, 0);
+        for (const auto& t : g.info.texture_descriptors) for (uint32_t k = 0; k < t.count; k++) {
+            uint32_t table[64];
+            if (is_table(t)) stage_handles(s, g, t.handle_program, t.count, table, 1);
+            const uint32_t h = t.handle_is_pointer_word ? 0 : is_table(t) ? table[k] : handle_of(s, g, t, k);
             Slot& of = slots[h & 63];
-            if (!h || of.dummy) continue;
+            if (!h || of.dummy || (is_table(t) && !of.depth)) continue;
             draw_textures.push_back(&of);
             if (of.written && cached_targets.n && cached_targets.color[0] == of.tex) draw_reads |= 1;
             if ((of.written || of.depth) && cached_targets.depth == of.tex) draw_reads |= 0x100;
@@ -421,7 +459,7 @@ void change(bool often) {
     switch (under(often ? 60 : 9)) {
     case 0: case 1: case 2: change_buffer(s.ubo[stage][under(4)]), s.bind_gen++; break;
     case 3: case 4: s.vbuf[under(3)] = {address(), under(8) ? 1024ull + under(100) : 0ull}; break;
-    case 5: s.tex[stage][under(3)] = under(15) ? (uint64_t)(under(10) ? 1 + under(20) : 21 + under(4)) | (uint64_t)(1 + under(3)) << 20 : 0, s.tex_gen[stage] = ++next_gen; break;
+    case 5: s.tex[stage][under(4)] = under(15) ? (uint64_t)(under(10) ? 1 + under(20) : 21 + under(4)) | (uint64_t)(1 + under(3)) << 20 : 0, s.tex_gen[stage] = ++next_gen; break;
     case 6: change_buffer(s.ssbo[stage][under(3)]), s.ssbo_gen[stage] = ++next_gen; break;
     case 7: s.vbuf[0].address = address(), change_buffer(s.ubo[0][0]); break;
     case 8:   // (back and forth, as a scene's objects do)
@@ -433,8 +471,8 @@ void change(bool often) {
     case 12: s.ds.v[0] = under(2); break;
     case 13: s.vstream[under(3)].stride = 16 + under(3) * 4; break;
     case 14: if (under(2)) s.color.v[1] = under(2); else s.chmask.v[0] = under(2); break;
-    case 15: w_updates++; break;   // (the stream wrote a uniform: what is read of the game's memory moves)
-    case 16: w_view++; break;
+    case 15: w_updates++, w_table += under(4) == 0; break;   // (the stream wrote a uniform: what is read of the game's memory moves; the lights' table now and then)
+    case 16: w_view++, w_table += under(3) == 0; break;
     case 17: w_stamp++; if (under(2)) w_epoch++; break;   // (a new submission; or a mirror made anew)
     case 18: g_co_writes++; break;
     case 19: { Slot& t = slots[1 + under(20)]; t.version++, t.answer = under(6) == 0, t.written = under(5) == 0, t.depth = under(7) == 0, t.dummy = under(9) == 0, t.tex->layout = under(3) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -451,6 +489,7 @@ void change(bool often) {
     case 29: pushed()[0].cmd = 0, pushed()[0].set_cmd = 0, hw.desc.clear(); break;
     case 30: g_co_tail = !g_co_tail && under(2); break;
     case 31: cmd++, pass().open = false, bound() = {}, pushed()[0].cmd = 0, pushed()[0].set_cmd = 0, hw = {}, w_recording++, draw_runs_begin_recording(); break;
+    case 35: { Slot& t = slots[40 + under(8)]; if (under(2)) { if (t.depth) { if (under(4)) t.tex->layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; t.tex->twin = under(4) == 0, pass().open = false; } } else t.version++, w_reg++; break; }   // (a shadow map drawn again, or made anew; its twin waits whatever it lies in)
     case 32: s.raster_discard = !s.raster_discard; break;
     case 33: s.ubo[0][3] = s.ubo[0][0]; break;
     default: change_buffer(s.ubo[0][0]), s.vbuf[0].address = address(); break;
@@ -481,7 +520,7 @@ void same_ranges() {
 }
 int main(int, char**) {
     same_ranges();
-    for (uint32_t i = 0; i < 12; i++) {
+    for (uint32_t i = 0; i < 14; i++) {
         for (int variant = 0; variant < 2; variant++) {
             auto p = std::make_unique<Program>();
             p->key = 100 + i, p->variant = (uint64_t)variant, p->layout = 0x7000 + i * 2 + (uint64_t)variant, p->push_stages = 1, p->uses_push = i % 3 == 0, p->push = i % 4 != 1;
@@ -493,19 +532,29 @@ int main(int, char**) {
                 if (i == 7) st.info.storage_buffers_descriptors.push_back({0, 0x120u, 1, true});   // (writes: no run)
                 if (i % 4 == 3) st.info.native_global_bounds = true;
                 if (i % 5 == 4) st.info.uses_global_memory = true;
-                const uint32_t textures = n ? 1 + i % 3 : i % 2;
-                for (uint32_t k = 0; k < textures; k++) { Shader::TextureDescriptor t; t.cbuf_offset = 0x20 + 8 * k; if (i == 5 && k == 1) t.cbuf_index = 4; if (i == 9 && n) t.handle_is_pointer_word = k == 1; st.info.texture_descriptors.push_back(t); }
+                const uint32_t textures = i == 13 ? 0 : n ? 1 + i % 3 : i % 2;   // (the last has a table alone)
+                for (uint32_t k = 0; k < textures; k++) { Shader::TextureDescriptor t; t.cbuf_offset = 0x20 + 8 * k; if (i == 5 && k == 1) t.cbuf_index = 4; if (i == 9 && n) t.handle_is_pointer_word = k == 1; st.info.texture_descriptors.push_back(t); if (i == 2 && n && k == 2) st.info.texture_descriptors.back().count = 2;
+                    if (i == 6 && n) st.info.texture_descriptors.back().count = 3, st.info.texture_descriptors.back().has_secondary = true;   // (an array whose handles are not whole words of the state)
+                    if (n && (i == 1 || i == 9) && k == 0) {   // (one table between two textures; or one before and one after)
+                        Shader::TextureDescriptor h; h.handle_program = 0, h.count = i == 1 ? 64 : 8, h.is_depth = true;
+                        const uint32_t storage = (uint32_t)Shader::HandleOp::Storage, index = (uint32_t)Shader::HandleOp::Index, word = (uint32_t)Shader::HandleOp::Cbuf;
+                        st.info.handle_programs = {{index, storage, 0}, {word, 4, 16, index, (uint32_t)Shader::HandleOp::Add, storage, 0}};
+                        st.info.texture_descriptors.insert(i == 1 ? st.info.texture_descriptors.end() : st.info.texture_descriptors.begin(), h);
+                        if (i == 9) h.handle_program = 1, h.count = 5, st.info.texture_descriptors.push_back(h);
+                    } }
+                if (i == 13 && n) { Shader::TextureDescriptor h; h.handle_program = 0, h.count = 16, h.is_depth = true, st.info.texture_descriptors.push_back(h); st.info.handle_programs = {{(uint32_t)Shader::HandleOp::Index, (uint32_t)Shader::HandleOp::Storage, 0}}; }
                 if ((i == 3 || i == 5) && n) { Shader::TextureDescriptor t; t.handle_program = 0, st.info.texture_descriptors.push_back(t); st.info.handle_programs = {{(uint32_t)Shader::HandleOp::Cbuf, 4, 16, (uint32_t)Shader::HandleOp::Immediate, 15, 7, (uint32_t)Shader::HandleOp::Storage, 0, 8}}; }
                 p->stages.push_back(st);
             }
             size_t n = 0;
-            for (auto& st : p->stages) n += 6 + st.info.storage_buffers_descriptors.size() + st.info.texture_descriptors.size();
+            for (auto& st : p->stages) { n += 6 + st.info.storage_buffers_descriptors.size(); for (auto& t : st.info.texture_descriptors) n += t.count; }
             templates[p.get()] = p->push ? DescTemplate{{0x8000 + i * 2ull + (uint64_t)variant, 0}, 0, n * 24} : DescTemplate{{0, 0}, 0x9000 + i * 2ull + (uint64_t)variant, n * 24};
             programs.push_back(std::move(p));
         }
     }
     Texture* const drawn[] = {&depth_a, &depth_b, &colour_a, &colour_b};
     for (int i = 0; i < 4; i++) slots[21 + i].tex = drawn[i], slots[21 + i].written = true, slots[21 + i].depth = i < 2;
+    for (int i = 40; i < 48; i++) slots[i].written = true, slots[i].depth = i < 47, slots[i].own.format = i < 47, slots[i].own.levels = i == 42 ? 1 : 2, slots[i].answer = i == 44;   // (the shadow maps, and a colour texture among them)
     cached_targets.depth = &depth_a, cached_targets.color[0] = &colour_a, cached_targets.rt_serial = targets_serial = s.rt_serial = 1, cached_targets.width = cached_targets.height = 64;
     s.has_prog = true, s.prog.serial = 1;
     for (int st = 0; st < 2; st++) { for (int i = 0; i < 4; i++) change_buffer(s.ubo[st][i]), change_buffer(s.ssbo[st][i]); for (int i = 0; i < 4; i++) s.tex[st][i] = 1 + under(20) | 1u << 20; }
@@ -530,6 +579,8 @@ int main(int, char**) {
         if (phase) for (int k = 0; k < kRunWhys; k++) if (run_st.why[k]) printf("  %s: %lld\n", kRunWhy[k], (long long)run_st.why[k]);
         if (phase) for (int k = 0; k < kRunKinds; k++) printf("  kind %d: %lld\n", k, (long long)run_st.drawn[k]);
         if (phase) for (int k = 0; k < kRunKinds; k++) CHECK(run_st.drawn[k] > 3000);
+        if (phase) printf("  tables: %lld, asked %lld, looked up %lld, %zu kept\n", (long long)run_st.tables, (long long)run_st.tables_asked, (long long)run_st.tables_ready, run_tables().all.size());
+        if (phase) CHECK(run_st.tables_asked * 2 < run_st.tables * 3 && run_st.tables_asked < run_st.tables && run_st.tables_ready * 2 < run_st.tables);
         if (phase) CHECK(run_st.moved > 500 && run_st.restated > 500 && run_st.unread > 500 && run_st.read > 500);
         CHECK(chk > 1000);
     }

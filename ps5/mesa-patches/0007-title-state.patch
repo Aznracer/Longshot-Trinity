@@ -1,0 +1,148 @@
+The title may add state to every submission, and ask which unit runs a wave (Longshot Trinity).
+
+On a PS5 Pro compute shaders have the worth of all 60 compute units and pixel shaders of 30 (measured: gpu/vk/gpu_units.h).
+RADV leaves the register that deals the screen out to the shader arrays (PA_SC_TILE_STEERING_OVERRIDE) as CLEAR_STATE has
+it on GFX10, which amdgpu sets for the chip and nobody is known to set here, and the winsys sends every CU mask as 0. The
+title finds out what is right by trying, so:
+
+- radv_ps5_set_state_words: up to 32 words (whole packets) after the preamble of every submission from then on. None by
+  default.
+- radv_ps5_set_cu_en: the CUs that the masks of the shaders made from then on are ANDed with. 0, as before, by default.
+- gl_CoreIDARM (GL_ARM_shader_core_builtins) is HW_REG_HW_ID1 as it is. No shader of a game reads it.
+
+Compiled shaders: the same.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0006, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp b/src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp
+index feb6db5..8191718 100644
+--- a/src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp
++++ b/src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp
+@@ -4713,6 +4713,13 @@ visit_intrinsic(isel_context* ctx, nir_intrinsic_instr* instr)
+       set_wqm(ctx);
+       break;
+    }
++   case nir_intrinsic_load_core_id: {
++      /* (Longshot Trinity) Which unit runs the wave, for the title's own test of the GPU (gl_CoreIDARM; no shader of a
++       * game asks): HW_REG_HW_ID1 as it is, the SIMD in bits 8-9, the WGP in 10-13, the shader array in 16, the engine
++       * in 18-19. */
++      bld.sopk(aco_opcode::s_getreg_b32, Definition(get_ssa_temp(ctx, &instr->def)), ((32 - 1) << 11) | 23);
++      break;
++   }
+    case nir_intrinsic_shader_clock: {
+       Temp dst = get_ssa_temp(ctx, &instr->def);
+       if (nir_intrinsic_memory_scope(instr) == SCOPE_SUBGROUP && ctx->options->gfx_level >= GFX12) {
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+index c0826e5..35fedd6 100644
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -2947,6 +2947,18 @@ fail_fd:
+ }
+ 
+ #ifdef RADV_PS5
++/* (Longshot Trinity) The CUs every CU mask is ANDed with (ac_apply_cu_en), for the shaders made from here on. The winsys
++ * leaves it 0, so every mask goes out 0, and the hardware ignores the graphics ones while any of them is; ~0 lets them
++ * take effect, as amdgpu's path does. Returns what it was. */
++PUBLIC uint32_t
++radv_ps5_set_cu_en(VkPhysicalDevice physicalDevice, uint32_t mask)
++{
++   VK_FROM_HANDLE(radv_physical_device, pdev, physicalDevice);
++   const uint32_t was = pdev->info.spi_cu_en;
++   pdev->info.spi_cu_en = mask;
++   return was;
++}
++
+ VkResult
+ radv_ps5_enumerate_physical_devices(struct vk_instance *vk_instance)
+ {
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+index 31b59da..76ed55e 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -501,6 +501,41 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
+    return at;
+ }
+ 
++/* (Longshot Trinity) Words the title adds to the state every submission starts
++ * from, after RADV's own preamble (CLEAR_STATE and what follows it): registers
++ * whose right value on a console is only known by trying (the title times its
++ * pixel shaders with each, gpu/vk/gpu_units.h). Whole packets. 0 words, the
++ * default: nothing is added. */
++#define RADV_PS5_STATE_WORDS 32
++static struct {
++   simple_mtx_t lock;
++   uint32_t count;
++   uint32_t words[RADV_PS5_STATE_WORDS];
++} radv_ps5_state = {.lock = SIMPLE_MTX_INITIALIZER};
++
++PUBLIC bool
++radv_ps5_set_state_words(const uint32_t *words, uint32_t count)
++{
++   if (count > RADV_PS5_STATE_WORDS)
++      return false;
++   simple_mtx_lock(&radv_ps5_state.lock);
++   if (count)
++      memcpy(radv_ps5_state.words, words, count * sizeof(uint32_t));
++   radv_ps5_state.count = count;
++   simple_mtx_unlock(&radv_ps5_state.lock);
++   return true;
++}
++
++static uint32_t
++radv_ps5_get_state_words(uint32_t *words)
++{
++   simple_mtx_lock(&radv_ps5_state.lock);
++   const uint32_t count = radv_ps5_state.count;
++   memcpy(words, radv_ps5_state.words, count * sizeof(uint32_t));
++   simple_mtx_unlock(&radv_ps5_state.lock);
++   return count;
++}
++
+ /* Where the submissions' time goes: a line on stderr every 10 s of a queue
+  * that submits (held with the submit lock). */
+ static struct {
+@@ -587,7 +622,10 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+     * completion. The streams and postambles are cut into units; units go
+     * into one AGC submission as long as they fit, and each further AGC
+     * submission starts with the preambles again. */
+-   const uint32_t preamble_words = radv_ps5_count_streams(submit->initial_preamble_cs, submit->initial_preamble_count);
++   uint32_t state[RADV_PS5_STATE_WORDS];   /* (the title's: after the preambles, wherever they go) */
++   const uint32_t state_words = submit->initial_preamble_count ? radv_ps5_get_state_words(state) : 0;
++   const uint32_t preamble_words =
++      radv_ps5_count_streams(submit->initial_preamble_cs, submit->initial_preamble_count) + state_words;
+    struct util_dynarray pieces, units;
+    util_dynarray_init(&pieces, NULL);
+    util_dynarray_init(&units, NULL);
+@@ -641,11 +679,15 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+    util_dynarray_init(&starts, NULL);
+    util_dynarray_append(&starts, 0u);
+    uint32_t *at = radv_ps5_copy_streams(words, submit->initial_preamble_cs, submit->initial_preamble_count);
++   memcpy(at, state, state_words * sizeof(uint32_t));
++   at += state_words;
+    for (unsigned u = 0; u < unit_count; u++) {
+       const struct radv_ps5_unit *const unit = util_dynarray_element(&units, struct radv_ps5_unit, u);
+       if (unit->starts_part) {
+          util_dynarray_append(&starts, (uint32_t)(at - words));
+          at = radv_ps5_copy_streams(at, submit->initial_preamble_cs, submit->initial_preamble_count);
++         memcpy(at, state, state_words * sizeof(uint32_t));
++         at += state_words;
+       }
+       const unsigned end = u + 1 < unit_count ? util_dynarray_element(&units, struct radv_ps5_unit, u + 1)->first_piece
+                                               : util_dynarray_num_elements(&pieces, struct radv_ps5_cs_chunk);
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h
+index ed2bd2c..f1c8681 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h
+@@ -32,4 +32,11 @@ VkResult radv_ps5_winsys_create(const struct radeon_info *info, uint64_t debug_f
+  * for VK_EXT_memory_budget. */
+ void radv_ps5_winsys_heap_usage(uint64_t *pool_bytes, uint64_t *available_bytes, uint64_t *driver_bytes);
+ 
++/* (Longshot Trinity) For the title's own test of the GPU (gpu/vk/gpu_units.h):
++ * words after the preamble of every submission from here on (radv_ps5_cs.c),
++ * and the CUs of the masks of the shaders made from here on
++ * (radv_physical_device.c). */
++bool radv_ps5_set_state_words(const uint32_t *words, uint32_t count);
++uint32_t radv_ps5_set_cu_en(VkPhysicalDevice physicalDevice, uint32_t mask);
++
+ #endif /* RADV_PS5_WINSYS_PUBLIC_H */

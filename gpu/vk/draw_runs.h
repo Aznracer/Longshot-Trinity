@@ -28,7 +28,7 @@
 //   - a draw may read a target of its pass that it does not write: where the whole way has nothing to do for it (draw_hazards), it has nothing for the ones after it either;
 //   - a handle read from memory is read again only when something it is read through is another.
 // RX_VK_DRAW_RUNS=0: off; 1: draws with a depth target alone; 2: with colour targets too; 3: and of programs that follow pointers; 4: and with sets; 5: and that read a
-// target of their pass; 6: and coming back to one before the last; 7: and to one of an earlier pass; 8 (the default): and in the frame's tail.
+// target of their pass; 6: and coming back to one before the last; 7: and to one of an earlier pass; 8: and in the frame's tail; 9 (the default): and with tables of textures.
 // HOS_AB=RX_VK_DRAW_RUNS=3 measures it within one run
 //
 // (v1.4.1) At the entrance of Kokiri Forest 1,350 of 4,400 draws a frame still went the whole way, ~7 us each against 1.2, two thirds of the render thread's draws. The counts
@@ -42,8 +42,13 @@
 //     short way did not know, and each of its draws went the whole way (most of the 430);
 //   - a texture may be one the GPU has drawn, or a depth texture that lies ready to be read, as long as the open pass does not draw into it; nothing bound where another
 //     draw has a texture, or the other way round, and one of another type, go by the program's own answers (memo_answers_hold): its translation is right for them or it is not
+//
+// (v1.4.5) What was left at that entrance: 360 draws a frame, half of them for "tables". A thing that lights shine on has a table of 64 textures, the lights' shadow maps, of
+// which its pixels pick by a light's number (RunTable). The whole way runs the table's program for each light, looks 64 handles up, each with its sampler, and compares them all, at
+// every draw, and they are the same for all that is lit. So a table is asked for once while nothing it is read from changed, and lies once for all the ways that have it (mode 9, the
+// default). A texture array read at a constant place is that many textures. And the log names the programs that still go the whole way, and what for (draw_runs_programs)
 namespace {
-enum RunKind : uint8_t { kRunDepth, kRunColour, kRunFollow, kRunSets, kRunReads, kRunJump, kRunAgain, kRunLate, kRunKinds };   // (kRunJump: whatever it is, not like the draw before it; kRunAgain: from an earlier pass; kRunLate: in the frame's tail)
+enum RunKind : uint8_t { kRunDepth, kRunColour, kRunFollow, kRunSets, kRunReads, kRunJump, kRunAgain, kRunLate, kRunTabled, kRunKinds };   // (kRunJump: whatever it is, not like the draw before it; kRunAgain: from an earlier pass; kRunLate: in the frame's tail)
 enum RunWhy : uint8_t { kRunFirst, kRunProgram, kRunPass, kRunCall, kRunState, kRunSlots, kRunTexture, kRunBuffer, kRunTail, kRunSeldom, kRunCheck, kRunImages, kRunWrites, kRunTables, kRunMany,
                         kRunFeedback, kRunHazard, kRunKept, kRunOther, kRunAnswer, kRunPlace, kRunLayout, kRunWhys };
 const char* const kRunWhy[kRunWhys] = {"the first of its kind in the pass", "another program", "another pass", "another call", "another state", "textures registered or gone",
@@ -66,12 +71,40 @@ struct RunBuf {
     bool c0;              // (a storage buffer the game bound: its address and size are the state's own)
     bool asked;           // (a texture whose handle is read from memory at each draw: what it is read through is not known)
     uint8_t through[2];   // (or the uniform buffers it is read through, 0: none)
+    uint8_t element;      // (which of a texture array's)
 };
 /// What a buffer was made from last; for a texture whose handle is read from memory, the two uniform buffers that led to it
 struct RunAt { uint64_t addr, size, from, from_size; };
+/// (v1.4.5) A handle table's textures (Shader::TextureDescriptor::handle_program with more elements than one): what its program says of each, and what those name
+struct RunTable {
+    static constexpr uint32_t kMost = 64;
+    uint32_t handle[kMost] = {};
+    uint32_t first = 0;                       // (its first element's, even where the table's own count is 0: a program's translation goes by that one)
+    uint32_t count = 0;
+    VkImageViewType type{};
+    bool depth = false;
+    uint32_t version = 0;                     // (another each time `packed` is)
+    uint64_t turn = 0;                        // (when it was asked for last)
+    // (in which pass and submission its textures were ready to be read as they are, and what was registered and gone then)
+    int64_t pass = -1;
+    uint64_t registered = 0, destroyed = 0, samplers = 0;
+    uint32_t epoch = 0;
+    alignas(32) uint8_t packed[kMost * 24] = {};   // (as a template takes them)
+};
+/// A program's table: where it lies among its descriptors, and what it is found by
+struct RunShapeTable {
+    static constexpr uint32_t kIn = 6;
+    const Stage* st = nullptr;
+    const Shader::TextureDescriptor* tex = nullptr;
+    uint64_t code = 0;                        // (its program's words, a storage buffer by which one of its own it is; its type and size)
+    uint32_t before = 0;                      // (how many of the plain descriptors come before it)
+    uint8_t ns = 0, n = 0;
+    bool asked = false;                       // (it is read by something else: its program is run at each draw)
+    struct { uint32_t index, offset; bool storage; } in[kIn] = {};   // (words, and storage buffers' places and sizes)
+};
 /// What a program's runs need to know of it, worked out once
 struct RunShape {
-    static constexpr uint32_t kMost = 64;
+    static constexpr uint32_t kMost = 64, kTables = 2, kUnits = kMost + kTables * RunTable::kMost;
     uint64_t key = 0, variant = 0;
     int never = -1;       // (a RunWhy: it has something no run can bind)
     uint32_t n = 0, uniforms = 0, storages = 0;
@@ -82,7 +115,17 @@ struct RunShape {
     const MemoAnswers* answers = nullptr;     // (what its translation asked of its textures: prog_memo.h, found once)
     uint32_t begun = 0, drawn = 0, checks = 0;
     int64_t pass = -1;                        // (the last it was drawn in)
+    uint32_t tables = 0, units = 0;           // (its handle tables; its descriptors in all, theirs among them)
     RunBuf buf[kMost];
+    RunShapeTable table[kTables];
+    uint32_t whole = 0, whys[kRunWhys] = {};  // (since the last log: its draws that went the whole way, and what for)
+    /// Where a plain descriptor lies in what the template takes, in descriptors
+    uint32_t unit(uint32_t i) const {
+        uint32_t at = i;
+        for (uint32_t j = 0; j < tables; j++)
+            if (i >= table[j].before) at += table[j].tex->count;
+        return at;
+    }
 };
 TLS_OBJECT(run_shapes, FlatMap<uintptr_t, RunShape*>)
 TLS_OBJECT(run_shapes_store, std::deque<RunShape>)   // (they stay where they are)
@@ -117,6 +160,8 @@ struct DrawRun {
     alignas(32) uint8_t packed[RunShape::kMost * 24];   // (as the program's template takes them)
     RunAt at[RunShape::kMost];
     uint64_t banks[RunShape::kMost];               // (a handle read from memory: the stage's ssbo_gen)
+    RunTable* table[RunShape::kTables] = {};       // (its tables, as they were sent last)
+    uint32_t table_version[RunShape::kTables] = {}, table_first[RunShape::kTables] = {};
 };
 /// (v1.4.4) Where a way is kept, by its program and the targets bound, for its lines to be asked for before its draw reads them. A frame of Kokiri Forest comes back 1,500 times
 /// to one of several hundred, each time to ~30 lines that went cold since. The second thread (ahead_draw.h), some draws ahead on a core that shares its last cache with the render
@@ -233,7 +278,8 @@ TLS_OBJECT(run_book, RunBook)
 struct {
     int64_t drawn[kRunKinds] = {}, checked[kRunKinds] = {}, moved = 0, restated = 0, whole = 0, kept = 0, read = 0, unread = 0, renewed = 0, why[kRunWhys] = {};   // (since the last log)
     int64_t all_checked[kRunKinds] = {}, all_equal[kRunKinds] = {}, differ[kRunKinds] = {};
-    uint32_t turn = 0, tries = 0, one_in[kRunKinds] = {63, 63, 63, 63, 63, 63, 63, 63};
+    int64_t tables = 0, tables_asked = 0, tables_ready = 0;   // (draws' tables; those whose program was run for it; those whose textures were looked up)
+    uint32_t turn = 0, tries = 0, one_in[kRunKinds] = {63, 63, 63, 63, 63, 63, 63, 63, 63};
     bool broken[kRunKinds] = {};
 } run_st;
 int g_draw_runs = 0;   // (this recording's RX_VK_DRAW_RUNS: draw_runs_begin_recording)
@@ -246,7 +292,7 @@ inline bool runs_on(int kind) { return g_draw_runs > kind && !run_st.broken[kind
 void draw_runs_begin_recording() {
     static const int env = [] {
         const char* e = getenv("RX_VK_DRAW_RUNS");
-        int mode = !e || !*e ? 8 : env_value_off(e) ? 0 : std::clamp(atoi(e), 1, 8);
+        int mode = !e || !*e ? 9 : env_value_off(e) ? 0 : std::clamp(atoi(e), 1, 9);
         const char* why = nullptr;
         // (what looks at each draw, or changes how one is made: such a run draws every one the whole way)
         for (const char* name : {"RX_VK_BARRIER_EVERY_DRAW", "RX_VK_SKIP_FILE", "RX_VK_DUMP_EACH", "RX_VK_LOG_RESTART", "RX_VK_PROBE", "RX_VK_PASS_TRACE", "RX_VK_EXPOSURE_LOG", "RX_VK_PUSH_ALL",
@@ -268,12 +314,13 @@ void draw_runs_begin_recording() {
                  : mode == 5 ? "of every kind, while they are alike"
                  : mode == 6 ? "of every kind, and back to one met before in the pass"
                  : mode == 7 ? "of every kind, and back to one met before, in the pass or an earlier one"
-                             : "of every kind, back to one met before, in the pass or an earlier one, and in the frame's tail");
+                 : mode == 8 ? "of every kind, back to one met before, in the pass or an earlier one, and in the frame's tail"
+                             : "of every kind, back to one met before, in the pass or an earlier one, in the frame's tail, and with tables of textures");
         return mode;
     }();
     RunBook& bk = run_book();
     bk.on = false, bk.recording++, bk.turn_to(VK_NULL_HANDLE, -1, 0, 0);
-    const int v = env && host && host->ab_value ? std::clamp(host->ab_value("RX_VK_DRAW_RUNS", env), 0, 8) : env;
+    const int v = env && host && host->ab_value ? std::clamp(host->ab_value("RX_VK_DRAW_RUNS", env), 0, 9) : env;
     const bool able = push_packed_on() && draw_overhead_lean_mode == 1 && tex_desc_memo_mode == 1 && ubo_ssbo_fast_mode == 1 && !checkpoints_on() && !gprof_on() && !reactive::wanted();
     g_draw_runs = able ? v : 0;
 }
@@ -290,10 +337,10 @@ const Program* ahead_program(const NvnState& s, ProgramKind kind, const uint8_t 
 PipeEntry* ahead_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t types[8]);
 namespace {
 /// Whether a way's program is the one for what is bound now, whichever textures those are (memo_answers_hold: what the whole way takes a kept program by)
-[[gnu::noinline]] bool run_holds(const NvnState& s, const DrawRun& r) {
+[[gnu::noinline]] bool run_holds(const NvnState& s, const DrawRun& r, uint64_t registered) {
     RunShape& sh = *r.shape;
     if (!sh.answers) sh.answers = memo_answers_of(*r.p);
-    return !sh.answers->skip && memo_answers_hold(s, *r.p, *sh.answers, r.registered);
+    return !sh.answers->skip && memo_answers_hold(s, *r.p, *sh.answers, registered);
 }
 /// Which of the open pass's targets a texture is, a bit each, 8 the depth (draw_hazards)
 inline uint16_t run_target_bits(const Texture* t) {
@@ -349,14 +396,53 @@ void run_read_through(const Shader::Info& in, const Shader::TextureDescriptor& t
 }
 
 /// Where in the state a texture's handle is, when it is one word there as it is (tex_desc_memo.h c2_handle_of)
-uint32_t run_word(int ns, const Shader::TextureDescriptor& t) {
-    if (t.has_secondary || t.shift_single_word || (t.cbuf_offset & 7)) return RunBuf::kNoWord;
-    const uint32_t off = t.cbuf_offset;
+uint32_t run_word(int ns, const Shader::TextureDescriptor& t, uint32_t element) {
+    const uint32_t off = t.cbuf_offset + (element << t.size_shift);
+    if (t.has_secondary || t.shift_single_word || (off & 7)) return RunBuf::kNoWord;
     const auto word = [&](size_t of, size_t row, uint32_t from, uint32_t n) { return off >= from && off < from + n * 8 ? (uint32_t)(of + (size_t)ns * row + (off - from)) : RunBuf::kNoWord; };
     static_assert(sizeof(NvnState::tex[0][0]) == 8 && sizeof(NvnState::samp[0][0]) == 8 && std::endian::native == std::endian::little);
     uint32_t at = word(offsetof(NvnState, samp), sizeof(NvnState::samp[0]), 0x568, 128);
     if (at == RunBuf::kNoWord) at = word(offsetof(NvnState, tex), sizeof(NvnState::tex[0]), 0x168, 128);
     return at == RunBuf::kNoWord && off < 0x120 ? word(offsetof(NvnState, tex), sizeof(NvnState::tex[0]), 0x20, 32) : at;
+}
+
+/// What a table's program reads it by
+void run_table_shape(const Stage& st, const Shader::Info& in, const Shader::TextureDescriptor& t, RunShapeTable& b) {
+    b.st = &st, b.tex = &t, b.ns = (uint8_t)st.nvn_stage;
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    const auto mix = [&](uint64_t v) { h = (h ^ v) * 0xBF58476D1CE4E5B9ull, h ^= h >> 31; };
+    const auto reads = [&](uint32_t index, uint32_t offset, bool storage) -> uint32_t {   // (which one of what it is read by)
+        for (uint32_t i = 0; i < b.n; i++)
+            if (b.in[i].index == index && b.in[i].offset == offset && b.in[i].storage == storage) return i;
+        if (b.n == RunShapeTable::kIn) return b.asked = true, ~0u;
+        b.in[b.n] = {index, offset, storage};
+        return b.n++;
+    };
+    const auto& code = in.handle_programs[t.handle_program];
+    for (size_t pc = 0; pc < code.size();) {
+        const auto op = static_cast<Shader::HandleOp>(code[pc++]);
+        const auto word = [&] { return pc < code.size() ? code[pc++] : 0u; };
+        mix((uint64_t)op);
+        switch (op) {   // (their operands: EvaluateHandleProgram)
+        case Shader::HandleOp::Cbuf: {
+            const uint32_t index = word(), offset = word();
+            mix(reads(index, offset, false));
+            break;
+        }
+        case Shader::HandleOp::CbufDynamic: word(), b.asked = true; break;   // (at a place that is worked out)
+        case Shader::HandleOp::Storage: {
+            const uint32_t which = word();
+            if (which >= in.storage_buffers_descriptors.size()) { b.asked = true; break; }
+            const auto& d = in.storage_buffers_descriptors[which];
+            mix(reads(d.cbuf_index, Shader::SimTurfStorageOrig(d), true));
+            break;
+        }
+        case Shader::HandleOp::Immediate: case Shader::HandleOp::Tee: case Shader::HandleOp::Load: mix(word()); break;
+        default: break;
+        }
+    }
+    mix((uint64_t)view_type(t.type) << 32 | (uint64_t)t.is_depth << 31 | t.count);
+    b.code = h;
 }
 
 [[gnu::noinline, gnu::cold]] RunShape* run_shape_make(const Program& p) {
@@ -402,18 +488,25 @@ uint32_t run_word(int ns, const Shader::TextureDescriptor& t) {
         }
         const bool fragment = st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT;
         for (const auto& t : in.texture_descriptors) {
-            if (t.count != 1) return never(kRunTables);
-            RunBuf* b = add(RunBuf::kTexture);
-            if (!b) return never(kRunMany);
-            b->tex = &t, b->c2 = tex_desc_memo::c2_can_read(st.nvn_stage, t);
-            b->nothing = fragment && handle_is_storage_pointer(in, t, 0);
-            b->word = b->c2 ? run_word(st.nvn_stage, t) : RunBuf::kNoWord;
-            if (!b->c2) run_read_through(in, t, *b);
-            (b->c2 ? sh.c2[st.nvn_stage] : sh.from_memory) |= 1ull << (sh.n - 1);
-            sh.textures |= 1ull << (sh.n - 1);
+            if (t.handle_program != ~0u && t.count > 1) {   // (v1.4.5: a table of the lights' shadow maps)
+                if (p.push || sh.tables == RunShape::kTables || t.count > RunTable::kMost || t.handle_program >= in.handle_programs.size()) return never(kRunTables);
+                run_table_shape(st, in, t, sh.table[sh.tables]), sh.table[sh.tables++].before = sh.n, sh.units += t.count;
+                continue;
+            }
+            for (uint32_t k = 0; k < t.count; k++) {
+                RunBuf* b = add(RunBuf::kTexture);
+                if (!b) return never(kRunMany);
+                b->tex = &t, b->element = (uint8_t)k, b->c2 = tex_desc_memo::c2_can_read(st.nvn_stage, t);
+                b->nothing = fragment && handle_is_storage_pointer(in, t, k);
+                b->word = b->c2 ? run_word(st.nvn_stage, t, k) : RunBuf::kNoWord;
+                if (!b->c2) run_read_through(in, t, *b);
+                (b->c2 ? sh.c2[st.nvn_stage] : sh.from_memory) |= 1ull << (sh.n - 1);
+                sh.textures |= 1ull << (sh.n - 1);
+            }
         }
     }
     if (!sh.n) return never(kRunOther);
+    sh.units += sh.n;
     return &sh;
 }
 inline RunShape* run_shape(const Program& p) {
@@ -428,7 +521,7 @@ inline uint32_t run_handle(const NvnState& s, const RunBuf& b) {
         std::memcpy(&h, reinterpret_cast<const uint8_t*>(&s) + b.word, 4);
         return h;
     }
-    return b.c2 ? tex_desc_memo::c2_handle_of(s, b.ns, *b.tex, 0) : handle_of(s, *b.st, *b.tex, 0);
+    return b.c2 ? tex_desc_memo::c2_handle_of(s, b.ns, *b.tex, b.element) : handle_of(s, *b.st, *b.tex, b.element);
 }
 /// What a handle read from memory was read through
 inline void run_through(const NvnState& s, const RunBuf& b, DrawRun& r, uint32_t i) {
@@ -452,6 +545,128 @@ struct RunGens {
 };
 inline RunGens run_gens(const DrawRun& r) { return {r.stamp, r.updates, r.view, r.co_writes}; }
 inline void run_gens_set(DrawRun& r, const RunGens& g) { r.stamp = g.stamp, r.updates = g.updates, r.view = g.view, r.co_writes = g.writes; }
+
+/// The tables met, and what they were found by last
+struct RunTables {
+    static constexpr size_t kMost = 32;
+    std::vector<std::unique_ptr<RunTable>> all;
+    struct Asked {
+        uint64_t code = 0, at[RunShapeTable::kIn][2] = {};
+        RunGens gens{~0ull, 0, 0, 0};
+        RunTable* is = nullptr;
+    } asked[16];
+    uint64_t turn = 0;
+    uint32_t versions = 0;
+};
+TLS_OBJECT(run_tables, RunTables)
+/// The table that a program's draw reads now, by what its program says of its elements (stage_handles, which the whole way asks). While nothing of the game's memory was written
+/// that programs read, and it is read by the same words and buffers, it is the one it was. gens: what stands now; standing: such answers may be kept (not in the frame's tail)
+RunTable* run_table_now(const NvnState& s, const RunShapeTable& t, uint64_t key, const RunGens& gens, bool standing) {
+    RunTables& all = run_tables();
+    run_st.tables++;
+    uint64_t at[RunShapeTable::kIn][2] = {};
+    RunTables::Asked* known = nullptr;
+    if (standing && !t.asked) {
+        for (uint32_t i = 0; i < t.n; i++) {
+            const uint32_t index = t.in[i].index, offset = t.in[i].offset;
+            if (!t.in[i].storage) at[i][0] = stage_cbuf_word(s, *t.st, index, offset);
+            else if (tex_desc_memo::c0_ssbo_can_read(t.ns, index, offset)) tex_desc_memo::c0_ssbo_read(s, t.ns, offset, &at[i][0], &at[i][1]);
+            else at[i][0] = stage_cbuf_word(s, *t.st, index, offset) | (uint64_t)stage_cbuf_word(s, *t.st, index, offset + 4) << 32, at[i][1] = stage_cbuf_word(s, *t.st, index, offset + 8);
+        }
+        known = &all.asked[t.code >> 60];
+        if (known->is && known->code == t.code && known->gens == gens && !std::memcmp(known->at, at, sizeof at)) return known->is->turn = ++all.turn, known->is;
+    }
+    run_st.tables_asked++;
+    uint32_t h[RunTable::kMost];
+    const uint32_t count = t.tex->count;
+    stage_handles(s, *t.st, t.tex->handle_program, count, h, key);
+    const uint32_t first = h[0] ? h[0] : stage_handle(s, *t.st, t.tex->handle_program, 0);
+    const VkImageViewType type = view_type(t.tex->type);
+    RunTable* is = nullptr;
+    for (const auto& o : all.all)
+        if (o->first == first && o->count == count && o->type == type && o->depth == t.tex->is_depth && !std::memcmp(o->handle, h, count * 4)) { is = o.get(); break; }
+    if (!is) {   // (the one asked for longest ago gives place)
+        if (all.all.size() < RunTables::kMost) all.all.push_back(std::make_unique<RunTable>()), is = all.all.back().get();
+        else {
+            is = std::min_element(all.all.begin(), all.all.end(), [](const auto& a, const auto& b) { return a->turn < b->turn; })->get();
+            for (RunTables::Asked& a : all.asked)
+                if (a.is == is) a.is = nullptr;
+        }
+        std::memcpy(is->handle, h, count * 4);
+        is->first = first, is->count = count, is->type = type, is->depth = t.tex->is_depth, is->pass = -1, is->version = ++all.versions;
+    }
+    if (known) known->code = t.code, known->gens = gens, known->is = is, std::memcpy(known->at, at, sizeof at);
+    is->turn = ++all.turn;
+    return is;
+}
+/// Whether a table's textures can be read in the open pass as they are, each looked up as build_descriptors looks a table's up: once a pass, and once a submission.
+/// false: only the whole way will do (one brought up to date took another's place, or ended the pass; or one that has to be made ready first)
+[[gnu::noinline]] bool run_table_lookup(VkCommandBuffer cmd, RunTable& t, int64_t pass_now) {
+    run_st.tables_ready++;
+    t.pass = -1;   // (until it is whole)
+    const uint64_t registered = registrations_generation(), samplers = sampler_registrations_generation(), gone = texture_destroy_generation();
+    const uint32_t epoch = texture_epoch();
+    alignas(32) uint8_t now[RunTable::kMost * 24];
+    VkDescriptorImageInfo img{};
+    for (uint32_t k = 0; k < t.count; k++) {
+        const uint32_t handle = t.handle[k];
+        if (!k || handle != t.handle[k - 1]) {   // (unused ones are 0, one after another)
+            Texture* tex = nullptr;
+            upload_defer_ok = true;   // (a draw's: its new ASTC textures may wait a frame)
+            VkImageView view = handle ? texture_view_of(handle, t.type, ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex) : VK_NULL_HANDLE;
+            upload_defer_ok = false;
+            if (view && tex && t.depth && !is_depth_format(tex->format)) view = VK_NULL_HANDLE, tex = nullptr;
+            const bool depth_image = view && is_depth_texture(tex);
+            if (view && tex) {
+                if (run_target_bits(tex) || depth_twin_pending(tex)) return false;
+                if (tex->gpu_written && temporal_scene_waits(tex)) return false;
+                if (depth_image) {
+                    if (tex->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) return false;
+                    texture_transition_layout(cmd, tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);   // (it is in it: noted, as draw() does)
+                }
+            }
+            const VkSampler sampler = sampler_for((int)(handle >> 20), t.depth, tex && tex->levels <= 1);
+            img = {sampler, view ? view : dummies.view[(int)t.type], depth_image ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+            if (draw_overhead_lean::image_unbindable(img, dev.null_descriptor)) return false;
+        }
+        std::memcpy(now + k * 24, &img, 20), std::memset(now + k * 24 + 20, 0, 4);
+    }
+    if (registrations_generation() != registered || texture_destroy_generation() != gone || sampler_registrations_generation() != samplers) return false;
+    if (std::memcmp(now, t.packed, t.count * 24)) std::memcpy(t.packed, now, t.count * 24), t.version = ++run_tables().versions;
+    t.registered = registered, t.destroyed = gone, t.samplers = samplers, t.epoch = epoch, t.pass = pass_now;
+    return true;
+}
+inline bool run_table_ready(VkCommandBuffer cmd, RunTable& t, int64_t pass_now) {
+    if (t.pass == pass_now && t.epoch == texture_epoch() && t.registered == registrations_generation() && t.destroyed == texture_destroy_generation() && t.samplers == sampler_registrations_generation())
+        [[likely]] return true;
+    return run_table_lookup(cmd, t, pass_now);
+}
+/// The next draw's tables. 0: the ones sent last, 1: another, -1: only the whole way will do (why)
+int run_draw_tables(VkCommandBuffer cmd, const NvnState& s, DrawRun& r, int64_t pass_now, const RunGens& gens, RunWhy& why) {
+    int changed = 0;
+    for (uint32_t j = 0; j < r.shape->tables; j++) {
+        RunTable* const t = run_table_now(s, r.shape->table[j], r.p->key, gens, !g_co_tail);
+        if (!run_table_ready(cmd, *t, pass_now)) return why = kRunPlace, -1;
+        if (t == r.table[j] && t->version == r.table_version[j]) continue;
+        if (t->first != r.table_first[j] && !run_holds(s, r, registrations_generation())) return why = kRunAnswer, -1;
+        r.table[j] = t, r.table_version[j] = t->version, r.table_first[j] = t->first, changed = 1;
+    }
+    return changed;
+}
+/// A way's descriptors as its program's template takes them: its own, and its tables' between them
+const uint8_t* run_units(const DrawRun& r, uint8_t* space) {
+    const RunShape& sh = *r.shape;
+    if (!sh.tables) [[likely]] return r.packed;
+    uint8_t* to = space;
+    uint32_t i = 0;
+    const auto put = [&](const uint8_t* from, uint32_t n) { std::memcpy(to, from, n * 24), to += n * 24; };
+    for (uint32_t j = 0; j < sh.tables; j++) {
+        put(r.packed + i * 24, sh.table[j].before - i), i = sh.table[j].before;
+        put(r.table[j]->packed, sh.table[j].tex->count);
+    }
+    put(r.packed + i * 24, sh.n - i);
+    return space;
+}
 
 /// The next draw's textures, over the ones kept. 0: the same ones, 1: some changed, -1: one that only the whole way can bind (why)
 /// (what is kept is right for the handles kept with it all the same)
@@ -482,7 +697,7 @@ int run_textures(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Draw
             if (!b.c2) run_through(s, b, r, i);
             continue;
         }
-        if (!asked && (!h || !was || run_answer(known, h) != run_answer(known, was)) && !(asked = run_holds(s, r))) return why = kRunAnswer, -1;
+        if (!asked && (!h || !was || run_answer(known, h) != run_answer(known, was)) && !(asked = run_holds(s, r, r.registered))) return why = kRunAnswer, -1;
         if (b.nothing) {   // (nothing is bound for it, but the program's variant was picked by what it says)
             r.handle[i] = h;
             if (!b.c2) run_through(s, b, r, i);
@@ -630,6 +845,8 @@ struct RunCheck {
     uint8_t push[kPushSize];
     LastVb vb;
     DynState dyn;
+    const RunShape* shape;
+    alignas(32) uint8_t table[RunShape::kTables][RunTable::kMost * 24];   // (its tables)
     RunCheck() {}   // (nothing else: it is made for every draw)
     void compare() const;
     ~RunCheck() { if (armed) [[unlikely]] compare(); }
@@ -664,8 +881,8 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
     }
     const DescTemplate* const dt = desc_template_for(p);
     const DescWriter& wr = dw();
-    uint16_t at[RunShape::kMost + 1];
-    if (!dt || !dt->set_tpl || dt->data_bytes != n * 24 || wr.prog != &p || wr.writes.size() > RunShape::kMost || pack_writes(wr, *dt, space, at) != n * 24) return nullptr;
+    uint16_t at[RunShape::kMost + RunShape::kTables + 1];
+    if (!dt || !dt->set_tpl || dt->data_bytes != n * 24 || wr.prog != &p || wr.writes.size() > RunShape::kMost + RunShape::kTables || pack_writes(wr, *dt, space, at) != n * 24) return nullptr;
     return space;
 }
 [[gnu::noinline, gnu::cold]] void RunCheck::compare() const {
@@ -678,8 +895,8 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
     }
     const Pass& ps = pass();
     const CmdBound& cb = bound();
-    alignas(32) uint8_t space[RunShape::kMost * 24];
-    const uint8_t* const whole = what ? nullptr : run_whole_packed(*p, n, space);
+    alignas(32) uint8_t space[RunShape::kUnits * 24];
+    const uint8_t* const whole = what ? nullptr : run_whole_packed(*p, shape->units, space);
     uint32_t at = 0;
     char where[2][96] = {"", ""};
     if (what) {
@@ -693,13 +910,17 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
         what = "its indices";
         run_where(ib.buffer, ib.offset, ib_bytes, where[0]), run_where((VkBuffer)(uintptr_t)cb.ib.buffer, 0, 0, where[1]);
     }
+    for (uint32_t j = 0; j < shape->tables && !what; j++)
+        for (uint32_t k = 0, from = shape->table[j].before + (j ? shape->table[0].tex->count : 0); k < shape->table[j].tex->count && !what; k++)
+            if (std::memcmp(table[j] + k * 24, whole + (from + k) * 24, 20)) what = "a table's texture", at = k;
     for (uint32_t i = 0; i < n && !what; i++) {
+        const uint32_t u = shape->unit(i);
         if (textures >> i & 1) {   // (a sampler, a view, a layout, and four bytes of nothing)
-            if (std::memcmp(packed + i * 24, whole + i * 24, 20)) what = "a texture", at = i;
+            if (std::memcmp(packed + i * 24, whole + u * 24, 20)) what = "a texture", at = i;
             continue;
         }
         VkDescriptorBufferInfo a, b;
-        std::memcpy(&a, packed + i * 24, 24), std::memcpy(&b, whole + i * 24, 24);
+        std::memcpy(&a, packed + i * 24, 24), std::memcpy(&b, whole + u * 24, 24);
         if (!run_same_range(a.buffer, a.offset, a.range, b.buffer, b.offset, b.range)) {
             what = "a buffer", at = i;
             run_where(a.buffer, a.offset, a.range, where[0]), run_where(b.buffer, b.offset, b.range, where[1]);
@@ -765,8 +986,10 @@ bool run_send(VkCommandBuffer cmd, const DrawRun& r, Pushed& pd) {
     const VkDescriptorSet set = pool_set_take(p);
     pd.cmd = VK_NULL_HANDLE;   // (what was pushed is not known to stay)
     if (!set) return false;
-    cur->pool_sets++, cur->pool_descs[0] += r.shape->uniforms, cur->pool_descs[1] += r.shape->storages, cur->pool_descs[2] += r.n - r.shape->uniforms - r.shape->storages;
-    pool_set_send(cmd, p, set, r.tpl, r.packed, r.n * 24);
+    const RunShape& sh = *r.shape;
+    cur->pool_sets++, cur->pool_descs[0] += sh.uniforms, cur->pool_descs[1] += sh.storages, cur->pool_descs[2] += sh.units - sh.uniforms - sh.storages;
+    alignas(32) uint8_t space[RunShape::kUnits * 24];   // (not cleared: for a program with tables alone)
+    pool_set_send(cmd, p, set, r.tpl, run_units(r, space), sh.units * 24);
     pd.set_cmd = cmd, pd.set_layout = p.layout;
     return true;
 }
@@ -778,6 +1001,13 @@ inline bool run_bound(const DrawRun& r, VkCommandBuffer cmd, const CmdBound& cb,
 }
 /// Whether a draw of a way asks the pass for more than going on (draw_hazards): it reads what another wrote there, or writes what another read
 inline bool run_hazard(const DrawRun& r, const Pass& ps) { return (r.samples & ps.written & ~r.writes) || (r.writes & ps.sampled_targets); }
+/// What kind of draw a program's is. samples: which of its targets it reads
+inline RunKind run_kind(const Program& p, const RunShape& sh, uint16_t samples, int colours) {
+    return sh.tables ? kRunTabled : !p.push ? kRunSets : samples ? kRunReads : sh.follows ? kRunFollow : colours != 0 ? kRunColour : kRunDepth;
+}
+inline bool run_kind_on(RunKind kind, const RunShape& sh, uint16_t samples) {
+    return runs_on(kind) && (!samples || runs_on(kRunReads)) && (!sh.follows || runs_on(kRunFollow));
+}
 /// Whether some texture of its has no handle: any translation is right for that one, and the whole way may have another
 inline bool run_empty(const DrawRun& r) {
     for (uint64_t left = r.shape->textures; left; left &= left - 1)
@@ -841,8 +1071,8 @@ inline bool run_empty(const DrawRun& r) {
     if (samples & writes) return no(kRunFeedback);
     if (cached_targets.depth && depth_attachment_layout((samples & 1u << 8) != 0, (writes & 1u << 8) != 0, ps.depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) != ps.depth_layout)
         return no(kRunLayout);
-    const RunKind kind = !p.push ? kRunSets : samples ? kRunReads : sh.follows ? kRunFollow : cached_targets.n != 0 ? kRunColour : kRunDepth;
-    if (!runs_on(kind) || (samples && !runs_on(kRunReads)) || (sh.follows && !runs_on(kRunFollow))) return no(kRunCall);
+    const RunKind kind = run_kind(p, sh, samples, cached_targets.n);
+    if (!run_kind_on(kind, sh, samples)) return no(kRunCall);
     if (r.recording != bk.recording) {   // (the program's own words: one copy a recording; and what was copied for the game's buffers was copied into that one's streams)
         r.placed = r.noted = 0;
         run_gens_set(r, RunGens{~0ull, 0, 0, 0});
@@ -908,7 +1138,7 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
         if (!jumps) return run_no(bk, kRunKept);
         jump = true;
     }
-    const RunKind kind = g_co_tail ? kRunLate : renewed ? kRunAgain : jump ? kRunJump : r->kind;
+    const RunKind kind = g_co_tail ? kRunLate : r->kind == kRunTabled ? kRunTabled : renewed ? kRunAgain : jump ? kRunJump : r->kind;
     if (!runs_on(r->kind)) return run_no(bk, kRunCall);
     if (jump && run_hazard(*r, ps)) return run_no(bk, kRunHazard);
     RunShape& sh = *r->shape;
@@ -930,7 +1160,11 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     const RunGens gens = RunGens::now();
     ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     RunWhy unlike = kRunTexture;
-    const int images = !renewed && sh.textures && (sh.from_memory || std::memcmp(s.tex_gen, r->tex_gen, sizeof r->tex_gen)) ? run_textures(cmd, s, d, *r, gens == run_gens(*r), unlike) : 0;   // (its textures may be others)
+    int images = !renewed && sh.textures && (sh.from_memory || std::memcmp(s.tex_gen, r->tex_gen, sizeof r->tex_gen)) ? run_textures(cmd, s, d, *r, gens == run_gens(*r), unlike) : 0;   // (its textures may be others)
+    if (sh.tables && images >= 0) {   // (and its tables')
+        const int tables = run_draw_tables(cmd, s, *r, bk.pass, gens, unlike);
+        images = tables < 0 ? -1 : images | tables;
+    }
     const int buffers = images < 0 ? -1 : run_buffers(s, *r, gens);
     if (g_co_tail) run_gens_set(*r, RunGens{~0ull, 0, 0, 0});   // (nor does what is bound there stand for the next)
     ub_prog_key = 0;
@@ -939,7 +1173,8 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     if (d.indexed && !(ib = geometry_bind(d.ibuf, index_bytes))) return run_no(bk, kRunBuffer);
     uint32_t lo, hi;
     if (run_st.all_checked[kind] < 2000 || sh.checks < 16 || (++run_st.turn & run_st.one_in[kind]) == 0) [[unlikely]] {
-        std::memcpy(check.packed, r->packed, r->n * 24), check.vb = cb.vb;
+        std::memcpy(check.packed, r->packed, r->n * 24), check.vb = cb.vb, check.shape = &sh;
+        for (uint32_t j = 0; j < sh.tables; j++) std::memcpy(check.table[j], r->table[j]->packed, sh.table[j].tex->count * 24);
         run_vertices(s, bk, vb_stamp, check.vb, lo, hi);
         bk.vb_stamp = ~0ull;   // (they are bound by the whole way)
         check.n = r->n, check.textures = sh.textures, check.draws = ps.draws, check.which_pass = bk.pass, check.p = r->p, check.entry = entry;
@@ -1021,12 +1256,12 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
         bk.turn_to(cmd, st_passes, s.rt_serial, run_targets_key(s.rt));
     }
     if (ours && across && bk.used) bk.on = true;   // (those of the passes before)
-    const auto no = [&](RunWhy w) { run_st.why[w]++; };
     RunShape& sh = *run_shape(p);
+    const auto no = [&](RunWhy w) { run_st.why[w]++, sh.whole++, sh.whys[w == kRunSeldom ? why : w]++; };   // (by the program: what the short way said of it, where it is no longer asked each time)
     if (sh.never >= 0) return no((RunWhy)sh.never);
     if (g_co_tail && !runs_on(kRunLate)) return no(kRunTail);
-    const RunKind kind = !p.push ? kRunSets : samples ? kRunReads : sh.follows ? kRunFollow : at.n != 0 ? kRunColour : kRunDepth;
-    if (!runs_on(kind) || (samples && !runs_on(kRunReads)) || (sh.follows && !runs_on(kRunFollow)) || d.prim == NVN_DRAW_PRIMITIVE_QUADS || dump_on()) return no(kRunCall);
+    const RunKind kind = run_kind(p, sh, samples, at.n);
+    if (!run_kind_on(kind, sh, samples) || d.prim == NVN_DRAW_PRIMITIVE_QUADS || dump_on()) return no(sh.tables && !runs_on(kRunTabled) ? kRunTables : kRunCall);
     if (samples & writes) return no(kRunFeedback);
     if (!ours) return no(kRunKept);
     // (and the next like it asks nothing of the pass: draw_hazards has nothing to say then)
@@ -1038,7 +1273,7 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
     if (sh.begun >= 64 && sh.drawn < sh.begun / 8 && (++run_st.tries & 15)) return no(kRunSeldom);
     const CmdBound& cb = bound();
     const DescTemplate* const dt = desc_template_for(p);
-    if (!cb.vb_valid || !cb.dyn_valid || cb.pipeline != pipeline || !dt || !(p.push ? dt->push_tpl[0] : dt->set_tpl) || dt->data_bytes != sh.n * 24 || (p.push && pushed()[0].cmd != cmd)) return no(kRunKept);
+    if (!cb.vb_valid || !cb.dyn_valid || cb.pipeline != pipeline || !dt || !(p.push ? dt->push_tpl[0] : dt->set_tpl) || dt->data_bytes != sh.units * 24 || (p.push && pushed()[0].cmd != cmd)) return no(kRunKept);
     bool near = false;
     DrawRun* r = run_find(bk, s, d.prim, near);
     if (r && near) r = nullptr;
@@ -1051,8 +1286,8 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
         if (bk.used == bk.ways.size()) bk.ways.push_back(std::make_unique<DrawRun>());
         r = bk.ways[bk.used].get();   // (taken below, once it is whole)
     }
-    alignas(32) uint8_t space[RunShape::kMost * 24];
-    const uint8_t* const packed = run_whole_packed(p, sh.n, space);
+    alignas(32) uint8_t space[RunShape::kUnits * 24];
+    const uint8_t* const packed = run_whole_packed(p, sh.units, space);
     if (!packed) return no(kRunKept);
     r->registered = registrations_generation(), r->destroyed = texture_destroy_generation(), r->samplers = sampler_registrations_generation(), r->epoch = texture_epoch();
     r->pass = -1;   // (until it is whole)
@@ -1066,7 +1301,7 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
         if (!b.c2) run_through(s, b, *r, i);
         if (b.nothing) continue;   // (no texture there, whatever it says)
         VkDescriptorImageInfo t;
-        std::memcpy(&t, packed + i * 24, sizeof t);
+        std::memcpy(&t, packed + sh.unit(i) * 24, sizeof t);
         if (!handle) {   // (nothing bound: the stand-in, as for the next that has nothing there; another may have something)
             if (t.imageLayout == VK_IMAGE_LAYOUT_GENERAL) r->movable |= 1ull << i;
             continue;
@@ -1075,6 +1310,12 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
         const auto k = tex_desc_memo::peek(tex_desc_memo_tls(), handle, vt, b.tex->is_depth, defer, r->destroyed, tex_desc_exact_stale, dummies.view[(int)vt], texture_still_resolved, texture_slot_version);
         good = k.hit && !k.nonzero_dummy && k.img.imageView == t.imageView && k.img.sampler == t.sampler && k.img.imageLayout == t.imageLayout;   // (else not what was bound a moment ago)
         if (good && !run_target_bits(k.tex)) r->movable |= 1ull << i;
+    }
+    for (uint32_t j = 0, from = 0; j < sh.tables && good; j++) {   // (a table is what the whole way has just bound, or this draw is not kept)
+        RunTable* const t = run_table_now(s, sh.table[j], p.key, RunGens::now(), !g_co_tail);
+        good = run_table_ready(cmd, *t, st_passes);
+        for (uint32_t k = 0, at = sh.table[j].before + from; k < t->count && good; k++) good = !std::memcmp(t->packed + k * 24, packed + (at + k) * 24, 20);
+        r->table[j] = t, r->table_version[j] = t->version, r->table_first[j] = t->first, from += t->count;
     }
     if (!good) {
         return no(kRunTexture);   // (one that is known is to be renewed: its pass)
@@ -1087,7 +1328,9 @@ void draw_run_begin(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, P
     std::memcpy(r->tex_gen, s.tex_gen, sizeof r->tex_gen);
     const uint8_t* const state = reinterpret_cast<const uint8_t*>(&s);
     std::memcpy(r->state1, state + DrawRun::kAt1, sizeof r->state1), std::memcpy(r->state2, state + DrawRun::kAt2, sizeof r->state2);
-    std::memcpy(r->packed, packed, sh.n * 24);
+    if (!sh.tables) std::memcpy(r->packed, packed, sh.n * 24);
+    else
+        for (uint32_t i = 0; i < sh.n; i++) std::memcpy(r->packed + i * 24, packed + sh.unit(i) * 24, 24);
     if (!known) {
         bk.take(s.prog.serial, d.prim);
         run_st.kept++;
@@ -1104,7 +1347,7 @@ void draw_run_bound(uint64_t serial) {
 }
 void draw_runs_log(double frames) {
     if (frames <= 0 || !run_st.whole) return;
-    static const char* const what[kRunKinds] = {"with a depth target alone", "with colour targets", "of programs that follow pointers", "with sets", "that read a target of theirs", "back to one kept", "back to one of an earlier pass", "in the frame's tail"};
+    static const char* const what[kRunKinds] = {"with a depth target alone", "with colour targets", "of programs that follow pointers", "with sets", "that read a target of theirs", "back to one kept", "back to one of an earlier pass", "in the frame's tail", "with tables of textures"};
     int64_t all = 0;
     char line[1000];
     int k = 0;
@@ -1123,6 +1366,31 @@ void draw_runs_log(double frames) {
     logf("vk: draws in a row, why each of the others went the whole way, a frame:%s", k ? line : " nothing");
     logf("vk: draws in a row, a frame: %.0f ways of drawing kept (%u by now), %.0f of an earlier pass made right for theirs, %.0f draws with other textures, %.0f in another state; handles in the game's memory: %.0f read, %.0f as they were", run_st.kept / frames,
          run_book().used, run_st.renewed / frames, run_st.moved / frames, run_st.restated / frames, run_st.read / frames, run_st.unread / frames);
+    if (run_st.tables) logf("vk: draws in a row, tables of textures, a frame: %.0f, for %.1f of them their program was run, %.1f times their textures looked up; %zu tables kept",
+                            run_st.tables / frames, run_st.tables_asked / frames, run_st.tables_ready / frames, run_tables().all.size());
+    // (v1.4.5) and by the program: the ones with the most draws the whole way, and what for
+    RunShape* most[8] = {};
+    for (RunShape& sh : run_shapes_store()) {
+        if (!sh.whole) continue;
+        RunShape* it = &sh;
+        for (RunShape*& m : most)
+            if (it && (!m || it->whole > m->whole)) std::swap(it, m);
+    }
+    k = 0, line[0] = 0;
+    for (const RunShape* m : most) {
+        if (!m || k >= (int)sizeof line - 200) break;
+        int first = 0, second = -1;
+        for (int w = 1; w < kRunWhys; w++)
+            if (m->whys[w] > m->whys[first]) first = w;
+        for (int w = 0; w < kRunWhys; w++)
+            if (w != first && m->whys[w] && (second < 0 || m->whys[w] > m->whys[second])) second = w;
+        k += snprintf(line + k, sizeof line - (size_t)k, "%s %016llx %.1f (%s %.1f", k ? ";" : "", (unsigned long long)m->key, m->whole / frames, kRunWhy[first], m->whys[first] / frames);
+        if (second >= 0) k += snprintf(line + k, sizeof line - (size_t)k, ", %s %.1f", kRunWhy[second], m->whys[second] / frames);
+        k += snprintf(line + k, sizeof line - (size_t)k, ")");
+    }
+    if (k) logf("vk: draws in a row, the programs that went the whole way most, a frame:%s", line);
+    for (RunShape& sh : run_shapes_store()) sh.whole = 0, std::memset(sh.whys, 0, sizeof sh.whys);
+    run_st.tables = run_st.tables_asked = run_st.tables_ready = 0;
     std::memset(run_st.why, 0, sizeof run_st.why);
     run_st.moved = run_st.restated = run_st.renewed = run_st.whole = run_st.kept = run_st.read = run_st.unread = 0;
 }
