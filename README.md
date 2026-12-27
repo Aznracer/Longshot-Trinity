@@ -90,7 +90,7 @@ Remote Play on a 1080p one.
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
 | v1.4.3 (a test, not released) | | not measured yet | |
-| v1.4.2 (a test, not released) | | not measured yet | |
+| v1.4.2 (a test, not released) | 58 fps on average, 51 to 60 | 57.5 fps on average over all places, 53 to 54 at the Kokiri entrance, the heaviest view (49 to 51 in v1.3.3) | Remote Play: 1440p output, 1080p display |
 | v1.4.1 (a test, not released) | | never ran: it did not build | |
 | v1.4.0 (a test, not released) | | never ran: it did not build | |
 | v1.3.3 (a test, not released) | 58 fps on average, 50 to 55 where the most is in view | 57 fps on average, at 55 or more for 80% of the time, over the same places as v1.3.1; 49 to 51 at the entrance of Kokiri Forest | Remote Play: 1440p output, 1080p display |
