@@ -46,6 +46,8 @@ int main() {
     CHECK(!g.frame(32 * ms, 900) && !g.frame(500 * ms, 7) && g.all == 0);          // (short; of a black screen)
     for (int i = 0; i < 3; i++) CHECK(g.frame(33 * ms, 900));
     CHECK(!g.frame(33 * ms, 900) && g.all == 4 && g.said == 3);
+    Lates t;
+    CHECK(!t.frame(20 * ms, 900) && t.frame(21 * ms, 900) && t.frame(32 * ms, 900) && !t.frame(33 * ms, 900) && !t.frame(25 * ms, 7));   // (late by a refresh; the long ones have lines of their own)
     puts("OK");
 }
 """

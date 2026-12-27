@@ -12,11 +12,7 @@ namespace mkwvk {
 // (out of the box every feature is off: what the game does on its own. The ini beside the executable keeps a player's choices)
 struct Options {
     // made frames: 0 off, 1 Auto (to the display's refresh), or 2 to 8 times the game's frames
-#ifdef __PROSPERO__   // (the console's out of the box: 2x, the game at 26-40 fps there. host/hos_main.c)
-    int framegen = 2;
-#else
-    int framegen = 0;
-#endif
+    int framegen = 0;     // (Longshot Trinity v1.0.0) off on the console too, which had 2x while the game ran at 26 to 40 fps there: a player turns it on
 #ifdef __PROSPERO__
     int framegen_by = 3;  // (fg_by::kDefault: PS5_MihawkGen's network)
 #else

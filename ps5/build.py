@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "ps5", "pylib"))
 # (the lift's work folder: longshot-builder image, then dev lift --memory-base 0x1000000000 --dirty-pages 16777216)
 WORK = os.environ.get("OOT_WORK", os.path.join(ROOT, "work", "lift"))
 import logo_rgba  # noqa: E402
+import start_art  # noqa: E402
 import ui_fonts   # noqa: E402  (the overlays' bundled fonts, compiled in)
 import version   # noqa: E402
 import translator_files   # noqa: E402  (what the shader caches are good for)
@@ -286,7 +287,7 @@ def jobs_for(gen_dir):
     out.append((os.path.join(gen_dir, "ui_fonts.cpp"), os.path.join(OUT, "obj", "vk_ui_fonts.o"), COMMON + ["-O0", "-w"], ""))
     # (the start-up screen's logo, gen/longshot_logo.h, is in vk_imgui.cpp's key: a new picture compiles it again)
     logo_h = os.path.join(gen_dir, "longshot_logo.h")
-    logo_digest = hashlib.sha1(open(logo_h, "rb").read()).hexdigest() if os.path.exists(logo_h) else ""
+    logo_digest = "".join(hashlib.sha1(open(h, "rb").read()).hexdigest() for h in (logo_h, os.path.join(gen_dir, "trinity_start_art.h")) if os.path.exists(h))
     # (the files that draw with Dear ImGui, as nx2/build.py's imgui_users; the crash window is not built here)
     IMGUI_USERS = ("vk_imgui.cpp", "vk_menu.cpp", "reshade.cpp")
     for s in vk_sources():
@@ -382,6 +383,7 @@ def main():
     gen_dir = os.path.join(OUT, "gen")
     # (the start-up screen shows the title's console icon, the one on the home screen, not the PC build's logo)
     logo_rgba.write(os.path.join(gen_dir, "longshot_logo.h"), os.path.join(ROOT, "ps5", "sce_sys", "icon0.png"))
+    start_art.write(os.path.join(gen_dir, "trinity_start_art.h"))   # (and the picture behind it, the title's background)
     ui_fonts.write(os.path.join(gen_dir, "ui_fonts.cpp"))
     jobs = jobs_for(gen_dir)
     if a.kit:

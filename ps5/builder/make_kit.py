@@ -183,6 +183,8 @@ printf '%s\0' "${radv_link_inputs[@]}"
     for n in os.listdir(os.path.join(ROOT, "ps5", "sce_sys")):
         copy(os.path.join(ROOT, "ps5", "sce_sys", n), os.path.join(kit, "title", "sce_sys", n))
     copy(os.path.join(vulkan, "runtime", "libc.prx"), os.path.join(kit, "title", "sce_module", "libc.prx"))
+    for n in ("longshot_env.txt", "longshot_env_remote.txt"):   # (v1.0.0: a PS5 Pro's folder has the settings Trinity is played with, pipeline.py)
+        copy(os.path.join(ROOT, "ps5", "settings", n), os.path.join(kit, "settings", n))
     if b.HAS_MIHAWKGEN:
         copy(b.MIHAWKGEN_NETWORK, os.path.join(kit, "title", "framegen", "network.fgw"))
 

@@ -35,7 +35,7 @@ EXE = ".exe" if os.name == "nt" else ""
 # value asks for its High CPU Frequency mode and its larger memory (13,232 MiB of direct memory); the base value starts the
 # title as a base-generation process (12,016 MiB), on a Pro too, where it was measured: Kokiri Forest plays with 1.9 GB free
 # at the least, against the Pro mode's 3.2 GB. With that much less room the base profile keeps PS5_Hookshot's 512-texel
-# textures (the Pro's 1024 take 135 MB more in the forest). The switches go in longshot_env.txt in the title folder, which
+# textures; the Pro's settings are ps5/settings' own. The switches go in longshot_env.txt in the title folder, which
 # the title reads at its start (host/hos_main.c); a line the player adds there afterwards is theirs.
 MODELS = {
     "base": {
@@ -58,19 +58,7 @@ MODELS = {
     "pro": {
         "name": "PS5 Pro",
         "attribute3": 0x8540040,
-        "env": {
-            "RX_VK_COMPILE_SHADERS": "most",
-            "RX_VK_TEX_MAX_DIM": "1024",
-            "RX_VK_TEX_SKIP_MB": "64",
-            "RX_VK_WB_MAX_KB": "1024",
-            "HOS_PS5_ZERO_FIRST": "1",
-            "RX_VK_IMPORT_CHUNK_MB": "4",
-            "RX_VK_IMPORT_SPAN_MB": "16",
-            "RX_VK_EXACT_STALE": "1",
-            "HOS_PS5_RENDER_MB": "3584",
-            "HOS_PS5_TEX_RESERVE_MB": "1600",
-            "RX_VK_EVICT_MIN_UNUSED": "60",
-        },
+        "settings": ("longshot_env.txt", "longshot_env_remote.txt"),   # (v1.0.0: ps5/settings, what Trinity is played and measured with; 1024 texels at 1080p before)
     },
 }
 STEPS = ["Reading the game's program", "Translating it", "Compiling for the console", "Linking", "Making the title folder",
@@ -427,6 +415,22 @@ def link(kit, info, work, objects, lld, nm):
     return elf
 
 
+def settings(kit, app, profile):
+    """The title folder's longshot_env.txt: the kit's own files for a PS5 Pro, the model's few lines for a base PS5. Its lines"""
+    for n in profile.get("settings", ()):
+        shutil.copyfile(os.path.join(kit, "settings", n), os.path.join(app, n))
+    if "settings" in profile:
+        with open(os.path.join(app, "longshot_env.txt"), encoding="utf-8") as f:
+            return dict(l.strip().split("=", 1) for l in f if "=" in l and not l.startswith("#"))
+    if os.path.exists(os.path.join(app, "longshot_env_remote.txt")):   # (of a Pro's build in the same folder before)
+        os.remove(os.path.join(app, "longshot_env_remote.txt"))
+    with open(os.path.join(app, "longshot_env.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# Longshot on the PS5: the switches of the profile this folder was built for (%s).\n"
+                "# NAME=VALUE lines; a line starting with # is a note.\n" % profile["name"])
+        f.write("".join("%s=%s\n" % kv for kv in sorted(profile["env"].items())))
+    return profile["env"]
+
+
 def title(kit, info, work, elf, native, out, model):
     step(5)
     app = os.path.join(out, info["title_id"])
@@ -452,12 +456,8 @@ def title(kit, info, work, elf, native, out, model):
     j["attribute3"] = profile["attribute3"]
     with open(param, "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(j, indent=2) + "\n")
-    with open(os.path.join(app, "longshot_env.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("# Longshot on the PS5: the switches of the profile this folder was built for (%s).\n"
-                "# NAME=VALUE lines; a line starting with # is a note.\n" % profile["name"])
-        f.write("".join("%s=%s\n" % kv for kv in sorted(profile["env"].items())))
-    say("profile: %s (attribute3 %#x%s)" % (profile["name"], profile["attribute3"],
-                                           "".join("; %s=%s" % kv for kv in sorted(profile["env"].items()))))
+    env = settings(kit, app, profile)
+    say("profile: %s (attribute3 %#x%s)" % (profile["name"], profile["attribute3"], "".join("; %s=%s" % kv for kv in sorted(env.items()))))
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(app) for f in fs)
     say("title: %s (%d MB)" % (app, size >> 20))
     return app
@@ -472,6 +472,9 @@ def check(a):
     missing = [n for n in info["objects"] if not os.path.exists(os.path.join(kit, "obj", n))]
     if missing:
         raise Stop("the kit lacks %d of its objects (%s)" % (len(missing), missing[0]))
+    for n in MODELS["pro"]["settings"]:
+        if not os.path.exists(os.path.join(kit, "settings", n)):
+            raise Stop("the kit lacks the PS5 Pro's settings (settings/%s)" % n)
     builder, clang, lld, nm, native = (find_tool(n, kit, a.tools) for n in
                                        ("longshot-builder", "clang", "ld.lld", "llvm-nm", "ps5-native-tool"))
     for tool, args in ((clang, ["--version"]), (lld, ["--version"]), (nm, ["--version"])):

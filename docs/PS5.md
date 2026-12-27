@@ -127,6 +127,17 @@ A fault nothing handles is written to the klog at once (`[ps5] unhandled signal`
 the addresses on the stack. The console may let the title go on after it, into the same fault again: the third time the thread stands still and the title closes itself
 (`host/posix/win32_posix.c` `fault_again`). `ps5/tools/trinity_run.py --sum <klog>` names the places by the build's link map.
 
+## The log's own cost
+
+A line goes into a queue in memory, and one thread of its own writes the queue to the console (`host/ps5/klog_queue.c`): the thread that says something never waits for the klog. What the
+renderer reports every 600 frames is dealt out over several of them. The status line says what the log cost the drawing thread, at most in a frame and in all.
+
+## The start-up screen
+
+Its first frame is the picture the console shows while it launches the title (`ps5/sce_sys/pic1.dds`), so nothing jumps; the knot and the words then move up and the bar comes in
+(`gpu/vk/start_screen.h`). `ps5/tools/start_art.py` cuts them out of that picture into `ps5/art/start_art.rgba.zst`: run it again after a new `pic1.dds`. The
+memory it takes, 7 MB, goes back once the game is on the screen.
+
 ## Finding a fault against the PC
 
 The same lift builds for the PC (`RX_CPM=.local/ps5-deps/cpm OOT_WORK=work/lift python -I nx2/build.py --standalone`), and

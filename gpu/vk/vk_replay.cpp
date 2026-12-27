@@ -6173,8 +6173,12 @@ void log_frame_stats() {
     pipeline_area_present();   // (grapnel, PR1: an area entered, and the let-go pipelines the GPU is done with destroyed)
     made_ring[presents % 32] = texture_made();
     made_ring_present = presents;
-    if (presents % 600 == 0) programs_census_log("play");
+    if (presents % 600 == 40) {   // (not in the frame of the lines below: 6,500 loads' times are sorted for it)
+        const ReportTime timed_report;
+        programs_census_log("play");
+    }
     if (++fps_n == 120) {
+        const ReportTime timed_report;
         const auto now = std::chrono::steady_clock::now();
         const double secs = std::chrono::duration<double>(now - fps_t).count();
         int64_t d = 0, sk = 0, di = 0, pl = 0, tr = 0, fl = 0, passes = 0, mesh = 0, up = 0, astc = 0, upb = 0;
@@ -6421,6 +6425,7 @@ void play_cores_tick(int64_t took_ns, int64_t draws) {
 void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
     static frame_notes::Loads loads;
     static frame_notes::Longs longs(400);
+    static frame_notes::Lates lates;
     static int64_t first_at = 0, l_prof[PROF_COUNT] = {}, l_wait = 0, l_main[3] = {}, l_loads = 0, l_uploads = 0, l_bytes = 0, l_imports = 0, l_import_ns = 0;
     if (!first_at) first_at = now_ns;
     int64_t prof[PROF_COUNT], main[3] = {}, up = 0, astc = 0, bytes = 0;
@@ -6446,6 +6451,20 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
              "memory %.0f, %lld imports of the game's memory %.0f), the GPU waited for %.0f; the game's main thread: %.0f on a core, %.0f waiting for one, %.0f blocked",
              took_ns / 1e6, at, (long long)draws, ms(PROF_SUBMIT) + ms(PROF_PRESENT), ms(PROF_PROGRAM), (long long)(read - l_loads), ms(PROF_PIPE), (long long)(up - l_uploads),
              (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (long long)(imports - l_imports), (import_ns - l_import_ns) / 1e6, (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
+    }
+    if (lates.frame(took_ns, draws)) {
+        lates.n++, lates.took += took_ns, lates.render += prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT];
+        lates.uploads += prof[PROF_UPLOAD] - l_prof[PROF_UPLOAD], lates.programs += prof[PROF_PROGRAM] - l_prof[PROF_PROGRAM] + prof[PROF_PIPE] - l_prof[PROF_PIPE];
+        lates.main_ran += main[2] - l_main[2], lates.main_blocked += main[1] - l_main[1], lates.bytes += bytes - l_bytes;
+    }
+    if (static int64_t since = 0; ++since >= 600) {
+        if (lates.n) {
+            const double k = 1e6 * (double)lates.n;
+            logf("vk: late frames: %lld of 600, %.1f ms on average; in each: the render thread %.1f ms of work (uploads %.1f for %.1f MB, programs and pipelines %.1f), "
+                 "the game's main thread %.1f on a core, %.1f blocked", (long long)lates.n, (double)lates.took / k, (double)lates.render / k, (double)lates.uploads / k,
+                 (double)lates.bytes / 1048576.0 / (double)lates.n, (double)lates.programs / k, (double)lates.main_ran / k, (double)lates.main_blocked / k);
+        }
+        since = 0, lates = {};
     }
 #ifdef __PROSPERO__
     hos_ps5_frame_draws(gprof_on() ? 0 : (int)draws);   // (HOS_PS5_SAMPLE: the profiler's sign of a heavy view, and of the thread that prepares it; not while the passes are timed)
@@ -6570,6 +6589,8 @@ void status_tick() {
         std::memcpy(l_prof, prof_ns, sizeof l_prof);
     }
     last_ns = now_ns;
+    static int64_t l_report = 0, report_most = 0, report_all = 0;   // (this thread's time for the log)
+    report_most = std::max(report_most, ReportTime::spent - l_report), report_all += ReportTime::spent - l_report, l_report = ReportTime::spent;
     if (++frames % sl::kCheckEvery) return;
     uint64_t used = 0, allowed = 0;
     const bool known = vram_usage_now(&used, &allowed);
@@ -6591,8 +6612,8 @@ void status_tick() {
     if (!line) return;
     char v[128];
     sl::vram_text(v, sizeof v, used, allowed, known);
-    logf("vk: status: %d frames, the slowest %.1f ms; %s%s", sl::kEvery, slowest_ns / 1e6, v, dlss);
-    slowest_ns = 0;
+    logf("vk: status: %d frames, the slowest %.1f ms; %s%s; the log's own work on this thread %.2f ms at most in a frame, %.1f ms in all", sl::kEvery, slowest_ns / 1e6, v, dlss, report_most / 1e6, report_all / 1e6);
+    slowest_ns = report_most = report_all = 0;
 }
 
 // (RX_VK_FRAME_LOG=<file>: one CSV line a present: frame, seconds since the first, frame time in ms. Frame pacing on the

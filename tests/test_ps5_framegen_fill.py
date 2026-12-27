@@ -1,4 +1,4 @@
-"""On the console the Frame generation row's Auto can be had, and 2x is the row's default, not a variable set at every start.
+"""On the console the Frame generation row is off at first (v1.0.0) and Auto can be had: the row is the player's, not a variable set at every start.
 
 host/hos_main.c set RX_VK_FRAMEGEN_MULT=2 among the console's defaults, and vk_menu.cpp read that variable as an override
 of the options file with 2 as its least: the row went back to 2x at every start, and Auto (a frame for each of the display's
@@ -18,12 +18,14 @@ def main():
     # (the row's own texts are in its module since the menu was split: gpu/vk/menu/framegen.cpp)
     row = (ROOT / "gpu" / "vk" / "menu" / "framegen.cpp").read_text(encoding="utf-8")
     header = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
-    console = re.search(r"#ifdef __PROSPERO__[^\n]*\n\s*int framegen = (\d+);\n#else\n\s*int framegen = (\d+);\n#endif", header)
+    default = re.findall(r"\n\s*int framegen = (\d+);", header)
+    shipped = "".join((ROOT / "ps5" / "settings" / n).read_text(encoding="utf-8") for n in ("longshot_env.txt", "longshot_env_remote.txt"))
     saved = re.search(r'fprintf\(f, "options_version=(\d+)\\n"\);', menu[menu.index("void save() {"):])
     checks = [
         ('{"RX_VK_FRAMEGEN_MULT", "2"}' not in host, "the console still sets RX_VK_FRAMEGEN_MULT=2 at every start"),
-        (bool(console) and console.group(1) == "2" and console.group(2) == "0",
-         "2x is not the Frame generation row's default on the console (and Off elsewhere)"),
+        (default == ["0"], "Frame generation is not off at first, on the console and elsewhere"),
+        (not re.search(r"^\s*RX_VK_(FRAMEGEN|HDR)", shipped, re.M), "ps5/settings holds the Frame generation or HDR rows: a line there goes over the menu at every start"),
+        (re.search(r"^RX_VK_AUTO_PRESET=0$", shipped, re.M), "a first start with ps5/settings chooses an upscaler and a resolution of its own"),
         ('getenv("RX_VK_FRAMEGEN_MULT")) env_override(&opts.framegen, std::min(std::max(atoi(e), 1), 8))' in menu,
          "RX_VK_FRAMEGEN_MULT=1 is not Auto"),
         (bool(saved) and int(saved.group(1)) >= 7, "save() writes an options_version below 7"),
@@ -35,7 +37,7 @@ def main():
     bad = [why for ok, why in checks if not ok]
     if bad:
         raise SystemExit("FAIL: " + "; ".join(bad))
-    print("PASS: the console's Frame generation: Auto can be had, 2x is the row's default, older files keep 2x")
+    print("PASS: the console's Frame generation: off at first, Auto can be had, older files keep their 2x")
 
 
 if __name__ == "__main__":

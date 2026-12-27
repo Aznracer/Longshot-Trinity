@@ -1619,7 +1619,7 @@ int main(int argc, char **argv) {
            interpolation is off (RX_VK_FSR_FG=1 puts it back where RX_VK_MIHAWKGEN=0 leaves the frame to it). */
         static const char *const defaults[][2] = {
             {"RX_VK_TEX_MAX_DIM", "1024"}, {"RX_VK_TEX_SKIP_MB", "16"}, {"RX_VK_ASTC_BC_ALL", "1"},
-            /* (frame generation's 2x is the menu row's default on the console, gpu/vk/vk_menu.h: set here it was forced
+            /* (frame generation is the menu row's alone, off at first since v1.0.0, gpu/vk/vk_menu.h: 2x set here was forced
                at every start, over the player's choice in the menu and over Auto) */
             {"RX_VK_ASTC_BC_MB", "0"}, {"RX_VK_PACE", "1"},
             {"RX_VK_FSR_FG", "0"},

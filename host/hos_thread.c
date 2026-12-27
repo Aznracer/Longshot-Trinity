@@ -434,6 +434,10 @@ static void hos_vlog(int level, const char *fmt, va_list ap) {
         hos_control_log(line);
     }
     if (log_queue(line)) return;
+#ifdef __PROSPERO__   /* (host/ps5/klog_queue.c: into what klog is fed from, not a write to a pipe for each line) */
+    int hos_ps5_klog_line(const char *p, size_t n);
+    if (hos_ps5_klog_line(line, strlen(line))) return log_tee_write(line, strlen(line));
+#endif
     fputs(line, stderr);
     fflush(stderr);
     log_tee_write(line, strlen(line));

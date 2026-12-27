@@ -28,37 +28,38 @@ ABOUT = {
     7: "It uses every core and can take a while.",
 }
 
+# (the colours of the title's own picture: near black with red in it, cream for the words, the knot's red for what is lit)
 STYLE = """
-QWidget { background-color: #0D1117; color: #E6EDF3; font-size: 13px; }
-QFrame#Card { background-color: #161B22; border: 1px solid #30363D; border-radius: 10px; }
+QWidget { background-color: #100608; color: #F3E9E2; font-size: 13px; }
+QFrame#Card { background-color: #1A0A0D; border: 1px solid #421D23; border-radius: 10px; }
 QLabel { background: transparent; }
 QCheckBox { background: transparent; spacing: 8px; }
-QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #6E7681; border-radius: 4px; background-color: #0D1117; }
-QCheckBox::indicator:checked { background-color: #1F6FEB; border-color: #1F6FEB; }
-QCheckBox::indicator:disabled { border-color: #30363D; }
-QCheckBox:disabled { color: #6E7681; }
-QLabel#FieldLabel { color: #C9D1D9; font-weight: 600; }
-QLabel#SubTitle { color: #8B949E; font-size: 12px; }
-QLabel#Badge { background-color: #1F3A5F; color: #58A6FF; border: 1px solid #388BFD; border-radius: 6px; padding: 3px 8px; font-weight: bold; font-size: 11px; }
-QLineEdit, QComboBox, QSpinBox { background-color: #0D1117; color: #F0F6FC; border: 1px solid #30363D; border-radius: 6px; padding: 5px 10px; min-height: 24px; selection-background-color: #0070D1; }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid #388BFD; }
-QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background-color: #161B22; color: #6E7681; }
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #8C706E; border-radius: 4px; background-color: #100608; }
+QCheckBox::indicator:checked { background-color: #D81F2C; border-color: #D81F2C; }
+QCheckBox::indicator:disabled { border-color: #421D23; }
+QCheckBox:disabled { color: #8C706E; }
+QLabel#FieldLabel { color: #DCCBC5; font-weight: 600; }
+QLabel#SubTitle { color: #AE9491; font-size: 12px; }
+QLabel#Badge { background-color: #3A0E14; color: #FF8A84; border: 1px solid #EE3B42; border-radius: 6px; padding: 3px 8px; font-weight: bold; font-size: 11px; }
+QLineEdit, QComboBox, QSpinBox { background-color: #100608; color: #FBF3EE; border: 1px solid #421D23; border-radius: 6px; padding: 5px 10px; min-height: 24px; selection-background-color: #C41A26; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid #EE3B42; }
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { background-color: #1A0A0D; color: #8C706E; }
 QComboBox::drop-down { border: none; width: 24px; }
-QComboBox QAbstractItemView { background-color: #161B22; color: #F0F6FC; border: 1px solid #30363D; selection-background-color: #0070D1; }
-QPushButton { background-color: #21262D; color: #E6EDF3; border: 1px solid #30363D; border-radius: 6px; padding: 6px 14px; min-height: 24px; font-weight: 600; }
-QPushButton:hover { background-color: #30363D; border-color: #8B949E; }
-QPushButton:disabled { background-color: #161B22; color: #484F58; border-color: #21262D; }
-QPushButton#PrimaryBtn { background-color: #0070D1; color: #FFFFFF; border: 1px solid #1A85E8; padding: 7px 22px; }
-QPushButton#PrimaryBtn:hover { background-color: #1A85E8; }
-QPushButton#StopBtn { background-color: #DA3633; color: #FFFFFF; border: 1px solid #F85149; padding: 7px 22px; }
-QPushButton#StopBtn:hover { background-color: #F85149; }
+QComboBox QAbstractItemView { background-color: #1A0A0D; color: #FBF3EE; border: 1px solid #421D23; selection-background-color: #C41A26; }
+QPushButton { background-color: #2A1216; color: #F3E9E2; border: 1px solid #421D23; border-radius: 6px; padding: 6px 14px; min-height: 24px; font-weight: 600; }
+QPushButton:hover { background-color: #421D23; border-color: #AE9491; }
+QPushButton:disabled { background-color: #1A0A0D; color: #624746; border-color: #2A1216; }
+QPushButton#PrimaryBtn { background-color: #C41A26; color: #FFFFFF; border: 1px solid #EE3B42; padding: 7px 22px; }
+QPushButton#PrimaryBtn:hover { background-color: #EE3B42; }
+QPushButton#StopBtn { background-color: #2A1216; color: #FFB4AE; border: 1px solid #7A2A30; padding: 7px 22px; }
+QPushButton#StopBtn:hover { background-color: #4A1A20; }
 QPushButton#SendBtn { background-color: #238636; color: #FFFFFF; border: 1px solid #2EA043; }
 QPushButton#SendBtn:hover { background-color: #2EA043; }
-QPushButton#SendBtn:disabled { background-color: #161B22; color: #484F58; border-color: #21262D; }
-QProgressBar { background-color: #0D1117; border: 1px solid #30363D; border-radius: 6px; height: 12px; text-align: center; color: transparent; }
-QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0070D1, stop:1 #00D2FF); border-radius: 5px; }
-QPlainTextEdit { background-color: #090C10; color: #C9D1D9; border: 1px solid #30363D; border-radius: 6px; padding: 6px; }
-QCheckBox { color: #C9D1D9; spacing: 8px; }
+QPushButton#SendBtn:disabled { background-color: #1A0A0D; color: #624746; border-color: #2A1216; }
+QProgressBar { background-color: #100608; border: 1px solid #421D23; border-radius: 6px; height: 12px; text-align: center; color: transparent; }
+QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8E0F1A, stop:0.75 #E8242F, stop:1 #FF6A62); border-radius: 5px; }
+QPlainTextEdit { background-color: #0A0304; color: #DCCBC5; border: 1px solid #421D23; border-radius: 6px; padding: 6px; }
+QCheckBox { color: #DCCBC5; spacing: 8px; }
 """
 
 
@@ -128,7 +129,7 @@ class Sender(QThread):
             title = os.path.basename(self.folder.rstrip("/\\"))
             ftp = saves.console.connect(self.host, self.port, self.said.emit)
             saves.console.send_folder(ftp, self.folder, "/data/homebrew/" + title, ("eboot.bin", "sce_sys/param.json"),
-                                      ("longshot_env.txt",),   # (the player's settings: the builder's are a first start's)
+                                      ("longshot_env.txt", "longshot_env_remote.txt"),   # (the player's settings: the builder's are a first start's)
                                       lambda sent, total: self.progress.emit(sent >> 10, max(1, total >> 10)), self.said.emit)
             saves.console.close(ftp)
             self.ended.emit("")
@@ -317,7 +318,7 @@ class Window(QWidget):
         steps_box.addWidget(self.bar)
 
         self.status = QLabel("Ready — choose your .nup file and console profile, then press Build Title.")
-        self.status.setStyleSheet("color: #58A6FF; font-weight: 600;")
+        self.status.setStyleSheet("color: #F3C6BE; font-weight: 600;")
         self.status.setWordWrap(True)
         steps_box.addWidget(self.status)
 
@@ -413,12 +414,12 @@ class Window(QWidget):
         for i, l in enumerate(self.steps, 1):
             name = (STEPS + [PREPARE_STEP])[i - 1]
             if done or i < current:
-                l.setText("<span style='color:#3FB950; font-weight:bold'>✓</span> <span style='color:#E6EDF3'>%s</span>" % name)
+                l.setText("<span style='color:#3FB950; font-weight:bold'>✓</span> <span style='color:#F3E9E2'>%s</span>" % name)
             elif i == current:
                 mark = "<span style='color:#c0392b'>✗</span>" if failed else "<b>▸</b>"
                 l.setText("%s <b>%s</b> <span style='color:gray'>%s</span>" % (mark, name, "" if failed else ABOUT.get(i, "")))
             else:
-                l.setText("<span style='color:#484F58'>○</span> <span style='color:#8B949E'>%s</span>" % name)
+                l.setText("<span style='color:#624746'>○</span> <span style='color:#AE9491'>%s</span>" % name)
         self.current = current
 
     def pick_game(self):
@@ -487,7 +488,7 @@ class Window(QWidget):
         self.open.setEnabled(False)
         self.send.setEnabled(False)
         self.bar.setRange(0, 0)
-        self.status.setStyleSheet("color: #58A6FF; font-weight: 600;")
+        self.status.setStyleSheet("color: #F3C6BE; font-weight: 600;")
         self.status.setText("Building PS5 title folder…")
         self.show_steps(1)
         self.busy(True)
@@ -548,7 +549,7 @@ class Window(QWidget):
         if self.built and code == 0:
             self.show_steps(len(STEPS) + 2, done=True)
             if self.note:   # (chosen, and not done: the console does it)
-                self.steps[-1].setText("<span style='color:#D29922'>–</span> <span style='color:#8B949E'>%s</span>" % self.note)
+                self.steps[-1].setText("<span style='color:#D29922'>–</span> <span style='color:#AE9491'>%s</span>" % self.note)
             self.bar.setRange(0, 1)
             self.bar.setValue(1)
             self.status.setStyleSheet("color: #3FB950; font-weight: 600;")
@@ -610,7 +611,7 @@ class Window(QWidget):
             return
         self.save_in.setEnabled(False)
         self.save_out.setEnabled(False)
-        self.status.setStyleSheet("color: #58A6FF; font-weight: 600;")
+        self.status.setStyleSheet("color: #F3C6BE; font-weight: 600;")
         self.status.setText("Sending the save to the console…" if what == "import" else "Copying the saves from the console…")
         self.save_job = SaveJob(what, path, host, self.port.value())
         self.save_job.said.connect(self.log.appendPlainText)
@@ -631,7 +632,7 @@ class Window(QWidget):
             return
         self.send.setEnabled(False)
         self.go.setEnabled(False)
-        self.status.setStyleSheet("color: #58A6FF; font-weight: 600;")
+        self.status.setStyleSheet("color: #F3C6BE; font-weight: 600;")
         self.status.setText("Sending PPSA99198 to the console over FTP…")
         self.sender = Sender(self.built, host, self.port.value())
         self.sender.progress.connect(lambda a, b: (self.bar.setRange(0, b), self.bar.setValue(a)))

@@ -139,7 +139,8 @@ int main() {
     assert(!debug_warning && opts.debug_tools == 1 && opts.transition_autosave == 0);
     assert(menu_transition_autosave() == 0 && saves == 1);
     int order[64], dev, heading;
-    const char* expected[] = {"Debug tools", "Autosave:", "Heart protection", "Damage taken", "No-clip flight",
+    const char* expected[] = {"Debug tools", "Autosave:", "Heart protection", "Damage taken", "Invincible",
+        "Infinite magic", "Infinite items", "Infinite rupees", "No-clip flight",
         "Movement speed", "Switch age", "Inventory", "Teleport", "Mark position", "Return to mark",
         "Free camera", "Set time"};
     for (int env = 0; env < 2; ++env) for (int enabled = 0; enabled < 2; ++enabled) {
@@ -177,11 +178,11 @@ int main() {
         assert(opts.damage_taken == 3); // Hiding the tools must not reset the saved option.
         assert(menu_damage_taken() == (env || enabled ? 3 : 1)); // Hidden means Normal for the host.
     }
-    assert(kDebugGroups == 3 && kDebugTools == 11);
+    assert(kDebugGroups == 3 && kDebugTools == 15);
     assert(!std::strcmp(debug_groups[0].title, "Player"));
-    assert(debug_groups[0].from == 0 && debug_groups[0].to == 6);
-    assert(debug_groups[1].from == 6 && debug_groups[1].to == 9);
-    assert(debug_groups[2].from == 9 && debug_groups[2].to == 11);
+    assert(debug_groups[0].from == 0 && debug_groups[0].to == 10);
+    assert(debug_groups[1].from == 10 && debug_groups[1].to == 13);
+    assert(debug_groups[2].from == 13 && debug_groups[2].to == 15);
 }
 '''
     with tempfile.TemporaryDirectory(prefix="damage-debug-menu-") as tmp:

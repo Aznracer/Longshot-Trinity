@@ -108,7 +108,7 @@ The folder is built for one model (`pipeline.py` `MODELS`), chosen in the window
 
 | | `attribute3` in `param.json` | `longshot_env.txt` |
 |---|---|---|
-| PS5 Pro (`pro`) | `0x8540040`: High CPU Frequency, 13,232 MiB | nothing: the title's own defaults (textures of at most 1024 texels) |
+| PS5 Pro (`pro`) | `0x8540040`: High CPU Frequency, 13,232 MiB | [`ps5/settings`](../settings/README.md): 4K output, textures of at most 4096 texels; with it `longshot_env_remote.txt` for Remote Play |
 | PS5 / PS5 Slim (`base`) | `0x140040`: a base-generation process, 12,016 MiB | `RX_VK_TEX_MAX_DIM=512` |
 
 The base profile runs on a base PS5. Its memory was measured on a Pro, which runs the title in the base console's mode

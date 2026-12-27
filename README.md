@@ -15,14 +15,15 @@ adds:
 
 - **Textures:** up to 4096 at 4K output on a Pro (Plus's Pro profile has 1024), with the memory handling to carry them
 - **HDR10** at the console's own video output, on the TV and over Remote Play
-- **Speed:** a submit thread, a core of its own for the render thread, a renderer built from recorded play, and PC Longshot's
-  later CPU work
+- **Speed:** 60 fps, or within a frame of it, at 1440p: a core of its own for the render thread and a second one that prepares its
+  draws, a half of the processor's cache for them alone, a renderer built from recorded play, and PC Longshot's later CPU work
 - **Memory:** unused game memory given back while playing, an area's textures let go as it is left, and textures let go before
   the console runs short
 - **Frame rate:** caps from 31 to 59, such as 40 for frame generation at 3x on a 120 Hz TV
 - **Remote Play:** settings of its own, `longshot_env_remote.txt`, used when a session is connected
 - **Tools:** invincible, infinite magic, items and rupees in the Debug tab
 - **Shaders prepared on a PC or Mac** instead of at the console's first start ([`ps5/prep`](ps5/prep/README.md))
+- **A start screen of its own:** the title's red knot from launch to game, with the shaders' progress under it
 - **Fixes:** many of PC Longshot's later ones, with their authors kept in the history
 
 Frame generation (MihawkGen, or Lossless Scaling with [your own `Lossless.dll`](#lossless-scaling-frame-generation)) is Plus's, kept. FSR 4 Lite is optional
@@ -43,8 +44,10 @@ The console prepares the game's shaders at the first start, about an hour. The b
 (**Prepare shaders on this computer**, PS5 Pro only; [what each system needs](ps5/prep/README.md)). Shaders made on a Mac with Apple
 Silicon are confirmed: the PS5 Pro goes straight into the game. Windows and Linux are not confirmed yet.
 
-Settings are lines in `longshot_env.txt` in the title folder. The builder writes a careful set (1080p, textures up to 1024); the
-4K, 120 Hz setup Trinity is played with is in [`ps5/settings`](ps5/settings/README.md).
+**Settings:** on a PS5 Pro the builder writes what Trinity is played and measured with: 4K output from a 1440p picture, textures up
+to 4096, at most 60 fps, and the game's own upscaler. **Frame generation and HDR are off at first**, so what you see are the game's
+real frames: turn both on in the game's menu, on the Graphics tab. The settings are lines in `longshot_env.txt` in the title folder
+([what they are](ps5/settings/README.md)).
 
 ### Bringing your save
 
@@ -89,7 +92,54 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
-| v1.6.0 (a test, not released) | | not measured yet | |
+| v1.0.0 | 59.7 fps on average, a full 60 riding Epona; a short hiccup now and then when the camera turns all the way round | 59.8 fps on average over all places, at 55 or more for 98% of the time, and a full 60 in the busiest views: 59.9 in the Sacred Grove and Kokiri Forest, 59.6 in the Graveyard, 59.7 in Kakariko. v0.8.98 had 54 on average and 50 in the busiest scenes. With frame generation filling to 120 | TV: 1440p output, 4K display |
+| v0.8.98 | | 46 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
+| v0.8.95 at 1080p | | 48 to 60 fps, 55 on average, over 8 places, Hyrule Field among them | 1080p output |
+| v0.8.95 | 42 to 59 fps, 50 on average, riding by day, at dusk and by night | | TV: 1440p output, 4K display |
+| v0.8.92 | not measured | not measured | |
+| v0.8.91 | 47 to 59 fps, 53 on average | 47 to 60 fps, 55 on average, in Lake Hylia, the Sacred Grove and the Graveyard | Remote Play: 1440p output, 1080p display |
+| v0.8.90 | 43 to 60 fps, 50 on average: 47 standing still, 54 riding | | Remote Play: 1440p output, 1080p display |
+| v0.8.89 | 45 to 57 fps, 50 on average | | TV: 1440p output, 4K display |
+| v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV: 1440p output, 4K display |
+| v0.8.87 | 44 to 48 fps | | Remote Play: 1440p output, 1080p display |
+| v0.8.86 | 46 to 49 fps | | TV: 1440p output, 4K display |
+
+What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
+
+- **v1.0.0:** a steady 60, near enough, where v0.8.98 had 54. Most of what is on the screen takes a short way to the graphics chip, and a second processor core prepares it ahead. The
+  threads that draw have one half of the processor's cache to themselves, and each frame begins 4 to 5 ms earlier. What is hidden behind walls and trees is no longer drawn, as on the Switch 2.
+  The game's own upscaler takes half the time, and the picture goes to an HDR screen in one step. New places come in sharper and with a shorter freeze. And the start is the title's own
+  picture now, with the shaders' progress under it. A new build starts with the settings these numbers come from, frame
+  generation and HDR off until you turn them on. It was tried out as v0.8.99 to v1.6.0 (below)
+- **v0.8.98:** as much memory left free at each warp as before v0.8.96: old pictures the game has left are let go in seconds again
+- **v0.8.97:** a new place is sharp sooner after a warp: the textures of the place behind go as its loading starts, not seconds after;
+  a message on the screen when the game file is missing on the PS5 or was not copied whole
+- **v0.8.96:** less work for the processor core that holds the busy scenes back, 1 to 2 fps more in them. It also
+  kept old textures and pictures longer, which left warps short of memory: taken back in v0.8.97 and v0.8.98
+- **v0.8.95:** no more short black flickers on far rocks when Epona dashes, and none on grass and foliage: what the game changes while
+  the graphics chip still draws with it is copied first, with the graphics chip's own changes kept
+- **v0.8.94:** the graphics chip starts on the next frame while it finishes the end of the one before, without v0.8.93's copies of the
+  scene's data: the grass held still, the far rocks flickered again; Link's right eye stays in place with an upscaler on (from PC Longshot)
+- **v0.8.93:** the first try at that, after Longshot Oberon: grass and foliage shimmered in it; the game no longer waits for the
+  graphics chip when it writes a texture (from PC Longshot)
+- **v0.8.92:** a small depth picture the game reads is filled before its first read, one cause of the black flickers on far rocks
+- **v0.8.91:** memory that sat unused inside the game's heap goes back to the console, about 530 MB
+- **v0.8.90:** fewer short black flickers on far rocks: a depth picture the game reads is kept up to date again; a little less
+  memory held by render targets; a memory lookup fix from Grapnel Shot Next
+- **v0.8.89:** grass, foliage and the game's visibility checks no longer make the graphics chip finish everything else first; a
+  wait after compute work alone is shorter
+- **v0.8.88:** saves imported from a folder or the builder, and backed up by it; two fixes from PC Longshot
+- **v0.8.87:** a frame's wait for the graphics chip ends sooner
+- **v0.8.86:** game memory no longer in use is given back sooner; the graphics driver's work handed over by one thread
+- **v0.8.85:** shader code packed into less memory; no closing over one image that did not fit; the log and the shader cache no
+  longer hold the game up
+- **v0.8.84:** infinite rupees fixed; the builder can prepare the shaders on a PC or Mac. The first release
+
+<details><summary><b>The test builds on the way, never released</b>: v0.8.99 to v1.6.0 led to v1.0.0, whatever their numbers say</summary>
+
+| Version | Hyrule Field | Elsewhere | Played on |
+| --- | --- | --- | --- |
+| v1.6.0 (a test, not released) | 59.7 fps on average, a full 60 riding Epona | 59.8 fps on average over all places, at 55 or more for 99% of the time; 60.0 in the twelve heaviest views, the busiest thread 13.5 ms a frame there where v1.5.0 had 15.0 | TV: 1440p output, 4K display |
 | v1.5.0 (a test, not released) | 59.5 fps on average, a full 60 riding Epona; 56 to 58 for moments when the camera turns all the way round | 59.7 fps on average over all places, at 55 or more for 98% of the time: a full 60 in the Sacred Grove and Kokiri Forest, 59.6 in the Graveyard and Kakariko. 59.8 in the twelve heaviest views | TV: 1440p output, 4K display |
 | v1.4.9 (a test, not released) | | not measured: v1.5.0 has all of it | |
 | v1.4.8 (a test, not released) | 59 fps on average, 52 to 57 riding Epona where the most is in view | 59.4 fps on average over all places, at 55 or more for 97% of the time: 60 in the Sacred Grove and Kokiri Forest, 59 in the Graveyard and Kakariko. A full 60 in Kokiri Forest's heaviest view | TV: 1440p output, 4K display |
@@ -107,26 +157,14 @@ Remote Play on a 1080p one.
 | v1.3.0 (a test, not released) | | not measured yet | |
 | v1.2.0 (a test, not released) | | not measured yet | |
 | v1.1.0 (a test, not released) | | not measured yet | |
-| v1.0.0 | | 49 to 60 fps, 57.5 on average, half of the time a full 60; 55 in the busiest scenes, 5 more than v0.8.98. Over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard, Kakariko and Kokiri Forest (measured as v0.9.2) | Remote Play: 1440p output, 1080p display |
+| v0.9.2 (a test, not released) | | 49 to 60 fps, 57.5 on average, half of the time a full 60; 55 in the busiest scenes, 5 more than v0.8.98. Over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard, Kakariko and Kokiri Forest | Remote Play: 1440p output, 1080p display |
 | v0.9.1 (a test, not released) | | 55 fps on average, half of the time 58 or more, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko: as v0.9.0 | Remote Play: 1440p output, 1080p display |
 | v0.9.0 (a test, not released) | | 56 fps on average, half of the time 58 or more; 51 to 52 in the busiest scenes, 2 more than v0.8.99 | Remote Play: 1440p output, 1080p display |
 | v0.8.99 (a test, not released) | | 44 to 60 fps, 53 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko, in busier scenes than v0.8.98's run; half a frame per second more at the same load | Remote Play: 1440p output, 1080p display |
-| v0.8.98 | | 46 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
 | v0.8.97 (a test, not released) | | 45 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
 | v0.8.96 (a test, not released) | 47 to 56 fps, 52 on average | 45 to 60 fps, 54 on average, in Lake Hylia, the Sacred Grove, the Graveyard and Kakariko | TV: 1440p output, 4K display |
-| v0.8.95 at 1080p | | 48 to 60 fps, 55 on average, over 8 places, Hyrule Field among them | 1080p output |
-| v0.8.95 | 42 to 59 fps, 50 on average, riding by day, at dusk and by night | | TV: 1440p output, 4K display |
 | v0.8.94 (a test, not released) | 43 to 55 fps, 50 on average | not measured | TV: 1440p output, 4K display |
 | v0.8.93 (a test, not released) | 41 to 55 fps, 47 on average, mostly at dusk and by night | 41 to 60 fps, 52 on average | TV: 1440p output, 4K display |
-| v0.8.92 | not measured | not measured | |
-| v0.8.91 | 47 to 59 fps, 53 on average | 47 to 60 fps, 55 on average, in Lake Hylia, the Sacred Grove and the Graveyard | Remote Play: 1440p output, 1080p display |
-| v0.8.90 | 43 to 60 fps, 50 on average: 47 standing still, 54 riding | | Remote Play: 1440p output, 1080p display |
-| v0.8.89 | 45 to 57 fps, 50 on average | | TV: 1440p output, 4K display |
-| v0.8.88 | 42 to 54 fps | 55 on average over 28 minutes and 14 places; 41 at the lowest | TV: 1440p output, 4K display |
-| v0.8.87 | 44 to 48 fps | | Remote Play: 1440p output, 1080p display |
-| v0.8.86 | 46 to 49 fps | | TV: 1440p output, 4K display |
-
-What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
 - **v1.6.0:** a test, the last one planned before the release: the drawing threads get one half of the processor's cache to themselves while you play, and the game's threads the other. v1.5.0
   tried three ways in turn, and this one took a tenth off the busiest thread's time in heavy views; while the game loads, it has every core as before. The test no longer times its passes
@@ -186,52 +224,39 @@ What each version brought ([all releases](https://github.com/Aznracer/Longshot-T
   the scene needs, and an empty shadow picture of 288 MB is no longer read through, which also filled that much memory at every warp
 - **v1.1.0:** a test: most of a busy scene's objects take a short way to the graphics chip. Before, only those like the one right before them
   did, and in Kokiri Forest's heaviest view more than half took the long one
-- **v1.0.0:** 5 fps more in the busiest scenes: each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last
+- **v0.9.2:** a test: 5 fps more in the busiest scenes: each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last
   data. After a warp fewer textures start out blurred, and what is on the screen gets sharp first. A pair of slow frames that came now and then in
-  Hyrule Field is gone (from PC Longshot, by Veix). Newer movie libraries. Tried out as v0.8.99 to v0.9.2
+  Hyrule Field is gone (from PC Longshot, by Veix). Newer movie libraries.
 - **v0.9.1:** a test: a first try at that wait, which missed the one read that made it. Newer movie libraries (FFmpeg 9.0.3, dav1d 1.6.0), and a shader that finds no memory is refused instead of being kept broken
 - **v0.9.0:** a test: each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last data; what changed
   by then is put right before the graphics chip gets it
 - **v0.8.99:** a fresh play profile, recorded on a PS5 Pro: the busiest thread does the same work in about 5% less time. It also counts
   how much of a frame's drawing could be handed to more processor cores
-- **v0.8.98:** as much memory left free at each warp as before v0.8.96: old pictures the game has left are let go in seconds again
-- **v0.8.97:** a new place is sharp sooner after a warp: the textures of the place behind go as its loading starts, not seconds after;
-  a message on the screen when the game file is missing on the PS5 or was not copied whole
-- **v0.8.96:** less work for the processor core that holds the busy scenes back, 1 to 2 fps more in them. It also
-  kept old textures and pictures longer, which left warps short of memory: taken back in v0.8.97 and v0.8.98
-- **v0.8.95:** no more short black flickers on far rocks when Epona dashes, and none on grass and foliage: what the game changes while
-  the graphics chip still draws with it is copied first, with the graphics chip's own changes kept
-- **v0.8.94:** the graphics chip starts on the next frame while it finishes the end of the one before, without v0.8.93's copies of the
-  scene's data: the grass held still, the far rocks flickered again; Link's right eye stays in place with an upscaler on (from PC Longshot)
-- **v0.8.93:** the first try at that, after Longshot Oberon: grass and foliage shimmered in it; the game no longer waits for the
-  graphics chip when it writes a texture (from PC Longshot)
-- **v0.8.92:** a small depth picture the game reads is filled before its first read, one cause of the black flickers on far rocks
-- **v0.8.91:** memory that sat unused inside the game's heap goes back to the console, about 530 MB
-- **v0.8.90:** fewer short black flickers on far rocks: a depth picture the game reads is kept up to date again; a little less
-  memory held by render targets; a memory lookup fix from Grapnel Shot Next
-- **v0.8.89:** grass, foliage and the game's visibility checks no longer make the graphics chip finish everything else first; a
-  wait after compute work alone is shorter
-- **v0.8.88:** saves imported from a folder or the builder, and backed up by it; two fixes from PC Longshot
-- **v0.8.87:** a frame's wait for the graphics chip ends sooner
-- **v0.8.86:** game memory no longer in use is given back sooner; the graphics driver's work handed over by one thread
-- **v0.8.85:** shader code packed into less memory; no closing over one image that did not fit; the log and the shader cache no
-  longer hold the game up
-- **v0.8.84:** infinite rupees fixed; the builder can prepare the shaders on a PC or Mac. The first release
+
+</details>
 
 ### Next to the Switch 2 and the other PS5 ports
 
+<p align="center"><img src="docs/compare/trinity-comparison.jpg" width="640" alt="Longshot Trinity 1.0.0 next to the Switch 2, Longshot Oberon and Longshot Plus: frame rate, pixels drawn, textures and memory. The table below has the same figures"></p>
+
 The game's own frames, without the ones frame generation adds:
 
-| | Runs on | Frame rate | Game resolution | Textures | Frame generation |
-| --- | --- | --- | --- | --- | --- |
-| The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | |
-| **Longshot Trinity** v1.0.0 | PS5 Pro | 57.5 fps on average over Remote Play, 49 to 60, over six places; 55 in the busiest scenes. On a 4K TV 52 in Hyrule Field, 47 to 56 (v0.8.96); at 1080p 55 on average over 8 places, 48 to 60 (v0.8.95) | 1440p, or 1080p | Up to 4096 | Up to 120 |
-| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it and down to 75% under load | Up to 1536 | Up to 120 |
-| [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 2x to 4x |
+| | Runs on | Frame rate | Game resolution | Textures | Memory for the game | HDR | Frame generation |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | [9 GB of its 12](https://www.nintendolife.com/news/2025/05/nintendo-switch-2-final-tech-specs-have-been-confirmed) | [Yes](https://gameranx.com/?p=564098) | |
+| **Longshot Trinity** v1.0.0 | PS5 Pro | 59.8 fps on average on a 4K TV, at 55 or more for 98% of the time; 60 in the busiest views | 1440p, or 1080p | Up to 4096 | 13.2 GB, 0.9 of it free at the tightest | Yes, HDR10 | Up to 120 |
+| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it (1746 x 982) and down to 75% under load | Up to 1536 | 12 GB | No | Up to 120 |
+| [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 13.2 GB on a Pro | No | 2x to 4x |
 
 This is a guide, not a race: each figure is from its own place, settings and console, and nobody has run them side by side. Trinity
 draws 1.8 times the pixels of 1080p, and about twice Oberon's 3D picture. Textures are the largest side in texels: a bigger one is
 shown at half its size, or a quarter, until it fits. For 60 frames a second on a base PS5, look at Oberon.
+
+The picture is made from [`docs/compare`](docs/compare/compare.html), each part of it alone too, for a post.
+
+The start screen, while the PS5 makes its shaders:
+
+<p align="center"><img src="docs/compare/trinity-start-screen.jpg" width="640" alt="The start screen: the red Trinity knot, the title's name, and a glowing bar at 63 percent, 24,450 of 38,809 shaders"></p>
 
 ## Credits
 

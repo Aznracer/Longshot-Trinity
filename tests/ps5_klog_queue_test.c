@@ -19,8 +19,17 @@ static void *klog(void *u) {
     }
     return NULL;
 }
+static void *direct(void *u) {
+    for (int i = 0; i < 200; i++) {
+        char line[64];
+        const int k = snprintf(line, sizeof line, "thread %d says %d, and that is all\n", (int)(long)u, i);
+        CHECK(hos_ps5_klog_line(line, (size_t)k) == 1);
+    }
+    return NULL;
+}
 int main(void) {
     int p[2];
+    CHECK(hos_ps5_klog_line("too early\n", 10) == 0);
     CHECK(!pipe(p));
     FILE *const out = fdopen(p[1], "w");
     setvbuf(out, NULL, _IOLBF, 0);
@@ -42,6 +51,22 @@ int main(void) {
         at += k;
     }
     CHECK(at == got + got_n);
+    /* the log's own lines, put directly: whole, in order, from several threads at once */
+    {
+        const size_t from = got_n;
+        pthread_t w[4];
+        for (long i = 0; i < 4; i++) pthread_create(&w[i], NULL, direct, (void *)i);
+        for (int i = 0; i < 4; i++) pthread_join(w[i], NULL);
+        hos_ps5_klog_drain(8000);
+        usleep(300000);
+        int next[4] = {0};
+        got[got_n] = 0;
+        for (char *l = strtok(got + from, "\n"); l; l = strtok(NULL, "\n")) {
+            int who, n;
+            CHECK(sscanf(l, "thread %d says %d, and that is all", &who, &n) == 2 && who >= 0 && who < 4 && n == next[who]++ && !strcmp(l + strlen(l) - 3, "all"));
+        }
+        for (int i = 0; i < 4; i++) CHECK(next[i] == 200);
+    }
     /* klog at the console's speed, 1 MB at once: the writer does not wait for it, what has no room is counted, no line is cut */
     slow_us = 23000;
     const size_t before = got_n;

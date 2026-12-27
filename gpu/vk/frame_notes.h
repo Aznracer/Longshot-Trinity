@@ -55,4 +55,12 @@ struct Longs {
     }
 };
 
+/// (v1.0.0) The frames of play late by a refresh or more but no long ones (21 to 33 ms): how many since the last line, and what the threads did in them on average.
+/// Each run of 600 frames has one or a few
+struct Lates {
+    static constexpr int64_t kLateNs = 21'000'000;
+    int64_t n = 0, took = 0, render = 0, uploads = 0, programs = 0, main_ran = 0, main_blocked = 0, bytes = 0;
+    bool frame(int64_t took_ns, int64_t draws) { return took_ns >= kLateNs && took_ns < kLongNs && draws >= kMany; }
+};
+
 }  // namespace mkwvk::frame_notes

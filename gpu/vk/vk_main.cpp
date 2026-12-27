@@ -189,7 +189,9 @@ int wb_cpu_words_fast_mode() {
     return std::clamp(v, 0, 2);
 }
 std::atomic<int64_t> last_log_ms{0};   // (when logf last wrote: the preparation's status line comes after a silence)
+thread_local int64_t ReportTime::spent = 0;
 static void vlogf(LogLevel level, const char* fmt, std::va_list a) {
+    const ReportTime timed_line;
     static const char* const tags[] = {"[error] ", "[warn] ", "", "[debug] ", "[trace] "};
     char b[1024];
     const int n = std::snprintf(b, sizeof b, "%s", tags[level >= log_error && level <= log_trace ? level : log_info]);

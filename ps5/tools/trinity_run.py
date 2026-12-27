@@ -7,6 +7,9 @@
     python3 trinity_run.py --log v1.4.7            only the log and its summary (the build is installed already)
     python3 trinity_run.py --install v1.4.7        installs a build made earlier, then the log
     python3 trinity_run.py --sum ~/klog_v147.txt   only the summary of a log there is
+    python3 trinity_run.py --fresh <patch>         builds and installs it, then plays once with the settings a new player gets: yours are
+        kept on this computer and put back after the run (buttons, debug tools and autosave stay as you have them)
+    python3 trinity_run.py --mine                  puts your own settings back, had such a run ended early
     python3 trinity_run.py --profile <patch>       records a new play profile first: a build that counts what the renderer
         does (slower to play), 10 to 15 minutes of play, the profile made from it, then the build made with it, as above
     python3 trinity_run.py --profile-take <patch>  the same from the play on: the counting build is installed and was played
@@ -45,6 +48,21 @@ def place_name(at):
     return PLACES.get(first, first)
 
 
+def pro_check(kit):
+    """ls_build.py looks at what the builder wrote for a PS5 Pro, by the numbers of before v1.0.0: brought up to date, the old file kept beside it"""
+    path = os.path.join(kit, "ls_build.py")
+    with open(path, encoding="utf-8") as f:
+        was = f.read()
+    now = was.replace('PRO_ENV = {"HOS_PS5_RENDER_MB": "3584", "HOS_PS5_TEX_RESERVE_MB": "1600", "RX_VK_TEX_MAX_DIM": "1024"}',
+                      'PRO_ENV = {"HOS_PS5_RENDER_MB": "2560", "HOS_PS5_TEX_RESERVE_MB": "1000", "RX_VK_TEX_MAX_DIM": "4096"}').replace("3584/1600 MiB, 1024 textures", "2560/1000 MiB, 4096 textures")
+    if now != was:
+        with open(path + ".before-v100", "w", encoding="utf-8") as f:
+            f.write(was)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(now)
+        print("ls_build.py checks for the PS5 Pro settings of v1.0.0 now (the one before: ls_build.py.before-v100)")
+
+
 def build(patch, count=False):
     """The kit's own build, its words on the screen and in a file. The folder it made, and the version. count: one that counts what the renderer does, for a play profile"""
     patch = os.path.abspath(os.path.expanduser(patch))
@@ -53,6 +71,7 @@ def build(patch, count=False):
     found = re.search(r"v\d+(?:\.\d+)+", os.path.basename(patch))
     version = found.group(0) if found else "test"
     kit = os.environ.get("NXNATIVE", os.path.join(HOME, "nxnative"))
+    pro_check(kit)
     out = os.path.join(HOME, "Desktop", "Trinity-" + short(version))
     words = os.path.join(HOME, "ls_%s.txt" % short(version))
     print("Building %s%s. Its output goes to %s" % (version, ", the one that counts" if count else "", words), flush=True)
@@ -90,6 +109,74 @@ def install(out):
     if r.returncode:
         stop("The console did not take it (curl %d): is its FTP server on?" % r.returncode)
     print("Installed (%d MB)" % (os.path.getsize(path) >> 20))
+
+
+KEPT = os.path.join(HOME, ".trinity_my_settings")
+SETTINGS = ("longshot_env.txt", "longshot_env_remote.txt", "longshot_options.ini")
+# (of the player's own menu rows these stay in a run with a new player's settings: how it is played, not how it looks or runs)
+OWN_ROWS = ("options_version", "debug_tools", "autosave", "layout_preset", "button_prompts", "pad_", "key_", "toggle_", "fps_counter", "controller_", "invert_", "camera_speed",
+            "stick_", "vibration", "rumble", "motion_", "volume", "menu_")
+
+
+def fetch(name):
+    """A file of the title folder, None where there is none; the run ends here where the console does not answer"""
+    r = subprocess.run(["/usr/bin/curl", "-sS", "ftp://%s:2121%s%s" % (PS5, FOLDER, name)], capture_output=True)
+    if r.returncode in (0, 78, 19, 9):   # (78, 19: no such file)
+        return r.stdout if r.returncode == 0 else None
+    stop("The console did not answer (curl %d): is its FTP server on? %s" % (r.returncode, r.stderr.decode("utf-8", "replace").strip()))
+
+
+def send(name, data):
+    r = subprocess.run(["/usr/bin/curl", "-sS", "-T", "-", "ftp://%s:2121%s%s" % (PS5, FOLDER, name)], input=data)
+    return r.returncode == 0 and (fetch(name) or b"") == data
+
+
+def own_rows(options):
+    rows = [l for l in options.decode("utf-8", "replace").splitlines() if l.startswith(OWN_ROWS)]
+    return ("\n".join(rows) + "\n").encode()
+
+
+def fresh_on(out):
+    """The settings of the build's own folder on the console, the player's kept here first"""
+    if os.path.isdir(KEPT):
+        stop("Your settings from an earlier run like this are still kept here: python3 %s --mine puts them back first." % sys.argv[0])
+    mine = {n: fetch(n) for n in SETTINGS}
+    if not mine["longshot_env.txt"] or not mine["longshot_options.ini"]:
+        stop("Your settings could not be read from the console, so nothing was changed.")
+    new = {}
+    for n in SETTINGS[:2]:
+        with open(os.path.join(out, "PPSA99198", n), "rb") as f:
+            new[n] = f.read()
+    new["longshot_env.txt"] += b"\n# (for this run's log alone: the memory and processor lines)\nHOS_PS5_CPU=1\n"
+    new["longshot_options.ini"] = own_rows(mine["longshot_options.ini"])
+    os.makedirs(KEPT + ".new", exist_ok=True)
+    for n, data in mine.items():
+        if data is not None:
+            with open(os.path.join(KEPT + ".new", n), "wb") as f:
+                f.write(data)
+    os.rename(KEPT + ".new", KEPT)
+    for n, data in new.items():
+        if not send(n, data):
+            print("The console did not take %s." % n)
+            mine_back()
+            sys.exit(1)
+    print("The console has a new player's settings now; yours are kept in %s" % KEPT)
+
+
+def mine_back():
+    if not os.path.isdir(KEPT):
+        stop("There are no settings of yours kept here: the console has them.")
+    left = sorted(os.listdir(KEPT))
+    while left:
+        for n in list(left):
+            with open(os.path.join(KEPT, n), "rb") as f:
+                if send(n, f.read()):
+                    left.remove(n)
+        if left and input("The console did not take %s. Turn its FTP server on, then press Enter (or type q to stop) " % ", ".join(left)).strip().lower() == "q":
+            stop("Your settings are still kept in %s: python3 %s --mine puts them back." % (KEPT, sys.argv[0]))
+    done = KEPT + "." + time.strftime("%Y%m%d-%H%M%S")
+    os.rename(KEPT, done)
+    print("Your own settings are back on the console (a copy stays in %s)" % done)
 
 
 def record(version):
@@ -254,7 +341,7 @@ def faults(path, version):
                 stack = m.group(1)
     if not seen:
         return []
-    link_map = os.path.join(HOME, "Desktop", "Trinity-" + short(version), "longshot-ps5-work", "link", "longshot.map")
+    link_map = os.path.join(HOME, "Desktop", "Trinity-" + short(version).replace("fresh", ""), "longshot-ps5-work", "link", "longshot.map")
     named = lambda x: "eboot+%#x" % x
     if os.path.isfile(link_map):
         starts, names = functions(link_map)
@@ -274,7 +361,7 @@ def faults(path, version):
 def sampled(path, version):
     """The samples of the run this log is of, brought over once; and their names. Nothing where there are none, or no build to name them by"""
     kept = os.path.join(HOME, "samples_%s.txt" % short(version))
-    link_map = os.path.join(HOME, "Desktop", "Trinity-" + short(version), "longshot-ps5-work", "link", "longshot.map")
+    link_map = os.path.join(HOME, "Desktop", "Trinity-" + short(version).replace("fresh", ""), "longshot-ps5-work", "link", "longshot.map")
     with open(path, encoding="utf-8", errors="replace") as f:
         if not any("samples written to /app0/ps5_samples.txt" in s for s in f):
             return []
@@ -289,7 +376,7 @@ def sampled(path, version):
 
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": []}
+    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": []}
     seconds, timed, block, left = 0.0, False, None, 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
@@ -349,6 +436,15 @@ def read(path):
             m = re.search(r"the game's main thread stood still for (\d+) ms, .*", s)
             if m:
                 out["stands"].append((int(m.group(1)), place_name(at), m.group(0), now is not None and now["draws"] > 1000))
+            m = re.search(r"vk: status: \d+ frames, the slowest ([\d.]+) ms", s)
+            if m and now and now["draws"] > 300:   # (each 600 frames of play: the slowest, and what the log itself cost the thread that draws, v1.0.0)
+                out["slowest"].append(float(m.group(1)))
+                m = re.search(r"the log's own work on this thread ([\d.]+) ms at most", s)
+                if m:
+                    out["report"].append(float(m.group(1)))
+            m = re.search(r"vk: late frames: (\d+) of \d+, ([\d.]+) ms.*?render thread ([\d.]+) ms.*?uploads ([\d.]+) for ([\d.]+) MB, programs and pipelines ([\d.]+)\).*?main thread ([\d.]+) on a core, ([\d.]+) blocked", s)
+            if m:
+                out["late"].append([float(x) for x in m.groups()])
             m = re.search(r"a long frame: (\d+) ms, at ([\d.]+) s", s)
             if m:
                 out["long"].append(int(m.group(1)))
@@ -488,6 +584,14 @@ def summary(path, version=None):
             sum(c[0] for c in log["clock"]) / len(log["clock"]), sum(c[0] for c in busy) / len(busy), min(c[1] for c in log["clock"])))
     if log["low"] is not None:
         L.append("the least free memory: %d MiB" % log["low"])
+    if log["slowest"]:
+        s = sorted(log["slowest"])
+        L.append("the slowest frame of each 10 s: %.0f ms in the middle of them, %.0f in the calmest quarter, %.0f in the worst%s" % (
+            s[len(s) // 2], s[len(s) // 4], s[len(s) * 3 // 4], "; the log's own work %.1f ms at most in a frame" % max(log["report"]) if log["report"] else ""))
+    if log["late"]:
+        n = sum(x[0] for x in log["late"])
+        L.append("frames late by a refresh (21 to 33 ms): %d; in each on average the render thread %.1f ms of work (uploads %.1f for %.1f MB, programs %.1f), the game's main thread %.1f on a core, %.1f blocked"
+                 % ((n,) + tuple(sum(x[0] * x[i] for x in log["late"]) / n for i in range(2, 8))))
     if log["long"]:
         L.append("long frames, loads included: %d, the longest %d ms" % (len(log["long"]), max(log["long"])))
     if log["stands"]:
@@ -535,6 +639,19 @@ def main():
     elif a[0] in ("--profile", "--profile-take") and len(a) == 2:
         out, version = with_profile(a[1], a[0] == "--profile-take")
         install(out)
+    elif a == ["--mine"]:
+        input("Close the game on the PS5, then press Enter... ")
+        return mine_back()
+    elif a[0] == "--fresh" and len(a) == 2:
+        out, version = build(a[1])
+        install(out)
+        fresh_on(out)
+        try:
+            summary(record(version + "fresh"), version + "fresh")
+        finally:
+            input("\nClose the game on the PS5, then press Enter to put your own settings back... ")
+            mine_back()
+        return
     elif len(a) == 1 and not a[0].startswith("-"):
         out, version = build(a[0])
         install(out)

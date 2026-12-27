@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -38,6 +39,16 @@ void logf(const char* fmt, ...);
 // (longshot) A line at another level than info, as host/hos.h's hos_log_at: "[trace] " leads its text, after the host's thread tag
 enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };
 void logf_at(LogLevel level, const char* fmt, ...);
+/// (Longshot Trinity v1.0.0) What the log costs the thread that writes it: its lines, and what is walked for them. A scope adds its time once, whatever scopes are in it. The render thread's
+/// is said with the status line, the most in one frame (vk_replay.cpp status_tick): 70 lines and the walks of 600 presents made one frame late every 10 s, and nothing said so
+struct ReportTime {
+    static thread_local int64_t spent;   // (ns, this thread's so far: vk_main.cpp)
+    const std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+    const int64_t had = spent;
+    ReportTime() = default;
+    ReportTime(const ReportTime&) = delete;
+    ~ReportTime() { spent = had + std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count(); }
+};
 void new_refused();                       // (vk_main.cpp: the renderer's new_handler)
 void new_refuse_test(int64_t presents);   // (vk_main.cpp: HOS_TEST_ALLOC_REFUSE's allocation, at the replay's present)
 void queue_flush_locked();   // (vk_replay.cpp, RX_VK_BATCH: held submits out; dev.present_mu held)

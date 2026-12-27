@@ -8677,9 +8677,16 @@ void texture_frame(uint64_t completed) {
     // this takes more than that share of the allowance free in their pool. Otherwise the pass is the hold's, and what the
     // limit and the 90% rule ask for goes by rule_to)
     if (budget < evict_to) evict_to = hold_to = 0;
-    if (frame_no % 600 == 0) {
-        vma_log_heaps();
+    // (Longshot Trinity v1.0.0) What the log says of the memory every 600 presents, in four parts on passes of their own, none of them the frame whose statistics are written
+    // (log_frame_stats, at 0): together, with a walk of 1,900 textures and of every block's list, they made one frame in 600 late, in a light view too
+    const uint64_t report = frame_no % 600;
+    if (report == 70) {
+        const ReportTime timed_report;
         vma_log_image_blocks();
+    }
+    if (report == 60) {
+        const ReportTime timed_report;
+        vma_log_heaps();
         lazy_modules_report();
         {
             std::lock_guard lk(pool_mu);
@@ -8719,6 +8726,9 @@ void texture_frame(uint64_t completed) {
                                 pm.PrivateUsage);
             logf("%s", line);
         }
+    }
+    if (report == 80) {
+        const ReportTime timed_report;
         // (what takes it: decoded ASTC, the GPU's images, the rest; the largest)
         uint64_t astc_b = 0, rt_b = 0, other_b = 0, recent_b = 0, baked_b = 0;
         size_t baked_n = 0;
@@ -8989,7 +8999,8 @@ void texture_frame(uint64_t completed) {
     if (keep_finalized_max)
         for (auto& [last, tex] : order)
             if (keep_finalized(tex)) finalized_kept += tex->bytes, finalized_kept_n++;
-    if (finalized_kept && frame_no % 600 == 0) {
+    if (finalized_kept && report == 90) {
+        const ReportTime timed_report;
         std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>, std::pair<size_t, uint64_t>> kinds;   // (w, h, layers, NVN format)
         for (auto& [last, tex] : order)
             if (keep_finalized(tex)) {

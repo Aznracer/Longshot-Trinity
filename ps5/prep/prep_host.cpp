@@ -132,6 +132,10 @@ int hos_ps5_raise_thread(int) { return 0; }
 void hos_ps5_frame_draws(int) {}
 void hos_ps5_tls_pin(size_t) {}   // (this system finds a thread's variables by itself)
 int hos_ps5_render_core(int, int*) { return 0; }   // (no thread of play here to give a core of its own)
+int hos_ps5_layout(uint64_t, uint64_t, uint64_t, uint64_t, int* refused) {   // (nor threads to deal the cores out to)
+    *refused = 0;
+    return 0;
+}
 const char* hos_ps5_console_language(int* id) {
     if (id) *id = 1;
     return "en-US";

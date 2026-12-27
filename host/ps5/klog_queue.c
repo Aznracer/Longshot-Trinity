@@ -11,7 +11,10 @@
    Here standard error is one more pipe, whose reader does nothing but read: into 1 MiB, from which a thread of its own feeds klog at
    klog's pace. Every line still goes to klog, later when there are many; a line there is no room for is left out and counted. The
    title's ends wait a moment for what is queued (hos_ps5_klog_drain). Without the pipe or a
-   thread, standard error stays as it was. tests/test_ps5_klog_queue.py */
+   thread, standard error stays as it was. tests/test_ps5_klog_queue.py
+
+   (v1.0.0) The log's own lines go into the 1 MiB directly (hos_ps5_klog_line, from host/hos_thread.c hos_vlog): through the pipe each was a write
+   of its own and a wake of the reader, on the thread that logs, and the render thread logs some 70 lines, 18 KB, in one frame every 10 s. */
 #if defined(__PROSPERO__) || defined(KLOG_QUEUE_TEST)
 #include <errno.h>
 #include <pthread.h>
@@ -45,6 +48,12 @@ static void kq_put(const char *p, size_t n) {
         pthread_cond_signal(&kq_some);
     }
     pthread_mutex_unlock(&kq_lock);
+}
+/* A line of the log, whole, by the thread that logs it: no call into the system but to wake a feeder that has nothing to do. 0: there is no queue */
+int hos_ps5_klog_line(const char *p, size_t n) {
+    if (!__atomic_load_n(&kq_started, __ATOMIC_ACQUIRE)) return 0;
+    if (n) kq_put(p, n);
+    return 1;
 }
 static void *kq_reader(void *unused) {
     (void)unused;
@@ -95,7 +104,7 @@ void hos_ps5_klog_drain(int ms) {
     if (!kq_started) return;
     for (int t = 0; t < ms; t += 20) {
         usleep(20000);   /* (first: the reader may still have a line in hand) */
-        pthread_mutex_lock(&kq_lock);
+        if (pthread_mutex_trylock(&kq_lock)) continue;   /* (a thread that crashed with a line in hand has it for good) */
         const int done = !kq_n && !kq_writing;
         pthread_mutex_unlock(&kq_lock);
         if (done) return;
@@ -116,6 +125,7 @@ int hos_ps5_klog_queue_start(void) {
     if (pthread_create(&reader, NULL, kq_reader, NULL) != 0) return fclose(stream), close(ends[0]), 0;
     pthread_detach(reader);
     stderr = stream;   /* (as the platform layer does: the console refuses a title's dup2) */
-    return kq_started = 1;
+    __atomic_store_n(&kq_started, 1, __ATOMIC_RELEASE);
+    return 1;
 }
 #endif

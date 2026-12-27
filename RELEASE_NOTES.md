@@ -1,18 +1,39 @@
 # v1.0.0
-On a PS5 Pro now 57.5 fps on average over Remote Play (1440p output, 1080p display), half of the time a full 60, over six places; v0.8.98 had 54
+**59.8 fps on average on a PS5 Pro**, at 1440p on a 4K TV with textures up to 4096, and at 55 or more for 98% of the time. v0.8.98 had 54. Riding Epona through Hyrule Field holds 60 now, and so do the busiest views of Kokiri Forest, which had 50. These are the game's own frames, measured with HDR and frame generation on.
 
-**New since v0.8.98**
-- 5 fps more in the busiest scenes, 55 now: each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last data; what changed by then is put right before the graphics chip gets it. It checks every frame and turns itself off if too much differs (`RX_VK_EARLY_START=0` in `longshot_env.txt` for the old way)
-- Sharper after a warp: fewer textures start out blurred while the new place loads, and what is on the screen and most blurred gets sharp first
-- Hyrule Field without a pair of slow frames that came now and then: the models of a texture the game moves in its memory keep their recorded commands (from PC Longshot, by Veix; `HOS_TEX_MOVES_KEEP_COMMANDS=0` for the old way)
-- A fresh play profile: the busiest thread does the same work in about 5% less time
-- Movies: FFmpeg 9.0.3 and dav1d 1.6.0, which fix rare stalls while a movie plays
-- A shader that finds no memory while it is made is refused and made afresh at a later start; before, a broken copy could be kept for good (from PS5_Mesa, by Mihawk)
+What is left: the first seconds after a warp, and a short hiccup now and then when the camera turns all the way round.
+
+**Faster**
+- Most of what is on the screen takes a short way to the graphics chip, and a second processor core prepares it ahead (the second is after PC Longshot's, by Veix and HumanBean)
+- The threads that draw have half of the processor's cache to themselves while you play: a tenth less time for the busiest one
+- Each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last data
+- What is hidden behind walls and trees is no longer drawn, as on the Switch 2
+- The game's own upscaler takes half the time, 1.7 ms instead of 3.3, and the picture goes to an HDR screen in one step instead of three
+
+**Smoother**
+- A shorter freeze at the end of a warp, and new places come in sharper: what is on the screen gets its full textures first
+- Frame generation on Auto no longer falls behind the game: up to three frames, some 40 ms, less delay
+- Hyrule Field without a pair of slow frames that came now and then (from PC Longshot, by Veix)
+
+**Fixed**
+- Link no longer flashes white when he goes into water, nor the screen when an effect is first drawn (after Longshot Oberon)
+- When the game stops with an error it closes itself, where the console could hang
+- A shader that finds no memory while it is made is made again at a later start; before, a broken copy could be kept for good (from PS5_Mesa, by Mihawk)
+- Movies: FFmpeg 9.0.3 and dav1d 1.6.0, which fix rare stalls while one plays
+
+**The settings it is played with**
+- A new PS5 Pro build starts with the setup these numbers come from: 4K output from a 1440p picture, textures up to 4096, at most 60 fps. Before, the builder wrote 1080p and 1024
+- **Frame generation and HDR are off at first**, so you see the game's real frames. Turn either on in the game's menu, on the Graphics tab
+
+**New to look at**
+- The start: the title's red knot stays on the screen from launch to game, with the shaders' progress under it as a bar of the same light. The builder has the same colours
+- [Trinity next to the Switch 2, Longshot Oberon and Longshot Plus](https://github.com/Aznracer/Longshot-Trinity#next-to-the-switch-2-and-the-other-ps5-ports): frame rate, picture, textures and memory in one picture
 
 **Upgrading from v0.8.84 or later**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
 - Keep your shaders: they have not changed. Leave `cache/` and `radv-shader-cache/` where they are
 - Your saves (`user/`) and settings stay as they are
+- To play with this version's settings: back up your `longshot_env.txt`, then copy `longshot_env.txt` and `longshot_env_remote.txt` from the new folder too, and delete `longshot_options.ini` on the PS5 (your menu settings and buttons, which start fresh)
 
 **First time, or from Longshot Plus**
 - Back up `user/` and `longshot_env.txt` from `/data/homebrew/PPSA99198/`, then copy the whole folder the builder made there
