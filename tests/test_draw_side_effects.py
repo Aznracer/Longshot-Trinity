@@ -135,7 +135,7 @@ void exposure_note(NvnState&, const Program&) {}
 void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.
 int pipeline_topology(const Program&, int drawn) { return drawn; }
-PipeEntry* graphics_pipeline(const Program&, NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
+PipeEntry* ahead_pipeline(const Program&, NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
 @WRITES_MEMORY@
 void decision(const Program* cp, const Targets& at) {
     NvnState s; DrawArgs d; int cmd = 0, topo = 0; unsigned char types[8]{};

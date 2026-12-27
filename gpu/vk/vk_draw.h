@@ -89,6 +89,18 @@ void cond_gpu_off(const NvnState& s);
 bool cond_cpu_ok(const NvnState& s);
 int cond_gpu_mode();   // (RX_VK_COND_GPU: 0 off, 1 (PS5 default) the conditions the CPU's reading leaves out, 2 all)
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d);
+/// (ahead.h, v1.4.0) RX_VK_DRAW_AHEAD. The helper thread's: a job begins; draw n of it, at op in the stream, with the state as it is there
+namespace ahead { struct Desk; }
+void ahead_walk_begins();
+void ahead_prepare(const NvnState& s, int prim, uint32_t n, const uint8_t* op, uint32_t job);
+/// The render thread's: whether the tables it goes by are on; the plain draw in hand (null: none, or no helper) and its number in the job; the log's lines, every 600 presents
+bool ahead_able();
+extern const uint8_t* ahead_op;
+extern uint32_t ahead_n;
+ahead::Desk& ahead_desk();
+void ahead_helper_did(int64_t draws, int64_t late, int64_t busy_ns, int64_t sleeps);
+void ahead_waited(int64_t ns);   // (for the helper, at a job's end)
+void ahead_say(double frames);
 /// (longshot) the occlusion queries draw() left unbegun since the last call, by why: the draw returned before drawing, its
 /// vertex input was not all bound, a mesh fallback's task batches (vk_replay.cpp's RX_VK_OCC_LOG line)
 void occ_draw_counts(uint64_t out[3]);

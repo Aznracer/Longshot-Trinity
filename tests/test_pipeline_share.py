@@ -289,7 +289,11 @@ def check_drawn_only():
     users = [m.start() for m in re.finditer(r"(?<![\w:*])graphics_pipeline\(", draw)]
     users = [u for u in users if draw[max(0, u - 12):u] != "PipeEntry* " and not draw[max(0, u - 11):u].endswith("PipeEntry* ")]
     d = body_of(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    assert len(users) == 1 and d.count("graphics_pipeline(") == 1, "graphics_pipeline() is reached from outside draw()"
+    # (v1.4.0: by way of ahead_pipeline(), ahead_draw.h, which gives what a second thread found of the pipelines it made or asks it)
+    ahead = (ROOT / "gpu/vk/ahead_draw.h").read_text(encoding="utf-8")
+    ap = body_of(ahead, "PipeEntry* ahead_pipeline(")
+    assert not users and d.count("ahead_pipeline(") == 1 and len(re.findall(r"(?<![\w:])ahead_pipeline\(", draw)) == 1, "a pipeline is looked up from outside draw()"
+    assert len(re.findall(r"(?<![\w:])graphics_pipeline\(", re.sub(r"//[^\n]*", "", ahead))) == ap.count("graphics_pipeline(") == 2, "graphics_pipeline() is reached from outside ahead_pipeline()"
     for fn in ("void precompile_run(", "void state_list_prepare("):
         if fn in draw:
             b = body_of(draw, fn)

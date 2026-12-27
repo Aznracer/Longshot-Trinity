@@ -131,7 +131,7 @@ def check_sources():
         "a job the queue drops (its cancel) closes the entry too"
 
     # (the draw: the area it was last drawn in, each time it is looked up)
-    d = draw[draw.index("pe = graphics_pipeline(p, s, at, topo, types);"):]
+    d = draw[draw.index("pe = ahead_pipeline(p, s, at, topo, types);"):]
     d = d[:d.index("if (use.on) use.pipeline(")]
     assert "pe->area.store(a, std::memory_order_relaxed)" in d
 

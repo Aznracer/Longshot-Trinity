@@ -76,12 +76,17 @@
 #include "frame_notes.h"   // (v1.2.0: how long a load was, what a long frame did)
 #include "occ_trust.h"     // (v1.3.0: when the GPU's occlusion counts are believed)
 #include "occ_words.h"     // (v1.3.3: which conditions are on such a count)
+#include "ahead.h"         // (v1.4.0: a second thread that finds the next draws' programs and pipelines)
 #include "draw_stretches.h"   // (v0.8.99: how much of a frame other cores could record)
 #include "console_order.h"    // (Longshot Trinity v0.8.93: the frame loop in the console's order, its rules)
 #include "part_adaptive_fast.h"
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+#ifdef __PROSPERO__
+extern "C" void hos_ps5_frame_draws(int draws);   // (host/ps5/win32_ps5.c)
+extern "C" int hos_ps5_raise_thread(int steps);
+#endif
 
 namespace mkwvk {
 extern std::recursive_mutex menu_mu;
@@ -2436,8 +2441,11 @@ constexpr auto kStretchOps = [] {
 void early_start_op(uint32_t op);     // (early_start.h, below)
 void early_start_log(double frames);
 /// Each op that is not one of the state's, before it runs
+/// (v1.4.0: what they were counted for is decided, by a thread that prepares draws and records none. RX_VK_DRAW_STRETCHES=1: counted and logged again)
+const bool stretches_on = env_on("RX_VK_DRAW_STRETCHES");
 void stretch_op(const NvnState& s, uint32_t op) {
     if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] early_start_op(op);
+    if (!stretches_on) return;
     const int does = op < 64 ? kStretchOps[op] : (int)draw_stretches::kOther;
     if (does == -2) return;
     if (does == -1) {
@@ -2465,9 +2473,124 @@ void stretch_log(double frames) {
         m.ended(line, sizeof line, frames);
         logf("vk: draw stretches, %s, ended by: %s", which, line);
     };
-    say(stretches.loose, "a uniform update let by"), say(stretches.strict, "a uniform update ends one");
+    if (stretches_on) say(stretches.loose, "a uniform update let by"), say(stretches.strict, "a uniform update ends one");
     early_start_log(frames);
+    ahead_say(frames);
 }
+
+#include "ahead_walk.h"
+// ---- (v1.4.0, RX_VK_DRAW_AHEAD) the helper thread and its jobs ----
+struct {
+    NvnState s;            // (a job's state: written by the render thread before it is given, the helper's until it is over)
+    AheadJob job;
+    bool running = false;  // (the render thread is within a job)
+} ahead_its;
+bool ahead_on = false;     // (the render thread: the draws replay() makes are the job's)
+int64_t ahead_now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+void ahead_main() {
+    constexpr int64_t kAwake = 100'000;   // (awake this long after a job: most of a frame's follow each other closer)
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk draws ahead");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    ub_thread_off();
+#ifdef __PROSPERO__
+    // (the core below the render thread's: cores 5 to 8 share a cache, and what this thread asked for is in it)
+    const int64_t kept = env_int("RX_VK_RENDER_CORE", 6), core = env_int("RX_VK_AHEAD_CORE", kept > 1 ? kept - 1 : 0);
+    const uint64_t mask = core >= 1 && core <= 6 ? 3ull << (2 * core - 2) : 0;
+    const int prio = hos_ps5_raise_thread(8);   // (the game's threads go there too, and the render thread waits for a job's end)
+#else
+    const int prio = 0;
+    const int64_t core = 0;
+    const uint64_t mask = 0;
+#endif
+    const bool pinned = mask && SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)mask) != 0;
+    logf("vk: draws prepared ahead: a second thread finds the next draws' programs and pipelines (RX_VK_DRAW_AHEAD=0: off), on core %d%s, at priority %d", (int)core, pinned ? "" : " (not pinned)", prio);
+    ahead::Desk& desk = ahead_desk();
+    AheadWarm warm;
+    warm.base = host->guest_base(), warm.end = host->guest_size();
+    int64_t sleeps = 0;
+    for (uint32_t seen = 0;;) {
+        int64_t t0 = ahead_now_ns();
+        for (int i = 1; desk.asked.load(std::memory_order_acquire) == seen; i++) {
+            ahead::rest();
+            if ((i & 63) || ahead_now_ns() - t0 < kAwake) continue;
+            desk.asleep.store(1, std::memory_order_seq_cst);   // (then the look at what is asked: begin() writes that, then looks here)
+            uint32_t was = seen;
+            if (desk.asked.load(std::memory_order_seq_cst) == seen) {
+                sleeps++;
+                if (rec::g_wait_on_address) rec::g_wait_on_address(&desk.asked, &was, sizeof was, 1000);
+                else std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            desk.asleep.store(0, std::memory_order_relaxed);
+            t0 = ahead_now_ns();
+        }
+        seen = desk.asked.load(std::memory_order_acquire);
+        if (!desk.claim(seen)) continue;   // (called off before it began)
+        t0 = ahead_now_ns();
+        int64_t draws = 0, late = 0;
+        ahead_walk_begins();
+        ahead_walk(ahead_its.job, ahead_its.s, desk, warm, [&](const NvnState& s, int prim, uint32_t n, const uint8_t* op) {
+            draws++;
+            if (prim < 0) late++;
+            else ahead_prepare(s, prim, n, op, seen);
+        });
+        ahead_helper_did(draws, late, ahead_now_ns() - t0, sleeps);
+        sleeps = 0;
+        desk.finish(seen);
+    }
+}
+/// Whether a job is to be given now. HOS_AB may flip it: a job has a helper or none
+bool ahead_wanted() {
+#ifdef __PROSPERO__
+    static const int base = env_on_or("RX_VK_DRAW_AHEAD", 1);
+#else
+    static const int base = env_on_or("RX_VK_DRAW_AHEAD", 0);
+#endif
+    if (!base || !async_on() || !ahead_able()) return false;   // (without a render thread of its own this is one of the game's)
+    if (host->ab_value && !host->ab_value("RX_VK_DRAW_AHEAD", base)) return false;
+    static const bool made = [] {
+        try {
+            std::thread(ahead_main).detach();
+        } catch (const std::exception&) {
+            logf("vk: draws prepared ahead: no thread to be had: off");
+            return false;
+        }
+        return true;
+    }();
+    return made;
+}
+/// A submission's command buffers, from where the render thread goes on: the helper's too while this lives
+struct AheadRun {
+    const bool was = ahead_on;
+    bool mine = false;
+    AheadRun(const NvnState& s, const uint64_t* handles, int n, int cb, const uint8_t* p) {
+        ahead_on = false;   // (a submission within another, an early start's: its draws are not that job's)
+        if (ahead_its.running || dump_on() || !ahead_wanted()) return;
+        mine = ahead_its.running = ahead_on = true;
+        ahead_n = 0;
+        std::memcpy(static_cast<void*>(&ahead_its.s), &s, sizeof s);
+        ahead_its.job = {handles, n, cb, p};
+        ahead::Desk& desk = ahead_desk();
+        if (desk.begin() && rec::g_wake_by_address) rec::g_wake_by_address(&desk.asked);
+    }
+    ~AheadRun() {
+        if (mine) {
+            const int64_t t0 = ahead_now_ns();
+            ahead_desk().end();
+            ahead_waited(ahead_now_ns() - t0);
+            ahead_its.running = false;
+        }
+        ahead_on = was;
+    }
+    AheadRun(const AheadRun&) = delete;
+    AheadRun& operator=(const AheadRun&) = delete;
+};
+/// The next plain draw of the job, at op; over once it is made
+struct AheadDraw {
+    explicit AheadDraw(const uint8_t* op) {
+        if (ahead_on) ahead_desk().draw(++ahead_n), ahead_op = op;
+    }
+    ~AheadDraw() { ahead_op = nullptr; }
+};
 
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
@@ -2943,6 +3066,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             break;
         case NOP_DRAW: {
             const auto d = payload<nvn_p_draw>(a, avail);
+            const AheadDraw ahead(p);
             DrawArgs da;
             occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
             if (s.render_enabled && !s.raster_discard) {
@@ -2955,6 +3079,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         case NOP_DRAW_IDX: {
             const auto d = payload<nvn_p_draw_idx>(a, avail);
+            const AheadDraw ahead(p);
             DrawArgs da;
             occ_take(s, da);   // (longshot: RX_VK_OCC_QUERIES)
             if (s.render_enabled && !s.raster_discard) {
@@ -3726,10 +3851,13 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     VkCommandBuffer cmd = rec_cur->cmd;
     if (co_reset_due) co_reset_record(cmd);   // (console_order.h)
     const uint8_t* stop = nullptr;
-    for (; cb < n; cb++, p = nullptr) {
-        if (!handles[cb]) continue;
-        stop = replay_handle(cmd, p ? p : reinterpret_cast<const uint8_t*>(handles[cb]), may_stop);
-        if (stop) break;
+    {
+        const AheadRun ahead(*cur_state, handles, n, cb, p);   // (ahead.h)
+        for (; cb < n; cb++, p = nullptr) {
+            if (!handles[cb]) continue;
+            stop = replay_handle(cmd, p ? p : reinterpret_cast<const uint8_t*>(handles[cb]), may_stop);
+            if (stop) break;
+        }
     }
     if (stop) {
         QueueRun& q = qruns[queue];
@@ -6198,6 +6326,9 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
              took_ns / 1e6, at, (long long)draws, ms(PROF_SUBMIT) + ms(PROF_PRESENT), ms(PROF_PROGRAM), (long long)(read - l_loads), ms(PROF_PIPE), (long long)(up - l_uploads),
              (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
     }
+#ifdef __PROSPERO__
+    hos_ps5_frame_draws((int)draws);   // (HOS_PS5_SAMPLE=busy: the profiler's sign of a heavy view)
+#endif
     occ_say(took_ns, draws, prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT]);
     std::memcpy(l_prof, prof, sizeof prof), std::memcpy(l_main, main, sizeof main);
     l_wait = wait, l_loads = read, l_uploads = up, l_bytes = bytes;

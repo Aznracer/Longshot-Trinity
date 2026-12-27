@@ -89,6 +89,7 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.4.0 (a test, not released) | | not measured yet | |
 | v1.3.3 (a test, not released) | | not measured yet | |
 | v1.3.2 (a test, not released) | | not measured | |
 | v1.3.1 (a test, not released) | 51 to 55 fps on average | 38 to 60 fps, 53 on average, 4 less than v1.0.0 (v1.3.3 has why), over the Sacred Grove, the Graveyard, Kakariko, Hyrule Field and Kokiri Forest | Remote Play: 1440p output, 1080p display |
@@ -116,6 +117,9 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.4.0:** a test: a second processor thread runs a few hundred objects ahead of the one that prepares each frame. It finds the shaders each object needs and
+  brings what will be read closer. Its answers are compared with the first thread's own before they are used, and it switches itself off should they ever differ
+  (after PC Longshot's draw-ahead thread by Veix and HumanBean)
 - **v1.3.3:** a test: v1.3.0's gain, which cost more than it brought. Whether a thing is hidden was asked of the graphics chip again for each thing, up to 1,400 times a
   frame, each time with a stop in the drawing (1,489 drawing passes a frame for 291). It is now read where it was counted, and what is hidden is not prepared either.
   A check that switched off part of v1.1.0's gain by mistake no longer does

@@ -21,6 +21,8 @@ What Longshot Trinity added
   - the textures let go as memory runs out (gpu/vk/fast_release.h)
   - the draws never left out of a frame (gpu/vk/kept_draws.h), after Longshot Oberon 3.2.0
   - the looks at the GPU's occlusion counts before they are believed (gpu/vk/occ_trust.h), the menus' after Longshot Oberon 4.0.0
+  - the second thread that finds the next draws' programs and pipelines (gpu/vk/ahead.h, ahead_draw.h, ahead_walk.h), after PC
+    Longshot's #4220 by Veix and HumanBean, whose idea and rules it follows
   - render conditions evaluated on the GPU (gpu/vk/host_shaders/cond_eval.comp)
   - the queue between the title and klog (host/ps5/klog_queue.c), after Grapnel Shot Next
   - the title heap's patch (ps5/sdk-patches) and the driver's patches (ps5/mesa-patches), each naming its sources

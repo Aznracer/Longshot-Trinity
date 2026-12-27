@@ -47,6 +47,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
+#include "ahead.h"       // (v1.4.0: a second thread that finds the next draws' programs and pipelines)
 #include "kept_draws.h"  // (the draws never left out of a frame: a character's, one over the whole picture)
 #include "occ_trust.h"   // (kSide: the square the chip's counts are checked with)
 #ifdef TRACY_ENABLE
@@ -11527,6 +11528,7 @@ bool program_pick_decides(const Program& p) {
     return !m->skip && memo_answers_hold(*s, p, *m, registrations_generation());
 }
 
+#include "ahead_draw.h"   // (v1.4.0: what a second thread found for draw() below)
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
@@ -11649,7 +11651,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
         HT_SCOPE_DRAW("program_for");   // (here, not in vk_shader.cpp: that file is part of the shader caches' stamp)
 #endif
-        cp = program_for_fast(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);
+        cp = ahead_program(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types, at);
     }
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
     {   // (longshot, a test) RX_VK_NO_MESH=1: task / mesh draws left out, to see what they draw; =2: the others left out
@@ -11853,7 +11855,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ensure_layout(p);
         }
         const int64_t pipes_new = use.on ? use_counters.pipes_new : 0;   // (another file's thread-local: read for the life log only)
-        pe = graphics_pipeline(p, s, at, topo, types);
+        pe = ahead_pipeline(p, s, at, topo, types);
         static const bool pr_on = pr_keep() != 0;
         if (pr_on) {   // (grapnel, PR1: the area it was last drawn in)
             const uint32_t a = pr_area.load(std::memory_order_relaxed);

@@ -238,7 +238,7 @@ def main():
     pre = pre.replace("HANDLE_IS_INTEGER", block(sh, "bool handle_is_integer(uint32_t handle) {")).replace("STILL_VALID", rule)
     pre = pre.replace("HANDLE_OF", "template <class D>\n" + block(dr, "uint32_t handle_of(const NvnState& s, const Stage& st, const D& d, uint32_t k) {"))
     head = (ROOT / "gpu/vk/prog_memo.h").read_text(encoding="utf-8")
-    for need in ("cp = program_for_fast(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types);",
+    for need in ("cp = ahead_program(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types, at);",   # (ahead_draw.h: which asks the table)
                  "const Program* cp = program_for_fast(s, ProgramKind::Compute, types);"):
         if need not in dr:
             raise SystemExit("FAIL: vk_draw.cpp does not ask the table: " + need)

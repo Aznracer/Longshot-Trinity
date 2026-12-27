@@ -1231,7 +1231,9 @@ void hos_ps5_timing_probe(void) {
    counted: the instruction, then up to 10 return addresses found through the frame pointers (everything here is built
    with them; a sample in a system library starts from the word at its stack pointer, as its system-call wrappers are
    leaf functions). /app0/ps5_samples.txt gets one line per thread and chain: "<count> <thread> <eboot offset>..."
-   (ps5/tools/samples.py names them). No allocation and no thread-local storage in the handler. ---- */
+   (ps5/tools/samples.py names them). No allocation and no thread-local storage in the handler.
+   HOS_PS5_SAMPLE=busy,<seconds>[,<draws>] (Longshot Trinity v1.4.0): from the first frame of so many draws on (3500), only while the frames have as many, until
+   that many seconds of them are in: a scene's heaviest view, whenever the player stands before it ---- */
 #include <signal.h>
 #include <ucontext.h>
 #include <ps5platform/context.h>   /* (the console's machine context: mc_rip where the fork's header puts it) */
@@ -1243,6 +1245,8 @@ typedef struct { pthread_t th; char name[32]; volatile int used; SampleChain cha
 static SampleThread *sample_threads;
 static volatile int sample_n;
 static volatile int sample_on;
+static volatile int sample_draws, sample_busy_at;   /* (busy: the last frame's draws; how many make one) */
+void hos_ps5_frame_draws(int draws) { sample_draws = draws; }
 
 void hos_ps5_sample_register(void) {
     static _Thread_local int registered;   /* (once a thread: the renderer's own threads come by SetThreadPriority) */
@@ -1304,13 +1308,18 @@ static void sample_handler(int sig, siginfo_t *si, void *uctx) {
 static void *sampler_main(void *arg) {
     const int start = (int)(intptr_t)arg >> 16, seconds = (int)(intptr_t)arg & 0xffff;
     sceKernelUsleep((unsigned)start * 1000000u);
+    while (sample_busy_at && sample_draws < sample_busy_at) sceKernelUsleep(100000);
     sample_on = 1;
-    fprintf(stderr, "[ps5] sampling %d threads for %d s\n", sample_n, seconds);
-    const double end = now_ms() + seconds * 1000.0;
-    while (now_ms() < end) {
-        for (int i = 0; i < sample_n && i < SAMPLE_THREADS; i++)
+    fprintf(stderr, "[ps5] sampling %d threads for %d s%s\n", sample_n, seconds, sample_busy_at ? " of busy frames" : "");
+    double left = seconds * 1000.0, last = now_ms();
+    while (left > 0) {
+        const int now_too = !sample_busy_at || sample_draws >= sample_busy_at;
+        for (int i = 0; now_too && i < sample_n && i < SAMPLE_THREADS; i++)
             if (sample_threads[i].used) pthread_kill(sample_threads[i].th, SIGUSR1);
         sceKernelUsleep(2000);
+        const double t = now_ms();
+        if (now_too) left -= t - last;
+        last = t;
     }
     sample_on = 0;
     sceKernelUsleep(50000);
@@ -1333,8 +1342,12 @@ static void *sampler_main(void *arg) {
 }
 void hos_ps5_sample_start(void) {
     const char *e = getenv("HOS_PS5_SAMPLE");
-    int start = 0, seconds = 0;
-    if (!e || sscanf(e, "%d,%d", &start, &seconds) != 2 || seconds <= 0) return;
+    int start = 0, seconds = 0, busy = 3500;
+    if (!e) return;
+    if (!strncmp(e, "busy,", 5)) {
+        if (sscanf(e + 5, "%d,%d", &seconds, &busy) < 1 || seconds <= 0 || busy <= 0) return;
+        sample_busy_at = busy;
+    } else if (sscanf(e, "%d,%d", &start, &seconds) != 2 || seconds <= 0) return;
     sample_threads = calloc(SAMPLE_THREADS, sizeof *sample_threads);
     if (!sample_threads) return;
     struct sigaction sa;
@@ -1345,6 +1358,17 @@ void hos_ps5_sample_start(void) {
     sigaction(SIGUSR1, &sa, NULL);
     pthread_t t;
     if (pthread_create(&t, NULL, sampler_main, (void *)(intptr_t)(start << 16 | (seconds & 0xffff))) == 0) pthread_detach(t);
+}
+
+/* The calling thread a few steps before the others of its kind (SetThreadPriority only lowers here): the renderer's helper, whose job's end the render thread
+   waits for (gpu/vk/ahead.h). A lower number goes first. Its priority now, or -1: left as it was */
+int scePthreadGetprio(pthread_t thread, int *priority) __attribute__((weak));
+int scePthreadSetprio(pthread_t thread, int priority) __attribute__((weak));
+int hos_ps5_raise_thread(int steps) {
+    int was = 0;
+    if (!scePthreadGetprio || !scePthreadSetprio || scePthreadGetprio(pthread_self(), &was) != 0) return -1;
+    const int to = was - steps < 256 ? 256 : was - steps;
+    return scePthreadSetprio(pthread_self(), to) == 0 ? to : -1;
 }
 
 /* ---- SRW locks (host/posix/windows.h): one word, zero when free. Bit 31 a writer holds it, bit 30 a thread sleeps on
