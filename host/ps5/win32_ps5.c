@@ -1053,16 +1053,7 @@ int clock_gettime(clockid_t id, struct timespec *ts) {
    /data/longshot/roms was not found: the game started on an empty romfs/ beside it, its heaps' sizes unread, and its
    graphics heap's creation wrote to guest 0 */
 #include <dirent.h>
-static int ps5_is_oot_nup(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    static char hdr[16384];
-    const size_t got = fread(hdr, 1, sizeof hdr - 1, f);
-    fclose(f);
-    for (size_t i = 0; got >= 16 && i + 16 <= got; i++)
-        if (strncasecmp(hdr + i, "0400486024dec000", 16) == 0) return 1;
-    return 0;
-}
+#include "game_on_drive.h"
 static int ps5_find_any_nup_in_dir(const char *dir, char *out, size_t out_sz) {
     DIR *d = opendir(dir);
     if (!d) return 0;
@@ -1072,13 +1063,29 @@ static int ps5_find_any_nup_in_dir(const char *dir, char *out, size_t out_sz) {
         const size_t len = strlen(name);
         if (name[0] == '.' || len <= 4 || strcasecmp(name + len - 4, ".nup")) continue;
         const int n = snprintf(out, out_sz, "%s/%s", dir, name);
-        if (n > 0 && (size_t)n < out_sz && access(out, R_OK) == 0 && ps5_is_oot_nup(out)) {
+        if (n > 0 && (size_t)n < out_sz && access(out, R_OK) == 0 && nup_is_oot(out)) {
             closedir(d);
             return 1;
         }
     }
     closedir(d);
     return 0;
+}
+/* (v1.0.1) The game's file on a USB drive or extended storage, looked for once; NULL: none */
+const char *hos_ps5_nup_on_drive(void) {
+    static char path[PATH_MAX];
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        GameOnDrive g = {0, 0};
+        const double from = now_ms();
+        const int found = game_on_drive(&g, "/mnt", path, sizeof path);
+        if (!found) path[0] = 0;
+        if (found) fprintf(stderr, "[ps5] the game's file is on a drive: %s (found in %.0f ms). Leave the drive in while you play\n", path, now_ms() - from);
+        else if (g.drives) fprintf(stderr, "[ps5] %d USB or extended storage drives, and no .nup of the game on them, two folders deep (looked for %.0f ms)\n", g.drives, now_ms() - from);
+        else fprintf(stderr, "[ps5] no USB or extended storage drive is there for the title (ShadowMountPlus 1.7beta4 and later shows them to its titles)\n");
+    }
+    return path[0] ? path : NULL;
 }
 const char *hos_ps5_nup(void) {
     static char discovered[PATH_MAX];
@@ -1096,7 +1103,8 @@ const char *hos_ps5_nup(void) {
         if (ps5_find_any_nup_in_dir(scan_dirs[i], discovered, sizeof discovered)) return discovered;
     for (size_t i = 1; i < sizeof places / sizeof *places; i++)
         if (access(places[i], R_OK) == 0) return places[i];
-    return places[0];
+    const char *const drive = hos_ps5_nup_on_drive();
+    return drive ? drive : places[0];
 }
 static double file_probe_read_gap;
 static void *file_probe_read(void *unused) {   /* (the game's own reads: 64 KiB pieces of its package, here and there) */

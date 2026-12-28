@@ -84,6 +84,12 @@ def check_source():
     for needle in ("texture_ahead::allowance_ns(draws, ", "ahead_queue.trim(", "texture_ahead::save_drawn("):
         if needle not in frame:
             fail.append("texture_ahead_frame no longer has: " + needle)
+    # (the console, v1.0.1: only what the load under way made, only with room, by what a texture is alone, and the list written off the drawing thread)
+    for needle in ("texture_ahead::console_room(hos_ps5_direct_room(), ps5_gov_cap() != 0)", "texture_ahead::of_this_load(made, ahead_light.since_ms)", "ahead_queue.later("):
+        if needle not in run:
+            fail.append("texture_ahead_run no longer has, for the console: " + needle)
+    if "small_file_job([set = ahead_drawn]" not in frame:
+        fail.append("texture_ahead_frame: the console's list is written by the thread that draws")
     # what a draw samples for the first time is remembered; what was prepared is not learnt from itself
     up = block(tex, "bool upload(Texture& tex, const Ranges* dirty)")
     if "ahead_learn(tex);" not in up or "!ahead_running" not in up:

@@ -365,7 +365,7 @@ class Window(QWidget):
         send_row.addWidget(self.send)
         self.send_note = QLabel("When the build is done: copy the title folder to <b>/data/homebrew</b> on the console yourself, "
                                 "or send it from here with the console's FTP server running. Your game file goes to the console as "
-                                "<b>/data/longshottrinity/oot.nup</b>.")
+                                "<b>/data/longshottrinity/oot.nup</b>, or stays on a USB drive (exFAT) that is left plugged in.")
         self.send_note.setWordWrap(True)
         self.send_note.setTextFormat(Qt.TextFormat.RichText)
         ftp_card = QFrame()   # (without it the window did not open: Plus's v0.3.6 source names it and never makes it)

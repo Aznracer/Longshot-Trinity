@@ -121,6 +121,31 @@ int main(int argc, char** argv) {
     CHECK(place(sa + 1, 0x10a9cca400ull) != at_a);
     CHECK(place(0, 0x10a9cca400ull) == 0);       // (no signature: no entry)
 
+    // ---- the console (Longshot Trinity v1.0.1): a warp's loading screen ----
+    {
+        Light l;
+        l.frame(1500, 1000);
+        CHECK(l.since_ms == 0 && !of_this_load(990, l.since_ms));       // (play: nothing is a load's)
+        l.frame(5, 2000), l.frame(7, 2016), l.frame(3, 2033);
+        CHECK(l.since_ms == 2000);                                      // (since the first light frame, not the last)
+        CHECK(of_this_load(2500, l.since_ms) && of_this_load(1600, l.since_ms) && !of_this_load(1400, l.since_ms));   // (the fade's, not the place behind's)
+        l.frame(1200, 5000);
+        CHECK(l.since_ms == 0);
+        CHECK(console_room(1536ull << 20, false) && !console_room((1536ull << 20) - 1, false) && !console_room(4096ull << 20, true));
+        CHECK(kept_for_a_turn(100, 1299) && !kept_for_a_turn(100, 1300) && !kept_for_a_turn(0, 5));
+        Queue<int> q;
+        q.made(0x100, 1000, 7);
+        int got = 0;
+        CHECK(!q.take(1100, &got, kConsoleSettleMs) && q.take(1200, &got, kConsoleSettleMs) && got == 7);
+        q.later(0x100, 1200, 8);                                        // (looked at again a while later, its making still known)
+        int64_t made = 0;
+        CHECK(q.made_at(0x100, &made) && made == 1000);
+        CHECK(!q.take(1300, &got, kConsoleSettleMs) && q.take(1400, &got, kConsoleSettleMs) && got == 8);
+        q.later(0x100, 1400, 9);
+        q.gone(0x100);                                                  // (released meanwhile: not looked at)
+        CHECK(!q.take(9000, &got, kConsoleSettleMs) && !q.made_at(0x100, &made));
+    }
+
     // ---- the list is bounded: full, it starts again with the next new texture ----
     // (a save loaded again puts some of its textures elsewhere, each a new entry: it would grow without end)
     std::unordered_set<uint64_t> list;

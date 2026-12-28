@@ -1247,12 +1247,13 @@ static int game_main(int argc, char **argv) {
                 if (hos_romfs_dir == beside_romfs) {
                     int nup_romfs_open(const char *package);
                     const char *hos_ps5_nup(void);
+                    const char *hos_ps5_nup_on_drive(void);
                     uint64_t nup_romfs_short(uint64_t *of);
                     void hos_ps5_notify(const char *text);
                     void hos_ps5_exit(int code);
-                    const char *const nup = hos_ps5_nup();
+                    const char *nup = hos_ps5_nup();
                     uint64_t of = 0, missing;
-                    if (nup_romfs_open(nup)) {
+                    if (nup_romfs_open(nup) || ((nup = hos_ps5_nup_on_drive()) != NULL && nup_romfs_open(nup))) {
                         hos_romfs_dir = "/nup/romfs";
                         /* (Longshot Trinity v0.8.97) a copy that was cut off, or none: said on the screen. The game waited at "Starting the game" for files that never came */
                         if ((missing = nup_romfs_short(&of)) != 0) {
@@ -1262,7 +1263,7 @@ static int game_main(int argc, char **argv) {
                             hos_ps5_notify(note);
                         }
                     } else if (GetFileAttributesA(beside_romfs) == INVALID_FILE_ATTRIBUTES) {
-                        hos_ps5_notify("Longshot Trinity: your game file is not on the PS5, or can't be read. Copy your .nup to /data/longshottrinity/oot.nup, then start again");
+                        hos_ps5_notify("Longshot Trinity: your game file is not on the PS5, or can't be read. Copy your .nup to /data/longshottrinity/oot.nup, or to a USB drive (exFAT) you leave plugged in, then start again");
                         Sleep(1500);
                         hos_ps5_exit(1);
                     }

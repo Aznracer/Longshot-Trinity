@@ -59,7 +59,9 @@ struct Longs {
 /// Each run of 600 frames has one or a few
 struct Lates {
     static constexpr int64_t kLateNs = 21'000'000;
+    static constexpr int kPlaces = 8;
     int64_t n = 0, took = 0, render = 0, uploads = 0, programs = 0, main_ran = 0, main_blocked = 0, bytes = 0;
+    int at[kPlaces] = {};   // (v1.0.1) the first ones' places in the 600 presents
     bool frame(int64_t took_ns, int64_t draws) { return took_ns >= kLateNs && took_ns < kLongNs && draws >= kMany; }
 };
 

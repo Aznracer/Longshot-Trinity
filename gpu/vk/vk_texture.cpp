@@ -32,6 +32,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <functional>
 #include <thread>
 #include <tuple>
 #include <unordered_set>
@@ -423,6 +424,21 @@ bool carried_whole_take(uint64_t key);   // (below, with the restored textures: 
 uint64_t evicted_key(uint64_t gpu, uint32_t w, uint32_t h, uint32_t fmt) {
     return gpu ^ ((uint64_t)w << 48) ^ ((uint64_t)h << 32) ^ ((uint64_t)fmt << 20);
 }
+/// (Longshot Trinity v1.0.1) How many textures the budget let go come back, and how soon: what the time they are kept (evict_slide.h) is judged by. Said every 600 presents
+struct BackAgain {
+    std::unordered_map<uint64_t, uint64_t> went;   // (evicted_key -> the present it went at; evicted_mu)
+    uint64_t gone = 0, back = 0, soon = 0, bytes = 0;
+    void let_go(uint64_t key) {
+        if (went.size() > 30000) went.clear();
+        went[key] = frame_no, gone++;
+    }
+    void made(uint64_t key, uint64_t size) {
+        const auto it = went.find(key);
+        if (it == went.end()) return;
+        back++, bytes += size, soon += frame_no - it->second < 3600;
+        went.erase(it);
+    }
+} back_again;
 bool remade_log_on() {
     static const bool on = getenv("RX_VK_LOG_REMADE") && atoi(getenv("RX_VK_LOG_REMADE")) != 0;
     return on;
@@ -3138,6 +3154,21 @@ void kinds_file_load() {   // (kinds_memo_mu held)
 }
 /// Every 300 frames: kinds_by_content written to its file, if it has new entries (the replay thread; a few ms at most, as the
 /// textures drawn's list)
+#ifdef __PROSPERO__
+/// (Longshot Trinity v1.0.1) A small file of cache/ written on a thread of its own, one after another: the console's file system takes milliseconds to make, write and rename even
+/// a small one, and these two were written every 300 frames by the thread that draws, whenever a texture not met before had come
+void small_file_job(std::function<void()> job) {
+    static std::mutex writing;
+    try {
+        std::thread([job = std::move(job)] {
+            helper_thread_start();
+            std::lock_guard one(writing);
+            job();
+        }).detach();
+    } catch (const std::exception&) {   // (no thread to be had: the next save has it all again)
+    }
+}
+#endif
 void kinds_file_frame() {
     static uint64_t frames = 0;
     if (++frames % 300) return;
@@ -3149,14 +3180,20 @@ void kinds_file_frame() {
         m.reserve(kinds_by_content.size());
         for (const auto& [k, v] : kinds_by_content) m.emplace(k, (uint16_t)(v.kinds | v.asked << 8));
     }
-    if (!astc_kinds_file::save(cache_path("longshot_astc_kinds.bin").c_str(), m)) {
+    const auto save = [](const astc_kinds_file::Map& kinds) {
+        if (astc_kinds_file::save(cache_path("longshot_astc_kinds.bin").c_str(), kinds)) return;
         {
             std::lock_guard lk(kinds_memo_mu);
             kinds_file_dirty = true;   // (tried again 300 frames on)
         }
-        static bool told = false;
-        if (!told) told = true, logf("vk: ASTC blocks' kinds: the file could not be written (cache/)");
-    }
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) logf("vk: ASTC blocks' kinds: the file could not be written (cache/)");
+    };
+#ifdef __PROSPERO__
+    small_file_job([save, kinds = std::move(m)] { save(kinds); });
+#else
+    save(m);
+#endif
 }
 /// The hash of the storage's n bytes at gpu (xxh64, ~10 GB/s: a fifth of what reading its blocks' kinds takes), from live memory
 /// or from the capture's copy, as range_kinds reads them. The blocks' hash as blocks_hash_memoized takes it (64 MB at a time),
@@ -4761,6 +4798,12 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         if (mode != 0) gpu_wrote_btree.watch(p->id, p->gpu, p->gpu + p->guest_size);
     }
     watch_tex(p, "made");
+#ifdef __PROSPERO__
+    if (p->guest_size) {
+        std::lock_guard lk(evicted_mu);
+        back_again.made(evicted_key(p->gpu, p->width, p->height, p->nvn_format), p->guest_size);
+    }
+#endif
     if (remade_log_on()) {   // (one evicted not long ago, made again)
         std::lock_guard lk(evicted_mu);
         auto ev = evicted_at.find(evicted_key(p->gpu, p->width, p->height, p->nvn_format));
@@ -5470,7 +5513,7 @@ bool ahead_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_TEX_AHEAD");
 #ifdef __PROSPERO__
-        return e && atoi(e) != 0;   // (PS5: off without =1: it holds ~250 MB more, and the console's room is what runs out)
+        return !e || atoi(e) != 0;   // (PS5: off until v1.0.1, which prepares only what a load makes, and only with 1.5 GB free: texture_ahead.h console_room)
 #else
         return !e || atoi(e) != 0;
 #endif
@@ -5478,15 +5521,27 @@ bool ahead_on() {
     return on;
 }
 std::mutex ahead_mu;   // (the host's threads announce textures, the replay's prepare them: the queue, the list, the counts)
-texture_ahead::Queue<nvn_tex> ahead_queue;
+struct AheadItem {
+    nvn_tex t;
+    int looks = 0;   // (the console's: how often its storage was not one the list knows)
+};
+texture_ahead::Queue<AheadItem> ahead_queue;
+texture_ahead::Light ahead_light;           // (the console's: since when the screen is a load's)
 std::unordered_set<uint64_t> ahead_drawn;   // (the signatures of the textures a draw has sampled: this run's and the file's)
 bool ahead_loaded = false, ahead_dirty = false;
 std::atomic<int64_t> ahead_allow_ns{0}, ahead_spent_ns{0};   // (this frame's allowance and what the replay has spent of it)
 uint64_t ahead_budget_bytes = 0;                  // (the cache's budget as texture_frame last had it; 0: not known yet, no room)
 struct AheadCounts {
-    int64_t prepared, bytes, ns, not_drawn_before, learnt, late, not_soon, stale, no_room;
+    int64_t prepared, bytes, ns, not_drawn_before, learnt, late, not_soon, stale, no_room, before_load;
 } ahead_n{};
 
+#ifdef __PROSPERO__
+constexpr const char* kAheadFile = "trinity_textures_seen.bin";   // (the console's list is by what a texture is alone: never read as the other)
+constexpr int64_t kAheadSettleMs = texture_ahead::kConsoleSettleMs;
+#else
+constexpr const char* kAheadFile = "longshot_textures_drawn.bin";
+constexpr int64_t kAheadSettleMs = texture_ahead::kSettleMs;
+#endif
 int64_t ahead_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -5501,6 +5556,9 @@ bool ahead_wanted(const nvn_texdesc& d, uint64_t gpu, uint64_t size) {
 uint64_t ahead_signature(const nvn_texdesc& d, const nvn_texlayout& L, uint64_t gpu) {
     uint64_t avail = 0;
     const uint8_t* p = host->gpu_ptr(gpu, &avail);
+#ifdef __PROSPERO__   // (by what it is alone: the game puts it elsewhere each time)
+    return texture_ahead::signature((uint32_t)d.format, d.width, d.height, d.depth, d.levels, L.size, p && avail >= L.size ? p : nullptr);
+#endif
     return texture_ahead::place(texture_ahead::signature((uint32_t)d.format, d.width, d.height, d.depth, d.levels, L.size,
                                                          p && avail >= L.size ? p : nullptr),
                                 gpu);
@@ -5508,7 +5566,7 @@ uint64_t ahead_signature(const nvn_texdesc& d, const nvn_texlayout& L, uint64_t 
 void ahead_load() {   // (ahead_mu held)
     if (ahead_loaded) return;
     ahead_loaded = true;
-    const bool ok = texture_ahead::load_drawn(cache_path("longshot_textures_drawn.bin").c_str(), &ahead_drawn);
+    const bool ok = texture_ahead::load_drawn(cache_path(kAheadFile).c_str(), &ahead_drawn);
     logf("vk: textures ahead: %zu textures drawn before are known%s (RX_VK_TEX_AHEAD)", ahead_drawn.size(),
          ok ? "" : " (no list yet: this run starts it)");
 }
@@ -5535,7 +5593,7 @@ void ahead_learn(const Texture& tex) {
 void texture_ahead_made(const nvn_tex* t) {
     if (!ahead_on() || !t || !ahead_wanted(t->d, t->gpu, t->L.size)) return;
     std::lock_guard lk(ahead_mu);
-    ahead_queue.made(t->gpu, ahead_now_ms(), *t);
+    ahead_queue.made(t->gpu, ahead_now_ms(), {*t});
 }
 void texture_ahead_gone(const nvn_tex* t) {
     if (!ahead_on() || !t) return;
@@ -5549,23 +5607,36 @@ void texture_ahead_frame(int64_t draws) {
     ahead_allow_ns = texture_ahead::allowance_ns(draws, budget_ns);
     ahead_spent_ns = 0;
     std::lock_guard lk(ahead_mu);
+    ahead_light.frame(draws, ahead_now_ms());
     ahead_n.stale += ahead_queue.trim(ahead_now_ms());
     static uint64_t frames = 0;
     if (++frames % 300) return;
+#ifdef __PROSPERO__
+    if (ahead_dirty && frames % 3600 == 0) {   // (once a minute at most)
+        ahead_dirty = false;
+        small_file_job([set = ahead_drawn] {
+            if (!texture_ahead::save_drawn(cache_path(kAheadFile).c_str(), set)) {
+                static std::atomic<bool> told{false};
+                if (!told.exchange(true)) logf("vk: textures ahead: the list of textures drawn could not be written (cache/)");
+            }
+        });
+    }
+#else
     if (ahead_dirty) {
         ahead_dirty = false;
-        if (!texture_ahead::save_drawn(cache_path("longshot_textures_drawn.bin").c_str(), ahead_drawn)) {
+        if (!texture_ahead::save_drawn(cache_path(kAheadFile).c_str(), ahead_drawn)) {
             static bool told = false;
             if (!told) told = true, logf("vk: textures ahead: the list of textures drawn could not be written (cache/)");
         }
     }
+#endif
     static AheadCounts last{};
     if (std::memcmp(&last, &ahead_n, sizeof last)) {
         logf("vk: textures ahead: %lld prepared so far (%.0f MB of images, %.0f ms); a draw's first uploads: %lld new to the list, "
              "%lld known and not prepared in time, %lld drawn too long after they were made to be kept; made and never drawn "
-             "before %lld, let go for their age %lld; %zu waiting, %zu in the list%s",
+             "before %lld, let go for their age %lld, of before the load %lld; %zu waiting, %zu in the list%s",
              (long long)ahead_n.prepared, ahead_n.bytes / 1048576.0, ahead_n.ns / 1e6, (long long)ahead_n.learnt,
-             (long long)ahead_n.late, (long long)ahead_n.not_soon, (long long)ahead_n.not_drawn_before, (long long)ahead_n.stale,
+             (long long)ahead_n.late, (long long)ahead_n.not_soon, (long long)ahead_n.not_drawn_before, (long long)ahead_n.stale, (long long)ahead_n.before_load,
              ahead_queue.waiting(),
              ahead_drawn.size(), ahead_n.no_room ? "; the cache had no room at times" : "");
         last = ahead_n;
@@ -5586,18 +5657,39 @@ void texture_ahead_run() {
         {
             std::lock_guard lk(ahead_mu);
             ahead_load();
-            if (!texture_ahead::room(total_bytes, ahead_budget_bytes)) {
+#ifdef __PROSPERO__
+            const bool room = texture_ahead::console_room(hos_ps5_direct_room(), ps5_gov_cap() != 0);
+#else
+            const bool room = texture_ahead::room(total_bytes, ahead_budget_bytes);
+#endif
+            if (!room) {
                 ahead_n.no_room++;
                 break;
             }
-            if (!ahead_queue.take(now, &t)) break;
+            AheadItem item;
+            if (!ahead_queue.take(now, &item, kAheadSettleMs)) break;
+            t = item.t;
+#ifdef __PROSPERO__
+            int64_t made = 0;
+            if (!ahead_queue.made_at(t.gpu, &made) || !texture_ahead::of_this_load(made, ahead_light.since_ms)) {   // (the place behind's)
+                ahead_n.before_load++;
+                continue;
+            }
+#endif
             known = ahead_drawn.count(ahead_signature(t.d, t.L, t.gpu)) != 0;
+#ifdef __PROSPERO__
+            if (!known && ++item.looks < texture_ahead::kConsoleLooks) {   // (not written yet, perhaps)
+                ahead_queue.later(t.gpu, now, item);
+                continue;
+            }
+#endif
             if (!known) ahead_n.not_drawn_before++;
         }
         if (!known) continue;
         // (as a draw's first use of it would: made, and uploaded from the game's memory, into this recording's uploads)
         const uint64_t bytes0 = total_bytes;
-        if (texture_get(&t, true)) {
+        if (Texture* const made = texture_get(&t, true)) {
+            if (total_bytes > bytes0) made->ahead_at = frame_no;
             std::lock_guard lk(ahead_mu);
             ahead_n.prepared++, ahead_n.bytes += (int64_t)(total_bytes - std::min(total_bytes, bytes0));
         }
@@ -8810,6 +8902,7 @@ void texture_frame(uint64_t completed) {
     // still has stays). Without it, the area behind stayed in memory until the budget pressed, and a load into a bigger area
     // met it there. The game's textures come back from its own memory when it draws them again. RX_VK_AREA_RELEASE=0: off;
     // on by default on the PS5, where memory is short
+    bool area_entered = false;   // (v1.0.1: this pass is the one after a new area is entered, not one for want of memory)
     const uint64_t area_from = [&]() -> uint64_t {
 #ifdef __PROSPERO__
         static const bool on = [] { const char* e = getenv("RX_VK_AREA_RELEASE"); return !e || atoi(e) != 0; }();
@@ -8839,7 +8932,8 @@ void texture_frame(uint64_t completed) {
                 const uint64_t room = hos_ps5_direct_room();
                 if (run_from != seen) seen = run_from, room_at = room;
                 const uint64_t taken = room_at > room ? room_at - room : 0;
-                if (asked_for != run_from && ((quiet_from && room < line && taken >= fall) || (room < ahead && (!quiet_from || taken >= fall * 4)))) {
+                // (v1.0.1: under 1.75 GB free already once twice the fall is taken, not four times: textures are kept longer in play now, evict_slide.h, and a load may begin with less)
+                if (asked_for != run_from && ((quiet_from && room < line && taken >= fall) || (room < ahead && (!quiet_from || taken >= fall * (room < (1792ull << 20) ? 2 : 4))))) {
                     asked_for = run_from;
                     logf("vk: a load under way (quiet since frame %llu%s, %llu MiB taken since, %llu MiB free): the area behind let go "
                          "(RX_VK_LOAD_RELEASE_MB, RX_VK_LOAD_ROOM_MB)", (unsigned long long)run_from, quiet_from ? "" : ", the next area's textures are coming in",
@@ -8866,7 +8960,7 @@ void texture_frame(uint64_t completed) {
 #endif
         const uint64_t at = area_entered_frame();
         if (!on || !at || at == done || frame_no < at + 120) return 0;
-        done = at;
+        done = at, area_entered = true;
         logf("vk: an area entered at frame %llu: the textures not used since frame %llu let go (RX_VK_AREA_RELEASE; %llu MB "
              "held)", (unsigned long long)at, (unsigned long long)(at > 60 ? at - 60 : 1), (unsigned long long)(total_bytes >> 20));
         return at > 60 ? at - 60 : 1;
@@ -9037,6 +9131,8 @@ void texture_frame(uint64_t completed) {
         if (slide_on && !sweep && evict_to == 0) {
             static const uint64_t top = getenv("RX_VK_EVICT_KEEP_PRESENTS") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_EVICT_KEEP_PRESENTS"))) : 300;
             static const uint64_t hi = evict_slide::keep_room(getenv("RX_VK_EVICT_KEEP_ROOM_MB"), ps5_tex_reserve());
+            // (Longshot Trinity v1.0.1) and up to two minutes with more than 2 GB free, all of it from 2.5 GB on. RX_VK_EVICT_FAR_PRESENTS=300: 10 s at the most, as before
+            static const uint64_t far_top = getenv("RX_VK_EVICT_FAR_PRESENTS") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_EVICT_FAR_PRESENTS"))) : 3600;
             static const bool caps = [] {
                 if (const char* e = getenv("RX_VK_EVICT_CAP_N")) slide_cap_n = (uint64_t)std::max(1, atoi(e));
                 if (const char* e = getenv("RX_VK_EVICT_CAP_MB")) slide_cap_b = (uint64_t)std::max(1, atoi(e)) << 20;
@@ -9044,13 +9140,17 @@ void texture_frame(uint64_t completed) {
             }();
             (void)caps;
             const uint64_t room = hos_ps5_direct_room(), lo = ps5_tex_reserve();
-            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, min_unused, top),
+            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, far_top),
                                                                     evict_slide::rate_scale(slide_rate.per_s)));
             slide_cap = room > lo;
             if (!slide_told_at || frame_no - slide_told_at >= 600) {
                 slide_told_at = frame_no;
                 logf("vk: over the budget, textures kept until unused for %llu presents (%llu MiB free, %.0f presents a second; "
                      "RX_VK_EVICT_SLIDE)", (unsigned long long)slide_unused, (unsigned long long)(room >> 20), slide_rate.per_s);
+                std::lock_guard lk(evicted_mu);
+                logf("vk: textures let go since the last such line: %llu; %llu made again (%llu MB), %llu of them within a minute", (unsigned long long)back_again.gone,
+                     (unsigned long long)back_again.back, (unsigned long long)(back_again.bytes >> 20), (unsigned long long)back_again.soon);
+                back_again.gone = back_again.back = back_again.soon = back_again.bytes = 0;
             }
         }
     }
@@ -9099,6 +9199,7 @@ void texture_frame(uint64_t completed) {
         if (frame_no - last < need_dead) continue;   // (SIEVE orders young unvisited textures before older visited victims)
         const bool shifted = drawn_over_shifted(tex);
         if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
+        if (area_entered && !shifted && texture_ahead::kept_for_a_turn(tex->ahead_at, frame_no)) continue;   // (v1.0.1: prepared in the load just behind, not looked at yet)
         if (tex->last_value > completed || tex->retiring) continue;
         // (nor what the GPU wrote and the game still has: the image is its only copy, and one made again over that
         // storage started empty or from stale memory: a sky or course texture drawn once, garbage from then on)
@@ -9348,6 +9449,12 @@ void texture_frame(uint64_t completed) {
             if (evicted_from_memory.size() > 50000) evicted_from_memory.clear();   // (a bound)
             evicted_from_memory[evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format)] = tex->guest_size;
         }
+#ifdef __PROSPERO__
+        if (!tex->gpu_written && tex->uploaded) {
+            std::lock_guard lk(evicted_mu);
+            back_again.let_go(evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format));
+        }
+#endif
         if (remade_log_on()) {
             std::lock_guard lk(evicted_mu);
             if (evicted_at.size() > 20000) evicted_at.clear();   // (a bound: only the recent ones matter)

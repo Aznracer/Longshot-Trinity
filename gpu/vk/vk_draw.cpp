@@ -15426,7 +15426,7 @@ struct NetworkTrial {
     uint32_t first = 0;   // (the pool's query of the dispatch being timed)
     static bool wanted() {
 #ifdef __PROSPERO__
-        constexpr int normal = TRINITY_TEST_BUILD;
+        constexpr int normal = TRINITY_TEST_BUILD && TRINITY_TEST_NETWORK;
 #else
         constexpr int normal = 0;
 #endif

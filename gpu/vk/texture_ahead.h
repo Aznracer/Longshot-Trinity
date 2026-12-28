@@ -78,6 +78,27 @@ constexpr uint64_t kReserveBytes = 256ull << 20;
 /// never pushes another out (a budget of 0: not known yet, no room)
 inline bool room(uint64_t cache_bytes, uint64_t budget_bytes) { return cache_bytes + kReserveBytes <= budget_bytes; }
 
+// ---- (Longshot Trinity v1.0.1) the console: a warp's loading screen ----
+// A warp there makes some 2,000 textures in its place's first frames: 0.3 to 0.9 s of frames of 40 to 270 ms, after two to four seconds of a black screen in which the renderer
+// does next to nothing. The game makes the new place's textures in those seconds, at addresses of the moment (it moves its textures about), so the list there holds a texture by
+// what it is alone, and only what was made since the screen went black is looked at. Its storage may be written after it is made: one the list does not know is looked at again.
+// And nothing is prepared unless there is room: a load is when the console's memory runs shortest.
+constexpr int64_t kConsoleSettleMs = 200;
+constexpr int kConsoleLooks = 4;
+/// Since when the frames have been light, one after another; 0: this one is not
+struct Light {
+    int64_t since_ms = 0;
+    void frame(int64_t draws, int64_t now_ms) { since_ms = draws >= kLightDraws ? 0 : since_ms ? since_ms : now_ms; }
+};
+/// Whether a texture made then is one of the load under way (made in the fade before it, too)
+inline bool of_this_load(int64_t made_ms, int64_t light_since_ms) { return light_since_ms && made_ms + 500 >= light_since_ms; }
+/// Room on the console: 1.5 GB free, and no texture being made small for want of it
+constexpr uint64_t kConsoleRoom = 1536ull << 20;
+inline bool console_room(uint64_t free_bytes, bool made_small) { return !made_small && free_bytes >= kConsoleRoom; }
+/// A prepared texture not drawn yet stays through the pass that lets go of the place behind, 20 s at 60 fps: the camera may turn to it
+constexpr uint64_t kConsoleKept = 1200;
+inline bool kept_for_a_turn(uint64_t prepared_at, uint64_t frame) { return prepared_at && frame - prepared_at < kConsoleKept; }
+
 /// The textures the game has made and that wait to be looked at, oldest first, by where their storage starts
 template <class Item>
 class Queue {
@@ -99,10 +120,15 @@ public:
         *ms = it->second;
         return true;
     }
+    /// One looked at that waits for another look, from now on
+    void later(uint64_t key, int64_t now_ms, const Item& item) {
+        order_.push_back({key, ++seq_, now_ms, item});
+        live_[key] = seq_;
+    }
     /// The oldest one made kSettleMs ago or more, taken out; false when none is due yet
-    bool take(int64_t now_ms, Item* item) {
+    bool take(int64_t now_ms, Item* item, int64_t settle_ms = kSettleMs) {
         trim(now_ms);
-        if (order_.empty() || now_ms - order_.front().made_ms < kSettleMs) return false;
+        if (order_.empty() || now_ms - order_.front().made_ms < settle_ms) return false;
         *item = order_.front().item;
         live_.erase(order_.front().key);
         order_.pop_front();

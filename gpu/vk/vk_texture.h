@@ -71,6 +71,7 @@ struct Texture {
     uint32_t runs_maps_gen = ~0u;             // (the GPU mappings' generation the runs were made at)
     bool gpu_written = false; // the GPU rendered, copied or stored into it: the image is the content
     bool only_cleared = false; // (longshot) all the GPU did was clear it: what the CPU writes after still counts (a font cache's glyphs)
+    uint64_t ahead_at = 0;     // (Longshot Trinity v1.0.1, texture_ahead.h) the present it was prepared at, before any draw asked for it; 0: a draw did
     bool image_empty = false;  // (RX_VK_ASTC_BC1, RX_VK_ASTC_BC5) its image made again holds nothing: the next upload is whole
     uint64_t gpu_gen = 0;     // (the memory generation when the GPU last wrote it: CPU writes after it are taken)
     bool released = false;    // its texture was finalized after the GPU wrote it: CPU writes count again

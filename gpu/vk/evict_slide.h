@@ -31,6 +31,18 @@ inline uint64_t keep_presents(uint64_t room, uint64_t lo, uint64_t hi, uint64_t 
     return floor + (uint64_t)((double)(top - floor) * (double)(room - lo) / (double)(hi - lo));
 }
 
+/// (Longshot Trinity v1.0.1) And with far more than that free, far longer: from `top` at `from` free to `far_top` at `far` and more. 10 s was the longest whatever was free: riding
+/// through Hyrule Field for five minutes with 1.4 to 2.8 GB free let go of 15,000 textures and made nearly all of them again, up to 110 MB in the frame that turned the camera back.
+/// `from` is 2 GB, not `hi`: in this version's test build, with `hi`, the textures kept so took the free memory down to 1.6 GB, a warp then had less to begin with, and textures were
+/// made small for a moment five times in a run where v1.0.0 did once
+inline uint64_t keep_presents(uint64_t room, uint64_t lo, uint64_t hi, uint64_t from, uint64_t far, uint64_t floor, uint64_t top, uint64_t far_top) {
+    from = std::max(from, hi);
+    if (room <= from || far <= from || far_top <= top) return keep_presents(room, lo, hi, floor, top);
+    const uint64_t near_top = std::max(top, floor);
+    if (room >= far) return far_top;
+    return near_top + (uint64_t)((double)(far_top - near_top) * (double)(room - from) / (double)(far - from));
+}
+
 /// How many presents of this rate make one at 30 fps: 1 to 4 (a rate not yet measured, or under 30: 1)
 inline double rate_scale(double presents_a_second) {
     if (!(presents_a_second > 30.0)) return 1.0;

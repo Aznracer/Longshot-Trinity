@@ -38,9 +38,9 @@ def main():
             got = subprocess.run([str(exe), str(d / (name + ".nup"))], capture_output=True, text=True).stdout.strip()
             assert got == want, "%s: %r, not %r" % (name, got, want)
     main_c = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    at = main_c.index("if (nup_romfs_open(nup)) {")
+    at = main_c.index("if (nup_romfs_open(nup) || ((nup = hos_ps5_nup_on_drive()) != NULL && nup_romfs_open(nup))) {")
     block = main_c[at:main_c.index("if (!hos_user_dir) hos_user_dir = beside_user;", at)]
-    order = [block.index(p) for p in ("nup_romfs_short(&of)", "hos_ps5_notify(note);", "} else if (GetFileAttributesA(beside_romfs) == INVALID_FILE_ATTRIBUTES) {", "/data/longshottrinity/oot.nup", "hos_ps5_exit(1);")]
+    order = [block.index(p) for p in ("nup_romfs_short(&of)", "hos_ps5_notify(note);", "} else if (GetFileAttributesA(beside_romfs) == INVALID_FILE_ATTRIBUTES) {", "/data/longshottrinity/oot.nup, or to a USB drive", "hos_ps5_exit(1);")]
     assert order == sorted(order), "a start with no game file does not say so and close"
     print("PASS: a missing or cut-off game file is told")
 

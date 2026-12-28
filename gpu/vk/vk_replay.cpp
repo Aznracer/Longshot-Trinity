@@ -6457,12 +6457,16 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
         lates.uploads += prof[PROF_UPLOAD] - l_prof[PROF_UPLOAD], lates.programs += prof[PROF_PROGRAM] - l_prof[PROF_PROGRAM] + prof[PROF_PIPE] - l_prof[PROF_PIPE];
         lates.main_ran += main[2] - l_main[2], lates.main_blocked += main[1] - l_main[1], lates.bytes += bytes - l_bytes;
     }
-    if (static int64_t since = 0; ++since >= 600) {
+    static int64_t since = 0;
+    if (lates.frame(took_ns, draws) && lates.n <= frame_notes::Lates::kPlaces) lates.at[lates.n - 1] = (int)(presents % 600);   // (v1.0.1: what is done every so many presents shows by its place)
+    if (++since >= 600) {
         if (lates.n) {
+            char at_places[80] = "";
+            for (int64_t i = 0, k = 0; i < std::min<int64_t>(lates.n, frame_notes::Lates::kPlaces) && k < 70; i++) k += snprintf(at_places + k, sizeof at_places - (size_t)k, "%s%d", i ? " " : "", lates.at[i]);
             const double k = 1e6 * (double)lates.n;
             logf("vk: late frames: %lld of 600, %.1f ms on average; in each: the render thread %.1f ms of work (uploads %.1f for %.1f MB, programs and pipelines %.1f), "
-                 "the game's main thread %.1f on a core, %.1f blocked", (long long)lates.n, (double)lates.took / k, (double)lates.render / k, (double)lates.uploads / k,
-                 (double)lates.bytes / 1048576.0 / (double)lates.n, (double)lates.programs / k, (double)lates.main_ran / k, (double)lates.main_blocked / k);
+                 "the game's main thread %.1f on a core, %.1f blocked; at presents %s of 600", (long long)lates.n, (double)lates.took / k, (double)lates.render / k, (double)lates.uploads / k,
+                 (double)lates.bytes / 1048576.0 / (double)lates.n, (double)lates.programs / k, (double)lates.main_ran / k, (double)lates.main_blocked / k, at_places);
         }
         since = 0, lates = {};
     }

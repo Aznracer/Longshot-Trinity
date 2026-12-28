@@ -14,3 +14,5 @@
    are timed: v1.5.0's one look of 25 s was the only place Kakariko fell under 60, with 60 before it and after */
 #define TRINITY_TEST_UNITS 0
 #define TRINITY_TEST_ENDS 0
+/* (v1.0.1, after v1.6.0) The game's upscaler made both ways and compared (gpu/vk/network_trial.h): v1.6.0 answered it, and each comparison is a slow frame */
+#define TRINITY_TEST_NETWORK 0

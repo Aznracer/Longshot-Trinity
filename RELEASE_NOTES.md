@@ -1,39 +1,27 @@
-# v1.0.0
-**59.8 fps on average on a PS5 Pro**, at 1440p on a 4K TV with textures up to 4096, and at 55 or more for 98% of the time. v0.8.98 had 54. Riding Epona through Hyrule Field holds 60 now, and so do the busiest views of Kokiri Forest, which had 50. These are the game's own frames, measured with HDR and frame generation on.
+# v1.0.1
+**Your game file can stay on a USB drive now**, so the PS5 needs no 25 GB for it. The frame rate is v1.0.0's: 59.8 fps on average on a PS5 Pro, at 1440p on a 4K TV with textures up to 4096.
 
-What is left: the first seconds after a warp, and a short hiccup now and then when the camera turns all the way round.
+**Play from a USB drive**
+- Format the drive as exFAT and copy your `.nup` to it, with any name, on the drive itself or in a folder (up to two deep)
+- A copy inside the PS5 is used first. To play from the drive, take `oot.nup` out of `/data/longshottrinity/` or rename it, `oot.nup.off` for one
+- Leave the drive plugged in while you play: the game loads from it all the time. An SSD is better than a stick
+- What starts the game has to show it the drive. ShadowMountPlus 1.7 beta 4 and later does. If the game says your file is not on the PS5, that is the first thing to look at
+- Played on a PS5 Pro from a USB SSD: warps took at most half a second longer than from the inside. Not tried yet: a USB stick, a base PS5, and rest mode with the game open
+- Where drives are mounted is after Grapnel Shot Next and PS5_Mariachii
 
-**Faster**
-- Most of what is on the screen takes a short way to the graphics chip, and a second processor core prepares it ahead (the second is after PC Longshot's, by Veix and HumanBean)
-- The threads that draw have half of the processor's cache to themselves while you play: a tenth less time for the busiest one
-- Each frame's drawing begins 4 to 5 ms earlier, while the game still finishes the frame's last data
-- What is hidden behind walls and trees is no longer drawn, as on the Switch 2
-- The game's own upscaler takes half the time, 1.7 ms instead of 3.3, and the picture goes to an HDR screen in one step instead of three
+**Also new**
+- A `.nup` with a name of its own is found inside the PS5 too, where only the fixed names were
+- The game's own sound filter, which it uses in the Water Temple and here and there in Hyrule Field (from PC Longshot, by llun; after Eden)
+- Less to load again: a place you visited before gets some of its textures during the warp's black screen, and what is out of sight stays longer while more than 2 GB of memory is free
 
-**Smoother**
-- A shorter freeze at the end of a warp, and new places come in sharper: what is on the screen gets its full textures first
-- Frame generation on Auto no longer falls behind the game: up to three frames, some 40 ms, less delay
-- Hyrule Field without a pair of slow frames that came now and then (from PC Longshot, by Veix)
-
-**Fixed**
-- Link no longer flashes white when he goes into water, nor the screen when an effect is first drawn (after Longshot Oberon)
-- When the game stops with an error it closes itself, where the console could hang
-- A shader that finds no memory while it is made is made again at a later start; before, a broken copy could be kept for good (from PS5_Mesa, by Mihawk)
-- Movies: FFmpeg 9.0.3 and dav1d 1.6.0, which fix rare stalls while one plays
-
-**The settings it is played with**
-- A new PS5 Pro build starts with the setup these numbers come from: 4K output from a 1440p picture, textures up to 4096, at most 60 fps. Before, the builder wrote 1080p and 1024
-- **Frame generation and HDR are off at first**, so you see the game's real frames. Turn either on in the game's menu, on the Graphics tab
-
-**New to look at**
-- The start: the title's red knot stays on the screen from launch to game, with the shaders' progress under it as a bar of the same light. The builder has the same colours
-- [Trinity next to the Switch 2, Longshot Oberon and Longshot Plus](https://github.com/Aznracer/Longshot-Trinity#next-to-the-switch-2-and-the-other-ps5-ports): frame rate, picture, textures and memory in one picture
+**Known**
+- Hyrule Field: one frame comes a little late nearly every second. The cause is found, and the next version is after it
 
 **Upgrading from v0.8.84 or later**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
 - Keep your shaders: they have not changed. Leave `cache/` and `radv-shader-cache/` where they are
 - Your saves (`user/`) and settings stay as they are
-- To play with this version's settings: back up your `longshot_env.txt`, then copy `longshot_env.txt` and `longshot_env_remote.txt` from the new folder too, and delete `longshot_options.ini` on the PS5 (your menu settings and buttons, which start fresh)
+- From before v1.0.0, to play with the settings these numbers come from: back up your `longshot_env.txt`, then copy `longshot_env.txt` and `longshot_env_remote.txt` from the new folder too, and delete `longshot_options.ini` on the PS5 (your menu settings and buttons, which start fresh). Frame generation and HDR are off then: turn them on in the game's menu
 
 **First time, or from Longshot Plus**
 - Back up `user/` and `longshot_env.txt` from `/data/homebrew/PPSA99198/`, then copy the whole folder the builder made there
