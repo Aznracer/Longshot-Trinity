@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
         CHECK(of_this_load(2500, l.since_ms) && of_this_load(1600, l.since_ms) && !of_this_load(1400, l.since_ms));   // (the fade's, not the place behind's)
         l.frame(1200, 5000);
         CHECK(l.since_ms == 0);
-        CHECK(console_room(1536ull << 20, false) && !console_room((1536ull << 20) - 1, false) && !console_room(4096ull << 20, true));
+        CHECK(console_room(1792ull << 20, false) && !console_room((1792ull << 20) - 1, false) && !console_room(4096ull << 20, true));
         CHECK(kept_for_a_turn(100, 1299) && !kept_for_a_turn(100, 1300) && !kept_for_a_turn(0, 5));
         Queue<int> q;
         q.made(0x100, 1000, 7);

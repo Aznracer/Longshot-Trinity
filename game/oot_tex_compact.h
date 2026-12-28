@@ -34,6 +34,18 @@ static inline int oot_tex_compact_due(OotTexCompact *s, int64_t gap_ns, int64_t 
     return 1;
 }
 
+/* (Longshot Trinity v1.0.2) The gap when it goes by what is on the screen (a PS5, no HOS_TEX_COMPACT_MS set). A round costs the game's main thread and the render
+   thread 3 to 4 ms each in one frame, and at 60 fps that made one frame late nearly every second: in a run on a PS5 Pro the late frames stood 61, 122, 183 frames apart
+   all through Hyrule Field. So in play one every 5 s, and while little is drawn (a loading screen, a black one), where no one sees a late frame, four a second, half of
+   what the console asks for: a warp's 3 seconds tidy up as much as a minute of play did. draws: the last frame's; 0 or less is not known, and counts as play */
+#define OOT_TEX_COMPACT_PLAY_MS 5000
+#define OOT_TEX_COMPACT_QUIET_MS 250
+#define OOT_TEX_COMPACT_FEW_DRAWS 40
+static inline int oot_tex_compact_quiet(int draws) { return draws > 0 && draws < OOT_TEX_COMPACT_FEW_DRAWS; }
+static inline int64_t oot_tex_compact_paced_gap_ns(int draws) {
+    return (oot_tex_compact_quiet(draws) ? OOT_TEX_COMPACT_QUIET_MS : OOT_TEX_COMPACT_PLAY_MS) * 1000000LL;
+}
+
 /* The switch's value as a gap: not set or empty, dflt_ms; a whole number of milliseconds (0: the game's own); "off" or
    "never" or a negative number: never; anything else: dflt_ms */
 static inline int64_t oot_tex_compact_gap_ns(const char *value, int64_t dflt_ms) {

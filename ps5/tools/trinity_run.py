@@ -376,7 +376,7 @@ def sampled(path, version):
 
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "back": [], "ahead": 0, "late_at": []}
+    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "small": 0, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "late_tidy": [0, 0], "back": [], "ahead": 0, "late_at": []}
     seconds, timed, block, left = 0.0, False, None, 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
@@ -429,10 +429,13 @@ def read(path):
             m = re.search(r"the render thread's core runs at ([\d.]+) GHz \(([\d.]+) at the least", s)
             if m:
                 out["clock"].append((float(m.group(1)), float(m.group(2)), now["draws"] if now else 0))
-            m = re.search(r"direct memory: \d+ MiB taken, (\d+) free|textures' governor: \d+ texels at most now.*?: (\d+) MiB free|memory short \((\d+) MiB free\)", s)   # (every 5 s; and where a warp ran short between)
+            m = re.search(r"direct memory: \d+ MiB taken, (\d+) free|textures' governor: \d+ texels at most now.*?: (\d+) MiB free|memory short \((\d+) MiB free\)|room ahead: (\d+) MiB free", s)   # (every 5 s; and where a warp ran short between)
             if m and seconds > 60:
-                free = int(m.group(1) or m.group(2) or m.group(3))
+                free = int(next(x for x in m.groups() if x))
                 out["low"] = free if out["low"] is None else min(out["low"], free)
+            m = re.search(r"textures' governor: (\d+) texels at most now \(was (\d+)\)", s)
+            if m and int(m.group(2)) == 0:   # (from their own size to a smaller one: 0 is no limit)
+                out["small"] += 1
             m = re.search(r"the game's main thread stood still for (\d+) ms, .*", s)
             if m:
                 out["stands"].append((int(m.group(1)), place_name(at), m.group(0), now is not None and now["draws"] > 1000))
@@ -447,6 +450,9 @@ def read(path):
                 out["late"].append([float(x) for x in m.groups()])
                 m = re.search(r"at presents ([\d ]+) of 600", s)
                 out["late_at"] += [int(x) for x in m.group(1).split()] if m else []
+                m = re.search(r"; (\d+) of them within 3 frames of the game's texture heap tidied up \((\d+) times\)", s)
+                if m:
+                    out["late_tidy"] = [x + int(y) for x, y in zip(out["late_tidy"], m.groups())]
             m = re.search(r"textures let go since the last such line: (\d+); (\d+) made again \(\d+ MB\), (\d+) of them", s)
             if m:
                 out["back"].append([int(x) for x in m.groups()])
@@ -591,7 +597,7 @@ def summary(path, version=None):
         L.append("the processor (the render thread's core): %.2f GHz on average, %.2f where much is in view, %.2f at the least" % (
             sum(c[0] for c in log["clock"]) / len(log["clock"]), sum(c[0] for c in busy) / len(busy), min(c[1] for c in log["clock"])))
     if log["low"] is not None:
-        L.append("the least free memory: %d MiB" % log["low"])
+        L.append("the least free memory: %d MiB; new textures made small for a moment for want of it: %d times" % (log["low"], log["small"]))
     if log["slowest"]:
         s = sorted(log["slowest"])
         L.append("the slowest frame of each 10 s: %.0f ms in the middle of them, %.0f in the calmest quarter, %.0f in the worst%s" % (
@@ -608,6 +614,10 @@ def summary(path, version=None):
         spots = collections.Counter(x % 300 // 10 * 10 for x in log["late_at"]).most_common(4)   # (what is done every 300 or 600 presents gathers in one spot)
         if spots:
             L.append("    where in each 300 presents: " + ", ".join("%d to %d: %d" % (at, at + 9, k) for at, k in spots) + " of %d" % len(log["late_at"]))
+        apart = [b - a for a, b in zip(log["late_at"], log["late_at"][1:]) if 0 < b - a <= 310]   # (what is done once a second makes them 60 or 61 presents apart, or twice that)
+        L.append("    one second apart, or a few whole seconds: %d of %d pairs in a row" % (sum(1 for x in apart if min(x % 60.6, 60.6 - x % 60.6) < 1.6), len(apart)))
+        if log["late_tidy"][1]:
+            L.append("    within 3 frames of the game's texture heap tidied up: %d; it was tidied up %d times" % tuple(log["late_tidy"]))
     if log["long"]:
         L.append("long frames, loads included: %d, the longest %d ms" % (len(log["long"]), max(log["long"])))
     if log["stands"]:

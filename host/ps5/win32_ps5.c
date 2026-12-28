@@ -1087,11 +1087,19 @@ const char *hos_ps5_nup_on_drive(void) {
     }
     return path[0] ? path : NULL;
 }
+/* (v1.0.3) why there is none, in a sentence for the screen */
+const char *hos_ps5_nup_trouble(void) {
+    static char why[640];
+    game_file_trouble("/data", "/app0", why, sizeof why);
+    return why;
+}
 const char *hos_ps5_nup(void) {
     static char discovered[PATH_MAX];
     static const char *const scan_dirs[] = {"/data/longshottrinity", "/data/longshottrinity/roms", "/data/longshotplus/roms",
                                             "/data/homebrew/longshotplus/roms", "/data/longshot/roms",
-                                            "/data/homebrew/longshot/roms", "/data/longshot", "/data/eglantineps5/roms"};
+                                            "/data/homebrew/longshot/roms", "/data/longshot", "/data/eglantineps5/roms",
+                                            /* (v1.0.3: the title's own folder, Longshot Oberon's, which keeps it there, and the two it shares with others) */
+                                            "/app0", "/data/homebrew/PPSA93339", "/data/lichii/roms/oot", "/data/prosperoeden/roms/oot"};
     static const char *const places[] = {
         "/data/longshottrinity/oot.nup", "/data/longshot/oot.nup", "/data/longshotplus/roms/oot.nup", "/data/longshot/roms/oot.nup",
         "/data/eglantineps5/roms/The Legend of Zelda Ocarina of Time [0400486024dec000][v131072].nup",
@@ -1304,6 +1312,8 @@ void hos_ps5_frame_draws(int draws) {
     }
     sample_draws = draws;
 }
+/* (Longshot Trinity v1.0.2) The last frame's draws, for the game's texture heap (game/oot_tex_compact.c): few on a loading screen */
+int hos_ps5_last_draws(void) { return sample_draws; }
 
 void hos_ps5_sample_register(void) {
     static _Thread_local int registered;   /* (once a thread: the renderer's own threads come by SetThreadPriority) */

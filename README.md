@@ -40,6 +40,9 @@ It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trin
 4. Copy your `.nup` to `/data/longshottrinity/oot.nup`, all 25 GB of it: the game reads its files from there. Without it, it stays at
    "Starting the game" (from v0.8.97 on, a message says so).
 
+   One copy may serve Longshot Oberon too (from v1.0.3 on): Trinity also finds it in Oberon's folder, in its own (`/data/homebrew/PPSA99198`) and in
+   `/data/lichii/roms/oot`, by any name. When it can't start with it, it says on the screen what is wrong with the file.
+
    Or keep it on a **USB drive** (from v1.0.1 on), and the PS5 needs no room for it. The drive is exFAT, the file has any name, in no folder or up to two
    folders deep. A copy inside the PS5 is used first, so there must be none. Leave the drive in while you play: the game loads from it all the time, so an SSD
    is better than a stick. What starts the game has to show it the drive, as ShadowMountPlus 1.7 beta 4 and later does.
@@ -96,6 +99,8 @@ Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v1.0.3 | 59.6 fps on average, without the frame that came late each second | 59.8 fps on average over all places, at 55 or more for 98% of the time: 59.9 in the Sacred Grove and Kokiri Forest, 59.8 in Kakariko, 59.5 in the Graveyard. The last Remote Play run over these places, a test build before v1.0.0, had 58.3. 0.8 GB of memory free at the tightest, where that one had 0.6. With frame generation filling to 120 | Remote Play: 1440p output, 1080p display; its test build |
+| v1.0.2 (a test, not released) | 59.7 fps on average, the frame late each second gone | 59.8 fps on average over all places, at 55 or more for 98% of the time; a quarter fewer late frames than v1.0.1. 0.3 GB of memory free at the tightest, for a moment in a warp, which v1.0.3 is after | TV: 1440p output, 4K display; the game's file on a USB SSD |
 | v1.0.1 | 59.7 fps on average; one frame a little late nearly every second, which the next version is after | 59.8 fps on average over all places, at 55 or more for 98% of the time: 59.9 in the Sacred Grove and Kokiri Forest, 59.8 in Kakariko, 59.5 in the Graveyard. With frame generation filling to 120 | TV: 1440p output, 4K display; the game's file on a USB SSD; its test build |
 | v1.0.0 | 59.7 fps on average, a full 60 riding Epona; a short hiccup now and then when the camera turns all the way round | 59.8 fps on average over all places, at 55 or more for 98% of the time, and a full 60 in the busiest views: 59.9 in the Sacred Grove and Kokiri Forest, 59.6 in the Graveyard, 59.7 in Kakariko. v0.8.98 had 54 on average and 50 in the busiest scenes. With frame generation filling to 120 | TV: 1440p output, 4K display |
 | v0.8.98 | | 46 to 60 fps, 54 on average, over Lake Hylia, Hyrule Field, the Sacred Grove, the Graveyard and Kakariko | Remote Play: 1440p output, 1080p display |
@@ -111,6 +116,11 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v1.0.3:** smoother riding, and more memory left free. The game tidies up its 2.4 GB of textures about once a second, and each time one frame came late, all through Hyrule Field: in
+  play it does so every five seconds now, and four times a second on loading screens, where no one sees it. A quick turn or an arrival takes up to 1.4 GB in a second: what no one has
+  looked at goes earlier then, so that new textures need not be made small and blurry for a moment, and a warp prepares textures ahead only with 1.75 GB free. The game's file is found
+  in Longshot Oberon's folder and in Trinity's own too, and when the game can't start with it, the screen says why: not there, not readable, not whole, or not a `.nup`
+- **v1.0.2:** a test, never released: the first half of v1.0.3, the textures tidied up every five seconds
 - **v1.0.1:** the game's file can stay on a USB drive, so the PS5 needs no 25 GB for it. Played from a USB SSD on a PS5 Pro, warps took at most half a second longer than from the
   inside. A file with a name of its own is found inside the PS5 too, where only the fixed names were. The game's own sound filter is there, which it uses in the Water Temple and
   here and there in Hyrule Field (from PC Longshot, by llun; after Eden). And there is less to load again: a place that was visited before gets some of its textures during
@@ -246,14 +256,14 @@ What each version brought ([all releases](https://github.com/Aznracer/Longshot-T
 
 ### Next to the Switch 2 and the other PS5 ports
 
-<p align="center"><img src="docs/compare/trinity-comparison.jpg" width="640" alt="Longshot Trinity 1.0.1 next to the Switch 2, Longshot Oberon and Longshot Plus: frame rate, pixels drawn, textures and memory. The table below has the same figures"></p>
+<p align="center"><img src="docs/compare/trinity-comparison.jpg" width="640" alt="Longshot Trinity 1.0.3 next to the Switch 2, Longshot Oberon and Longshot Plus: frame rate, pixels drawn, textures and memory. The table below has the same figures"></p>
 
 The game's own frames, without the ones frame generation adds:
 
 | | Runs on | Frame rate | Game resolution | Textures | Memory for the game | HDR | Frame generation |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | [9 GB of its 12](https://www.nintendolife.com/news/2025/05/nintendo-switch-2-final-tech-specs-have-been-confirmed) | [Yes](https://gameranx.com/?p=564098) | |
-| **Longshot Trinity** v1.0.1 | PS5 Pro | 59.8 fps on average on a 4K TV, at 55 or more for 98% of the time; 60 in the busiest views | 1440p, or 1080p | Up to 4096 | 13.2 GB; 0.6 of it free at the tightest, for a moment in a warp | Yes, HDR10 | Up to 120 |
+| **Longshot Trinity** v1.0.3 | PS5 Pro | 59.8 fps on average over Remote Play, at 55 or more for 98% of the time; the same on a 4K TV in v1.0.1 | 1440p, or 1080p | Up to 4096 | 13.2 GB; 0.8 of it free at the tightest over Remote Play, for a moment in a warp | Yes, HDR10 | Up to 120 |
 | [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it (1746 x 982) and down to 75% under load | Up to 1536 | 12 GB | No | Up to 120 |
 | [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 13.2 GB on a Pro | No | 2x to 4x |
 

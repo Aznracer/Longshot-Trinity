@@ -62,6 +62,8 @@ struct Lates {
     static constexpr int kPlaces = 8;
     int64_t n = 0, took = 0, render = 0, uploads = 0, programs = 0, main_ran = 0, main_blocked = 0, bytes = 0;
     int at[kPlaces] = {};   // (v1.0.1) the first ones' places in the 600 presents
+    static constexpr int64_t kNear = 3;     // (v1.0.2) how many frames after a round of the game's texture heap compaction one counts as its
+    int64_t rounds = 0, near_round = 0;     // (the rounds given out, and the late frames so near one)
     bool frame(int64_t took_ns, int64_t draws) { return took_ns >= kLateNs && took_ns < kLongNs && draws >= kMany; }
 };
 

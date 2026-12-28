@@ -1248,6 +1248,7 @@ static int game_main(int argc, char **argv) {
                     int nup_romfs_open(const char *package);
                     const char *hos_ps5_nup(void);
                     const char *hos_ps5_nup_on_drive(void);
+                    const char *hos_ps5_nup_trouble(void);
                     uint64_t nup_romfs_short(uint64_t *of);
                     void hos_ps5_notify(const char *text);
                     void hos_ps5_exit(int code);
@@ -1263,7 +1264,9 @@ static int game_main(int argc, char **argv) {
                             hos_ps5_notify(note);
                         }
                     } else if (GetFileAttributesA(beside_romfs) == INVALID_FILE_ATTRIBUTES) {
-                        hos_ps5_notify("Longshot Trinity: your game file is not on the PS5, or can't be read. Copy your .nup to /data/longshottrinity/oot.nup, or to a USB drive (exFAT) you leave plugged in, then start again");
+                        static char note[768];   /* (v1.0.3: what is wrong with it, not only that it is not there) */
+                        snprintf(note, sizeof note, "Longshot Trinity can't start: %s", hos_ps5_nup_trouble());
+                        hos_ps5_notify(note);
                         Sleep(1500);
                         hos_ps5_exit(1);
                     }

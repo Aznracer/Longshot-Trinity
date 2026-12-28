@@ -113,6 +113,16 @@ int main(void) {
         CHECK(oot_tex_compact_due(&a, 5000 * MS, 5000 * MS) == 1);
         CHECK(oot_tex_compact_due(&b, 5000 * MS, -7 * MS) == 1);
     }
+    {   /* (Longshot Trinity v1.0.2: a minute of play at 60 fps, 3 s of a loading screen, a minute of play) */
+        OotTexCompact s = OOT_TEX_COMPACT_INIT;
+        int play = 0, loading = 0, after = 0;
+        long long t = 0;
+        for (int i = 0; i < 3600; i++, t += 16667 * 1000LL) play += oot_tex_compact_due(&s, oot_tex_compact_paced_gap_ns(3900), t);
+        for (int i = 0; i < 180; i++, t += 16667 * 1000LL) loading += oot_tex_compact_due(&s, oot_tex_compact_paced_gap_ns(1), t);
+        for (int i = 0; i < 3600; i++, t += 16667 * 1000LL) after += oot_tex_compact_due(&s, oot_tex_compact_paced_gap_ns(200), t);
+        CHECK(play == 12 && loading >= 11 && loading <= 12 && after >= 11 && after <= 12);
+        CHECK(!oot_tex_compact_quiet(0) && !oot_tex_compact_quiet(-1) && !oot_tex_compact_quiet(40) && oot_tex_compact_quiet(39));   /* (none known: play) */
+    }
     /* (the switch's value) */
     CHECK(oot_tex_compact_gap_ns(0, 0) == 0);
     CHECK(oot_tex_compact_gap_ns("", 2000) == 2000 * MS);
@@ -133,6 +143,13 @@ int main(void) {
 
 
 class TexCompactTests(unittest.TestCase):
+    def test_paced_on_the_console_alone(self):
+        code = (ROOT / "game/oot_tex_compact.c").read_text(encoding="utf-8")
+        self.assertIn('const char *set = getenv("HOS_TEX_COMPACT_MS");\n        compact_paced = !(set && *set);\n#endif', code)   # (a switch set: its gap, as before)
+        self.assertIn("gap = oot_tex_compact_paced_gap_ns(draws), quiet = oot_tex_compact_quiet(draws);", code)
+        host = (ROOT / "host/ps5/win32_ps5.c").read_text(encoding="utf-8")
+        self.assertIn("int hos_ps5_last_draws(void) { return sample_draws; }", host)
+
     def test_rule(self):
         compiler = shutil.which("gcc") or shutil.which("clang")
         if not compiler:
@@ -141,7 +158,7 @@ class TexCompactTests(unittest.TestCase):
             tmp = Path(tmp)
             (tmp / "rule.c").write_text(FIXTURE, encoding="utf-8")
             binary = tmp / "rule.exe"
-            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-I", str(ROOT / "host"), "-I", str(ROOT / "game"),
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-I", str(ROOT / "game"), "-I", str(ROOT / "host"),
                                     str(tmp / "rule.c"), "-o", str(binary)], text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
@@ -220,7 +237,7 @@ int main(int argc, char **argv) {
 
     def test_host_calls_the_rule(self):
         host = (ROOT / "game" / "oot_tex_compact.c").read_text(encoding="utf-8")
-        for needle in ('getenv("HOS_TEX_COMPACT_MS")', "oot_tex_compact_due(&compact, compact_gap, now)",
+        for needle in ('getenv("HOS_TEX_COMPACT_MS")', "oot_tex_compact_due(&compact, gap, now)",
                        "int hos_oot_tex_compact_due(void) {", "#define OOT_TEX_COMPACT_DEFAULT_MS 1000\n",
                        "oot_tex_compact_gap_ns(getenv(\"HOS_TEX_COMPACT_MS\"), OOT_TEX_COMPACT_DEFAULT_MS)"):
             self.assertIn(needle, host)

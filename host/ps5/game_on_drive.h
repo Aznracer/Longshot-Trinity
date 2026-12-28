@@ -8,6 +8,7 @@
    (nup_is_oot), not by its name, which a dump has as it likes. Plain C and a root of its own for tests/test_ps5_game_on_drive.py. */
 #pragma once
 #include <dirent.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -96,4 +97,50 @@ static int game_on_drive(GameOnDrive *g, const char *root, char *out, size_t cap
         if (god_in(g, drive, GOD_DEEP, out, cap)) return 1;
     }
     return 0;
+}
+
+/* ---- why there is no game file, for the screen (Longshot Trinity v1.0.3) ----
+   "Not on the PS5, or can't be read" was all a player got, and one whose file lay in Longshot Oberon's folder, or was sent so that the game may not read it, had nothing to go by. The
+   folders a player puts it in are looked at once more: `data` ("/data"), its longshottrinity, and the title's own folder. The first thing found wrong is said; none: where it goes */
+static int god_ends(const char *name, const char *end) {
+    const size_t n = strlen(name), e = strlen(end);
+    return n > e && !strcasecmp(name + n - e, end);
+}
+static void game_file_trouble(const char *data, const char *title, char *out, size_t cap) {
+    char ours[512], path[1024], other[300] = "";
+    snprintf(ours, sizeof ours, "%s/longshottrinity", data);
+    DIR *d = opendir(data);
+    const int sees_data = d != NULL;
+    if (d) closedir(d);
+    const char *const dirs[] = {ours, title};
+    for (size_t i = 0; i < 2; i++) {
+        if (!(d = opendir(dirs[i]))) continue;
+        for (struct dirent *e; (e = readdir(d)) != NULL;) {
+            struct stat st;
+            if (e->d_name[0] == '.' || (size_t)snprintf(path, sizeof path, "%s/%s", dirs[i], e->d_name) >= sizeof path) continue;
+            if (!other[0] && (god_ends(e->d_name, ".nsp") || god_ends(e->d_name, ".xci") || god_ends(e->d_name, ".nsz") || god_ends(e->d_name, ".xcz")))
+                snprintf(other, sizeof other, "%s", e->d_name);
+            if (!god_ends(e->d_name, ".nup")) continue;
+            const char *const where = i ? "in the game's folder" : "in /data/longshottrinity";
+            FILE *f = fopen(path, "rb");
+            const int why = f ? 0 : errno;
+            uint8_t head[4] = {0};
+            const size_t got = f ? fread(head, 1, sizeof head, f) : 0;
+            if (f) fclose(f);
+            closedir(d);
+            if (!f && (why == EACCES || why == EPERM))
+                snprintf(out, cap, "%s is there (%s), but the PS5 does not let the game read it. Set its permissions to 777, or copy it again over FTP", e->d_name, where);
+            else if (!f) snprintf(out, cap, "%s is there (%s), but can't be opened (error %d). Copy it again", e->d_name, where, why);
+            else if (stat(path, &st) == 0 && st.st_size == 0) snprintf(out, cap, "%s is empty (%s). Copy it again", e->d_name, where);
+            else if (got < sizeof head || memcmp(head, "NUP\x01", 4)) snprintf(out, cap, "%s is not a .nup inside, whatever its name says (%s)", e->d_name, where);
+            else if (!nup_is_oot(path)) snprintf(out, cap, "%s is another game's (%s)", e->d_name, where);
+            else snprintf(out, cap, "%s is not whole (%s). Copy it again", e->d_name, where);
+            return;
+        }
+        closedir(d);
+    }
+    if (other[0]) snprintf(out, cap, "%s is not a .nup. Longshot Trinity needs your game as a .nup file", other);
+    else if (!sees_data)
+        snprintf(out, cap, "the game can't see /data. Start it with ShadowMountPlus, or put your .nup into the game's own folder, /data/homebrew/PPSA99198");
+    else snprintf(out, cap, "no .nup found. Copy yours to /data/longshottrinity/oot.nup, or to a USB drive (exFAT) you leave plugged in");
 }

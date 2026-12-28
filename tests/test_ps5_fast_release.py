@@ -29,6 +29,11 @@ int main() {
     CHECK(!wanted(400 * M, -170 * (long long)M, line));
     CHECK(wanted(320 * M, -170 * (long long)M, line));
     CHECK(wanted(0, 0, line) && !wanted(0, 0, 0));
+    // (v1.0.3's line, over v1.0.2's run: the bursts the governor met first, and play as it is)
+    constexpr uint64_t now = kLineMb * M;
+    CHECK(wanted(951 * M, 2121 * (long long)M, now) && wanted(981 * M, 596 * (long long)M, now) && wanted(730 * M, 888 * (long long)M, now) && wanted(647 * M, 596 * (long long)M, now));
+    CHECK(!wanted(1086 * M, 700 * (long long)M, now) && !wanted(900 * M, 170 * (long long)M, now) && !wanted(700 * M, 100 * (long long)M, now) && !wanted(800 * M, -300 * (long long)M, now));
+    CHECK(wanted(500 * M, 0, now));
     // (every 8 presents while it lasts; one asked for by the governor, every 30)
     CHECK(due(100, 0, true) && !due(107, 100, true) && due(108, 100, true));
     CHECK(!due(129, 100, false) && due(130, 100, false));

@@ -5513,7 +5513,7 @@ bool ahead_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_TEX_AHEAD");
 #ifdef __PROSPERO__
-        return !e || atoi(e) != 0;   // (PS5: off until v1.0.1, which prepares only what a load makes, and only with 1.5 GB free: texture_ahead.h console_room)
+        return !e || atoi(e) != 0;   // (PS5: off until v1.0.1, which prepares only what a load makes, and only with 1.75 GB free: texture_ahead.h console_room)
 #else
         return !e || atoi(e) != 0;
 #endif
@@ -8425,14 +8425,14 @@ void texture_frame(uint64_t completed) {
     // last 8 presents used, nothing recorded work may still read.
     static uint64_t own = 0;
 #ifdef __PROSPERO__
-    // (Longshot Trinity v0.8.71, fast_release.h) free memory under RX_VK_FAST_RELEASE_MB (640; 0: off), and half of it a second away
+    // (Longshot Trinity v0.8.71, fast_release.h) free memory under RX_VK_FAST_RELEASE_MB (1024, 640 until v1.0.3; 0: off), and half of it a second away
     // at the rate it falls or passed: what the last 8 presents did not use goes, every 8 presents, on the present that finds it
     // (the pass below runs at every tenth: a warp takes ~100 MiB in that time). The floor's rescue is under that half, so it no
     // longer waits for the tenth present nor out the 30 after the governor's release
     static uint64_t short_at = 0;   // (the last release while memory was short, below)
     static const uint64_t fast_line = [] {
         const char* e = getenv("RX_VK_FAST_RELEASE_MB");
-        return (uint64_t)(e && *e ? std::max(0, atoi(e)) : 640) << 20;
+        return (uint64_t)(e && *e ? std::max(0, atoi(e)) : (int)fast_release::kLineMb) << 20;
     }();
     if (fast_line && ps5_gov_on()) (void)ps5_gov_cap();   // (the fall read again, every 100 ms at most)
     const bool fast = fast_line && fast_release::wanted(hos_ps5_direct_room(), ps5_gov_fall.load(std::memory_order_relaxed), fast_line);
@@ -8771,7 +8771,9 @@ void texture_frame(uint64_t completed) {
     if (budget < evict_to) evict_to = hold_to = 0;
     // (Longshot Trinity v1.0.0) What the log says of the memory every 600 presents, in four parts on passes of their own, none of them the frame whose statistics are written
     // (log_frame_stats, at 0): together, with a walk of 1,900 textures and of every block's list, they made one frame in 600 late, in a light view too
+    // (v1.0.3) and the two of them that walk every texture, up to 4 ms of one frame in v1.0.2's run, once a minute
     const uint64_t report = frame_no % 600;
+    const bool walk = frame_no / 600 % 6 == 1;
     if (report == 70) {
         const ReportTime timed_report;
         vma_log_image_blocks();
@@ -8819,7 +8821,7 @@ void texture_frame(uint64_t completed) {
             logf("%s", line);
         }
     }
-    if (report == 80) {
+    if (report == 80 && walk) {
         const ReportTime timed_report;
         // (what takes it: decoded ASTC, the GPU's images, the rest; the largest)
         uint64_t astc_b = 0, rt_b = 0, other_b = 0, recent_b = 0, baked_b = 0;
@@ -9093,7 +9095,7 @@ void texture_frame(uint64_t completed) {
     if (keep_finalized_max)
         for (auto& [last, tex] : order)
             if (keep_finalized(tex)) finalized_kept += tex->bytes, finalized_kept_n++;
-    if (finalized_kept && report == 90) {
+    if (finalized_kept && report == 90 && walk) {
         const ReportTime timed_report;
         std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>, std::pair<size_t, uint64_t>> kinds;   // (w, h, layers, NVN format)
         for (auto& [last, tex] : order)

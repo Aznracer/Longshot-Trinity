@@ -252,7 +252,7 @@ SW(HOS_TEXELS_KEEP_CORE, kill, bool, "off: a CPU read or write of texels gives i
 SW(HOS_TEXTS, kill, bool, "on: reworded texts served from the game folder's texts", "=0: the game's own texts, not the ones reworded for a PC.")
 SW(HOS_TEXT_SIZE, player, int, "the menu's Text size row", "The dialogue text size choice, over the Insert menu's Text size option.")
 SW(HOS_TEXT_SPEED, player, int, "the menu's Text speed row (0: the game's)", "Text speed 0-3 (the game's, 2x, 4x, instant) over the options file.")
-SW(HOS_TEX_COMPACT_MS, tune, string, "1000: the game's texture manager asks for a compaction round of its texture heap at most once a second", "At least that many milliseconds between two rounds; 0: at every frame none runs, as the game has it; off: never.")
+SW(HOS_TEX_COMPACT_MS, tune, string, "1000: the game's texture manager asks for a compaction round of its texture heap at most once a second. On a PS5 every 5 s in play and every 250 ms while little is drawn", "At least that many milliseconds between two rounds; 0: at every frame none runs, as the game has it; off: never.")
 SW(HOS_TEX_MOVES_KEEP_COMMANDS, kill, bool, "on: the models that use a texture the game's heap compaction moved keep their recorded commands", "=0 records them anew at each move, as the game does.")
 SW(HOS_THP, kill, bool, "transparent huge pages are off in the guest window (MADV_NOHUGEPAGE)", "=1 allows transparent huge pages in the guest window, as before.")
 SW(HOS_THREAD_TIMES, diag, int, "off (HOS_PROFILE=1 sets it to HOS_PROFILE_EVERY's)", "Logs every <seconds> the threads that used over 5 % of a core, by name.")

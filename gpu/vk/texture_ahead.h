@@ -92,8 +92,9 @@ struct Light {
 };
 /// Whether a texture made then is one of the load under way (made in the fade before it, too)
 inline bool of_this_load(int64_t made_ms, int64_t light_since_ms) { return light_since_ms && made_ms + 500 >= light_since_ms; }
-/// Room on the console: 1.5 GB free, and no texture being made small for want of it
-constexpr uint64_t kConsoleRoom = 1536ull << 20;
+/// Room on the console: 1.75 GB free, and no texture being made small for want of it. (v1.0.3: 1.5 GB until then. Three in ten of what was prepared in v1.0.2's run was never drawn,
+/// some 200 MB a load, and an arrival's first second takes up to 1.4 GB)
+constexpr uint64_t kConsoleRoom = 1792ull << 20;
 inline bool console_room(uint64_t free_bytes, bool made_small) { return !made_small && free_bytes >= kConsoleRoom; }
 /// A prepared texture not drawn yet stays through the pass that lets go of the place behind, 20 s at 60 fps: the camera may turn to it
 constexpr uint64_t kConsoleKept = 1200;

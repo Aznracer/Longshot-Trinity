@@ -8,6 +8,10 @@
 #include <cstdint>
 
 namespace mkwvk::fast_release {
+/// (v1.0.3) RX_VK_FAST_RELEASE_MB when none is set. It was 640: with 1 to 1.3 GB free a turn or an arrival takes 600 to 1,400 MiB a second, so the textures' governor, which looks from
+/// 800 down, came first and made new textures at 128 texels, while what no one had looked at for seconds was still held; and once 312 MiB were left (v1.0.2). A fall of less than
+/// what is over the half of it (512) is left alone, as the 100 to 200 MiB a second of play are
+constexpr uint64_t kLineMb = 1024;
 constexpr uint64_t kPresents = 8;   // (unused this long goes, and as long between two releases: 0.2 s at 40 fps)
 
 /// Whether to: under `line`, and at half of it within the second at the rate it falls (bytes a second; rising counts as 0)

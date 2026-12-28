@@ -1,21 +1,20 @@
-# v1.0.1
-**Your game file can stay on a USB drive now**, so the PS5 needs no 25 GB for it. The frame rate is v1.0.0's: 59.8 fps on average on a PS5 Pro, at 1440p on a 4K TV with textures up to 4096.
+# v1.0.3
+**Smoother riding, and more memory left free.** The small hiccup about once a second in Hyrule Field is fixed. 59.8 fps on average on a PS5 Pro, at 1440p with textures up to 4096.
 
-**Play from a USB drive**
-- Format the drive as exFAT and copy your `.nup` to it, with any name, on the drive itself or in a folder (up to two deep)
-- A copy inside the PS5 is used first. To play from the drive, take `oot.nup` out of `/data/longshottrinity/` or rename it, `oot.nup.off` for one
-- Leave the drive plugged in while you play: the game loads from it all the time. An SSD is better than a stick
-- What starts the game has to show it the drive. ShadowMountPlus 1.7 beta 4 and later does. If the game says your file is not on the PS5, that is the first thing to look at
-- Played on a PS5 Pro from a USB SSD: warps took at most half a second longer than from the inside. Not tried yet: a USB stick, a base PS5, and rest mode with the game open
-- Where drives are mounted is after Grapnel Shot Next and PS5_Mariachii
+**Smoother**
+- The game tidies up its textures about once a second, and each time one frame came late. In play it does so every five seconds now, and more often on loading screens, where no one sees it
+- A third fewer late frames than v1.0.1: 251 in 12 minutes of play, where it had 387
 
-**Also new**
-- A `.nup` with a name of its own is found inside the PS5 too, where only the fixed names were
-- The game's own sound filter, which it uses in the Water Temple and here and there in Hyrule Field (from PC Longshot, by llun; after Eden)
-- Less to load again: a place you visited before gets some of its textures during the warp's black screen, and what is out of sight stays longer while more than 2 GB of memory is free
+**Memory**
+- Textures no one is looking at go earlier when memory runs down fast, on a warp or a quick turn, so new ones need not be blurry for a moment. It did not happen once in the last run
+- At the tightest moment of a run over Remote Play, 808 MB were free. The last full Remote Play run before it, a test build before v1.0.0, had 634 MB and 58.3 fps
+
+**Your game file is found in more places**
+- One copy can serve Longshot Oberon too: Trinity also looks in Oberon's folder (`/data/homebrew/PPSA93339`), in its own (`/data/homebrew/PPSA99198`) and in `/data/lichii/roms/oot`, for any file name
+- If the game can't start, the screen says why: no file there, not readable, not copied whole, another game's, or not a `.nup`
 
 **Known**
-- Hyrule Field: one frame comes a little late nearly every second. The cause is found, and the next version is after it
+- These numbers are from Remote Play (1440p output, 1080p display). On a 4K TV, where the picture takes more memory, v1.0.3 itself has not been measured yet; v1.0.1 and the test build before this one ran at 59.8 fps there
 
 **Upgrading from v0.8.84 or later**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
