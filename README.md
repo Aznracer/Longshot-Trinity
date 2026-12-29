@@ -52,7 +52,7 @@ It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trin
 
 The console prepares the game's shaders at the first start, about an hour. The builder can do it on your computer instead
 (**Prepare shaders on this computer**, PS5 Pro only; [what each system needs](ps5/prep/README.md)). Shaders made on a Mac with Apple
-Silicon are confirmed: the PS5 Pro goes straight into the game. Windows and Linux are not confirmed yet.
+Silicon and on Windows (in WSL, tested by a player) are confirmed: the PS5 Pro goes straight into the game. Linux is not confirmed yet.
 
 **Settings:** a PS5 Pro starts with what Trinity is played and measured with: 4K output from a 1440p picture, textures up
 to 4096, at most 60 fps, and the game's own upscaler. **Frame generation and HDR are off at first**, so what you see are the game's

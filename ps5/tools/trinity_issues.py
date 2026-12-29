@@ -7,6 +7,8 @@
     python3 trinity_issues.py 7                  issue 7 and its comments
     python3 trinity_issues.py reply answers.md   shows each answer in the file and asks before it posts it
     python3 trinity_issues.py reply answers.md 1 7       only those
+    python3 trinity_issues.py notes              the newest version's release on GitHub gets the text of RELEASE_NOTES.md as it is there now; shows what changes
+                                                 and asks first
 
 The file has a heading for each answer, and under it the answer as it is to appear:
 
@@ -20,6 +22,8 @@ The file has a heading for each answer, and under it the answer as it is to appe
 out, so the same file can be used again. Reading needs no login. Posting takes gh's login where gh is installed and logged in, else the one git
 pushes to GitHub with (git asks the keychain for it). It goes to api.github.com alone, and is neither shown nor written anywhere.
 """
+import base64
+import difflib
 import json
 import os
 import re
@@ -84,7 +88,7 @@ def login():
     return m.group(1)
 
 
-def send(token, method, path, data):
+def send(token, method, path, data, needs=("write in issues", "Issues: Read and write")):
     with tempfile.TemporaryDirectory() as tmp:
         f = os.path.join(tmp, "body.json")
         with open(f, "w", encoding="utf-8") as h:
@@ -96,8 +100,8 @@ def send(token, method, path, data):
     if code == 401:
         raise Stop("GitHub does not take this login any more (401).")
     if code in (403, 404):
-        raise Stop("This login may push, but not write in issues (%d). At github.com/settings/tokens give it Issues: Read and write (a classic\n"
-                   "token: repo). Or, with no token at all:\n\n  brew install gh\n  gh auth login --web" % code)
+        raise Stop("This login may push, but not %s (%d). At github.com/settings/tokens give it %s (a classic\n"
+                   "token: repo). Or, with no token at all:\n\n  brew install gh\n  gh auth login --web" % (needs[0], code, needs[1]))
     raise Stop("GitHub answered %d: %s" % (code, (got or {}).get("message", "")))
 
 
@@ -198,9 +202,31 @@ def reply(path, only, ask=input):
             print("#%d is closed." % number)
 
 
+def notes(ask=input):
+    """The release's text made what RELEASE_NOTES.md says on GitHub now (the release's own workflow leaves the file's first line out, .github/workflows/builder-release.yml)"""
+    first, _, body = base64.b64decode(get("/contents/RELEASE_NOTES.md")["content"]).decode("utf-8").replace("\r\n", "\n").partition("\n")
+    version = first.lstrip("# ").strip()
+    release = get("/releases/tags/" + version, missing_ok=True) if re.fullmatch(r"v[\w.]+", version) else None
+    if not release:
+        raise Stop("%s is not released on GitHub yet: its release takes RELEASE_NOTES.md as it is then." % (version or "RELEASE_NOTES.md's version"))
+    before = (release.get("body") or "").replace("\r\n", "\n")
+    if same(before, body):
+        return print("%s's release has this text already." % version)
+    print("%s's release, what changes in its text:\n" % version)
+    for line in difflib.unified_diff(before.strip().split("\n"), body.strip().split("\n"), lineterm="", n=0):
+        if not line.startswith(("---", "+++", "@@")):
+            print(line)
+    if ask("\nChange it? y or n: ").strip().lower() not in ("y", "yes"):
+        return print("Left as it is.")
+    got = send(login(), "PATCH", "/releases/%d" % release["id"], {"body": body}, ("change releases", "Contents: Read and write"))
+    print("Changed: " + got["html_url"])
+
+
 def main(args):
     if not args:
         return listing()
+    if args == ["notes"]:
+        return notes()
     if args[0] == "reply" and len(args) > 1 and all(re.fullmatch(r"#?\d+", a) for a in args[2:]):
         return reply(args[1], [int(a.lstrip("#")) for a in args[2:]])
     if len(args) == 1 and re.fullmatch(r"#?\d+", args[0]):

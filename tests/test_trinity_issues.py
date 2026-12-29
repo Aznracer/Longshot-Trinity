@@ -7,6 +7,7 @@ python3 -I -B tests/test_trinity_issues.py"""
 import contextlib
 import importlib.util
 import io
+import base64
 import json
 import os
 import tempfile
@@ -23,6 +24,7 @@ issues = {n: {"number": n, "title": title, "user": {"login": who}, "created_at":
           for n, title, who, body in [(1, "PS5 Pro turns off", "Bel", "It goes off."), (2, "Letters", "zhm", "Boxes \u4e2d"), (7, "Credits", "Jorge", "A line")]}
 comments = {n: [] for n in issues}
 asked, releases, refuse = [], set(), []
+release = {"id": 77, "body": "\r\nHD rumble \u4e2d\r\n\r\nShaders: Mac\r\n", "html_url": "https://github.com/x/releases/v1.5.0"}
 
 
 class GitHub(BaseHTTPRequestHandler):
@@ -42,7 +44,9 @@ class GitHub(BaseHTTPRequestHandler):
         if path == "/issues":
             return self.answer(200, [i for i in issues.values() if i["state"] == "open"])
         if path.startswith("/releases/tags/"):
-            return self.answer(200, {}) if path.rsplit("/", 1)[1] in releases else self.answer(404, {"message": "Not Found"})
+            return self.answer(200, release) if path.rsplit("/", 1)[1] in releases else self.answer(404, {"message": "Not Found"})
+        if path == "/contents/RELEASE_NOTES.md":
+            return self.answer(200, {"content": base64.encodebytes("# v1.5.0\n\nHD rumble \u4e2d\n\nShaders: Mac and Windows\n".encode()).decode()})
         n = int(path.split("/")[2])
         if n not in issues:
             return self.answer(404, {"message": "Not Found"})
@@ -54,6 +58,9 @@ class GitHub(BaseHTTPRequestHandler):
         if refuse:
             return self.answer(refuse[0], {"message": "no"})
         n = int(path.split("/")[2])
+        if path == "/releases/77":
+            release.update(data)
+            return self.answer(200, release)
         if self.command == "PATCH":
             issues[n].update(state=data["state"])
             return self.answer(200, issues[n])
@@ -118,6 +125,17 @@ with tempfile.TemporaryDirectory() as tmp:
     refuse.append(403)
     assert "not write in issues" in run(t.reply, f, [], ask=lambda _: "y")[1]
     refuse.clear()
+    out, questions = run(t.notes, ask=lambda _: "n")   # (the release's text: what changes is shown, and asked about)
+    assert "-Shaders: Mac\n+Shaders: Mac and Windows" in out and "HD rumble" not in out and "Left as it is." in out and release["body"].endswith("Mac\r\n"), out
+    refuse.append(403)
+    assert "not change releases" in run(t.notes, ask=lambda _: "y")[1]
+    refuse.clear()
+    out, _ = run(t.notes, ask=lambda _: "y")
+    assert "Changed: https://" in out and release["body"] == "\nHD rumble \u4e2d\n\nShaders: Mac and Windows\n", (out, release)
+    assert "has this text already" in run(t.notes)[0]
+    releases.clear()
+    assert "v1.5.0 is not released on GitHub yet" in run(t.notes)[1]
+    releases.add("v1.5.0")
     Path(tmp, "locked").touch()
     assert "unlock-keychain" in run(t.reply, f, [], ask=lambda _: "y")[1] and not comments[1]
     assert "No answer in the file for #9" in run(t.reply, f, [9])[1]

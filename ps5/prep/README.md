@@ -11,8 +11,8 @@ python3 ps5/prep/prepare_shaders.py --title <the PPSA99198 folder the builder ma
 ```
 
 A PS5 Pro has taken shaders made on a Mac with Apple Silicon (M1 Max) and gone straight into the game, with nothing left to prepare.
-Windows and Linux run the same preparation but are not confirmed on a console yet: *Checking the result*, below, tells you, and a
-report either way is welcome.
+A player has done it on Windows too, in WSL. Linux runs the same preparation but is not confirmed on a console yet: *Checking the result*,
+below, tells you, and a report either way is welcome.
 
 Run it on the finished title folder, before copying it to the console. It leaves two folders in it, `cache/` and
 `radv-shader-cache/`: copy them to `/data/homebrew/PPSA99198/` with the rest, in place of any there. If it is stopped, run it
