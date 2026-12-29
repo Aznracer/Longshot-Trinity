@@ -1,26 +1,44 @@
-# v1.0.3
-**Smoother riding, and more memory left free.** The small hiccup about once a second in Hyrule Field is fixed. 59.8 fps on average on a PS5 Pro, at 1440p with textures up to 4096.
+# v1.5.0
+**HD rumble, a menu made for the PS5, and shorter freezes on arriving somewhere new.** The biggest update since v1.0.0.
 
-**Smoother**
-- The game tidies up its textures about once a second, and each time one frame came late. In play it does so every five seconds now, and more often on loading screens, where no one sees it
-- A third fewer late frames than v1.0.1: 251 in 12 minutes of play, where it had 387
+**HD rumble**
+- The DualSense's voice coils play the game's own HD rumble, each hand's own. Before it was plain vibration. Over Remote Play it still is
+- **Controller > Test vibration** in the menu lets you feel it
 
-**Memory**
-- Textures no one is looking at go earlier when memory runs down fast, on a warp or a quick turn, so new ones need not be blurry for a moment. It did not happen once in the last run
-- At the tightest moment of a run over Remote Play, 808 MB were free. The last full Remote Play run before it, a test build before v1.0.0, had 634 MB and 58.3 fps
+**The menu**
+- What you change in it stays. Before, `longshot_env.txt` went over the menu at every start, so a new output resolution or sharpness was gone the next time
+- **Quality presets** for the PS5: as shipped for the PS5 Pro, one for a base PS5, one for a 1080p display and a sharper 4K picture. The first one brings back what Trinity comes with, the Upscaler too
+- Rows that only a PC has are gone, and the menu is Trinity's own, black and red
+- **Restart** starts the game again. Where the console only closes it, the screen says that your settings are saved
 
-**Your game file is found in more places**
-- One copy can serve Longshot Oberon too: Trinity also looks in Oberon's folder (`/data/homebrew/PPSA93339`), in its own (`/data/homebrew/PPSA99198`) and in `/data/lichii/roms/oot`, for any file name
-- If the game can't start, the screen says why: no file there, not readable, not copied whole, another game's, or not a `.nup`
+**Warps**
+- The ground's, the grass's and Link's textures stay in memory from place to place. Each arrival loaded them again in its first frame, up to 300 MB
+- The place you leave goes as soon as the screen is black, so the next one finds its room
+
+**From your reports**
+- The opening movie and the title's ride hardly leave out a picture now (17 of 5,947, where it was 154 to 256): they are decoded ahead (#6; after Longshot Oberon, by rimidalv333)
+- HDR Expanded: no more bands around the sun and in smooth skies (#3)
+- The menu has all its letters in Simplified and Traditional Chinese, Japanese and Korean (#2)
+- **Dynamic resolution** follows the load now, where it stood at 75% whatever was in view: from 100% at each start, a step down under 57 fps where the graphics chip is what holds it back (#4, #5; after JorgeHSantana and Longshot Oberon). The preset for a base PS5 has it on. Not measured on a base PS5 yet: please say in an issue how it runs
+- The README's credits are complete now, with everyone whose work is in here (#7)
+- An error that ends the game has its reason in klog (by JorgeHSantana)
+
+**Fixes**
+- A crash on the way into the Lost Woods as an adult, and one that could end the game at any time (both from PC Longshot, by llun)
+- The sky and the clouds no longer drop out of the fog for a frame (after Longshot Oberon, by rimidalv333)
+- Ocarina notes moved to other buttons play with the frogs of Zora's River and at the red-hatted scarecrow (from PC Longshot, by llun)
+- With the game's file on an M.2 drive and on a USB drive, the one on the M.2 drive is used
 
 **Known**
-- These numbers are from Remote Play (1440p output, 1080p display). On a 4K TV, where the picture takes more memory, v1.0.3 itself has not been measured yet; v1.0.1 and the test build before this one ran at 59.8 fps there
+- 59.8 fps on average on a 4K TV with a PS5 Pro, at 1440p with textures up to 4096, and 55 or more for 98% of the time. 0.6 GB of memory stayed free at the tightest
+- A warp song in Kakariko falls to 40 to 50 fps for two seconds, as it did before. That is what comes next
+- Settings are for the PS5 Pro. On a base PS5, pick its Quality preset
 
 **Upgrading from v0.8.84 or later**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
 - Keep your shaders: they have not changed. Leave `cache/` and `radv-shader-cache/` where they are
-- Your saves (`user/`) and settings stay as they are
-- From before v1.0.0, to play with the settings these numbers come from: back up your `longshot_env.txt`, then copy `longshot_env.txt` and `longshot_env_remote.txt` from the new folder too, and delete `longshot_options.ini` on the PS5 (your menu settings and buttons, which start fresh). Frame generation and HDR are off then: turn them on in the game's menu
+- Your saves (`user/`), buttons, sound, HDR and frame generation stay as they are. Resolution, Sharpness and the other rows that `longshot_env.txt` went over start at what you were really seeing; what you change now stays
+- You can also copy `longshot_env.txt` and `longshot_env_remote.txt` from the new folder. Every line in them has a `#` now, as the game has these settings itself. Take the `#` away to try a line. With your old files the game works too: what you change in the menu goes over them
 
 **First time, or from Longshot Plus**
 - Back up `user/` and `longshot_env.txt` from `/data/homebrew/PPSA99198/`, then copy the whole folder the builder made there

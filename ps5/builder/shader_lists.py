@@ -27,6 +27,7 @@ own, which ends and gives that memory back, play then finds every listed pipelin
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -38,6 +39,21 @@ LIST = "longshot_pipeline_states_shipped.bin"
 
 def say(text):
     print(text, flush=True)
+
+
+def drawn_for(drawn, folder):
+    """(v1.5.0) What the builder remembers of the prompts it drew, for this title folder alone. It keeps a file whose inputs stayed where it had written it: with one work folder for every
+    version, that was the title folder of the version before, and the new one's prompts/ stayed empty"""
+    mark = os.path.join(drawn, ".for")
+    if os.path.isdir(drawn):
+        if os.path.exists(mark):
+            with open(mark, encoding="utf-8") as f:
+                if f.read() == folder:
+                    return
+        shutil.rmtree(drawn)
+    os.makedirs(drawn)
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write(folder)
 
 
 def make(builder, src, game, work, out, jobs=1):
@@ -60,7 +76,9 @@ def make(builder, src, game, work, out, jobs=1):
         source = ["--romfs", romfs]
     prompts = os.path.isdir(os.path.join(src, "assets", "prompt_faces"))
     if prompts:
-        source += ["--prompts-work", os.path.join(work, "prompts")]
+        drawn = os.path.join(work, "prompts")
+        drawn_for(drawn, os.path.join(out, "prompts"))
+        source += ["--prompts-work", drawn]
     r = subprocess.run([builder, "dev", "console-lists"] + source + ["--repo", src, "--out", out, "--leave-out", ",".join(TRIMMED),
                                                                     "--jobs", str(jobs)], capture_output=True, text=True)
     for line in (r.stdout + r.stderr).splitlines():

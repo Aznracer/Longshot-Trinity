@@ -81,6 +81,10 @@ struct Draw {
     void PopClipRect() {}
 };
 namespace ui {
+constexpr bool kKnot = false;   // (the Trinity theme's: the box's ground, not its text)
+constexpr unsigned kBox = 0;
+#define IM_COL32_A_MASK 0xFF000000u
+template <class C> void knot(C&, ImVec2, float, unsigned, float, bool) {}
 struct Ctx {float s=1; struct {ImFont *body,*heading,*strong;} f; Draw* d;};
 constexpr ImU32 kInk=1,kSoft=2,kAccent=3,kGoldHi=4,kEdge=5;
 ImU32 alpha(ImU32 c,float) {return c;}

@@ -1075,6 +1075,16 @@ HLE(_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE) {
     if (watched(ARG(0))) watch_log("unlock", ARG(0), 0, c, m);
     mutex_unlock(m);
 }
+/* (Longshot Trinity v1.5.0, after PC Longshot's #3474) A mutex of the game's locked and unlocked by the host as the game's own LockMutex and UnlockMutex do it (recursive for its thread),
+   on one of the game's threads, for a lock the game forgot (game/oot_sites.c, sound.stopQueueAdd). 1 when another thread had it */
+int hos_guest_mutex_lock(uint64_t guest) {
+    Obj *m = obj_mutex(guest, K_MUTEX);
+    HosThread *owner = __atomic_load_n(&m->owner, __ATOMIC_RELAXED);
+    const int waits = owner && owner != hos_self();
+    mutex_lock(m, guest, NULL);
+    return waits;
+}
+void hos_guest_mutex_unlock(uint64_t guest) { mutex_unlock(obj_mutex(guest, K_MUTEX)); }
 HLE(_ZN2nn2os12TryLockMutexEPNS0_9MutexTypeE) {
     Obj *m = obj(ARG(0), K_MUTEX);
     HosThread *self = hos_self();

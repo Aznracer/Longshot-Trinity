@@ -132,6 +132,15 @@ int main(int argc, char** argv) {
         l.frame(1200, 5000);
         CHECK(l.since_ms == 0);
         CHECK(console_room(1792ull << 20, false) && !console_room((1792ull << 20) - 1, false) && !console_room(4096ull << 20, true));
+        const auto MB = [](uint64_t n) { return n << 20; };             // (v1.0.5: less free, and a quarter of a gigabyte a load)
+        CHECK(console_room(MB(1792), false, MB(4000)) && console_room(MB(1408), false, 0) && console_room(MB(1500), false, MB(256) - 1));
+        CHECK(!console_room(MB(1500), false, MB(256)) && !console_room(MB(1408) - 1, false, 0) && !console_room(MB(1500), true, 0));
+        Misses m;                                                       // (prepared for nothing twice: left to its draw, until one asks for it)
+        CHECK(!m.skip(5) && !m.gone(5, false) && !m.skip(5) && m.gone(5, false) && m.skip(5) && !m.gone(5, false));
+        CHECK(m.known().size() == 1 && m.known().count(5) && m.wanted(5) && !m.skip(5) && !m.wanted(5) && m.known().empty());
+        CHECK(!m.gone(6, false) && !m.gone(6, true) && !m.gone(6, false) && !m.skip(6) && !m.gone(0, false) && !m.skip(0));   // (drawn between: counted anew)
+        m.load({7, 8});
+        CHECK(m.skip(7) && m.skip(8) && m.gone(7, true) && !m.skip(7) && m.known().size() == 1);
         CHECK(kept_for_a_turn(100, 1299) && !kept_for_a_turn(100, 1300) && !kept_for_a_turn(0, 5));
         Queue<int> q;
         q.made(0x100, 1000, 7);
@@ -197,6 +206,24 @@ int main(int argc, char** argv) {
         std::fwrite(many.data(), sizeof(uint64_t), many.size(), f);
         std::fclose(f);
         CHECK(!load_drawn(path.c_str(), &back) && back.empty());
+    }
+    {   // (v1.5.0) a black screen behind which the next place is made
+        BlackLoad b;
+        int64_t made = 5000;
+        for (int i = 0; i < 100; i++) b.frame(3000, made += 5);
+        CHECK(!b.on);
+        for (int i = 0; i < 29; i++) b.frame(5, made += 20);
+        CHECK(!b.on);                                                      // (not half a second yet)
+        b.frame(5, made += 20);
+        CHECK(b.on);
+        for (int i = 0; i < 100; i++) b.frame(5, made);
+        CHECK(b.on);                                                       // (to its end)
+        b.frame(900, made);
+        CHECK(!b.on && !b.presents);
+        for (int i = 0; i < 600; i++) b.frame(5, made += i % 20 == 0);     // (a movie, a still: some thirty textures in ten seconds)
+        CHECK(!b.on);
+        for (int i = 0; i < 600; i++) b.frame(120, made += 9);             // (a menu that makes many)
+        CHECK(!b.on);
     }
     std::printf("PASS: textures prepared ahead\n");
     return 0;

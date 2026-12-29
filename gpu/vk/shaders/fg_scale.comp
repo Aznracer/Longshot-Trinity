@@ -30,7 +30,7 @@ const float kSteps = 255.0;
 layout(binding = 2) uniform sampler2D small;
 layout(push_constant) uniform P { int mode; float sharp; float x0; float x1; int side; int crop_x; int crop_y; int crop_w; int crop_h;
 #ifdef FG_SCALE_HDR
-    float white; float peak; float knee; float contrast; } pc;   // (hdr_encode.comp's, by their names)
+    float white; float peak; float knee; float contrast; float deband; } pc;   // (hdr_encode.comp's, by their names, and debanded()'s switch)
 #include "hdr_expand.glsl"
 #define SHOWN(c) hdr_expanded(c)
 #else
@@ -209,6 +209,30 @@ vec3 side_fill(vec2 uv) {
 }
 // (and less than one of the destination's steps of noise over it, kSteps: the dim, smooth sides showed 8-bit steps as contour lines)
 float dither(ivec2 g) { return (fract(52.9829189 * fract(0.06711056 * float(g.x) + 0.00583715 * float(g.y))) - 0.5) / kSteps; }
+#ifdef FG_SCALE_HDR
+// (Longshot Trinity v1.5.0, a player's reports, December 28, 2026: bands around the sun and in the title's movie with HDR Expanded) The picture has 8 bits, and Expanded spreads its brightest
+// steps over hundreds of nits: near white one step is some 10 nits, and a smooth sky is contour lines. Where all is as good as even around a pixel, four places of the picture a few
+// pixels off, turned and spaced by its own noise, are within a step or two of it: it is their mean then, and once more further out, with a step of noise at most over it. Pairs of places
+// opposite one another, so a slope stays where it is. Anything with an edge or a grain of its own is left as it is. The noise goes by the place alone: it stands still
+float noise(vec2 g) { return fract(52.9829189 * fract(dot(g, vec2(0.06711056, 0.00583715)))); }
+vec3 debanded(vec3 c, vec2 uv, vec2 g) {
+    const vec2 size = vec2(pc.crop_w, pc.crop_h);
+    const vec3 here = textureLod(src, crop_uv(uv), 0.0).rgb;
+    const float turn = 6.2831853 * noise(g), away = noise(g + vec2(113.0, 57.0));
+    // (past the knee, where the light is spread, a little more is even: a sky is steeper there)
+    const float room = (dot(here * here, vec3(0.2126, 0.7152, 0.0722)) > pc.knee ? 2.6 : 1.4) / 255.0;
+    bool even = false;
+    for (int ring = 0; ring < 2; ring++) {
+        const vec2 e = vec2(cos(turn), sin(turn)) * (ring == 0 ? mix(3.0, 12.0, away) : mix(14.0, 40.0, away)), u = e / size, v = vec2(-e.y, e.x) / size;
+        const vec3 a = textureLod(src, crop_uv(uv + u), 0.0).rgb, b = textureLod(src, crop_uv(uv - u), 0.0).rgb;
+        const vec3 d = textureLod(src, crop_uv(uv + v), 0.0).rgb, f = textureLod(src, crop_uv(uv - v), 0.0).rgb;
+        const vec3 off = max(max(abs(a - here), abs(b - here)), max(abs(d - here), abs(f - here)));
+        if (max(off.r, max(off.g, off.b)) > room) break;
+        c = (a + b + d + f) * 0.25, even = true;
+    }
+    return even ? c + (noise(g.yx + vec2(31.0, 7.0)) - 0.5) / 255.0 : c;
+}
+#endif
 void main() {
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
     const ivec2 d = imageSize(dst);
@@ -250,6 +274,9 @@ void main() {
         const vec3 w = textureLod(src, crop_uv(uv + vec2(-e.x, 0.0)), 0.0).rgb, r = textureLod(src, crop_uv(uv + vec2(e.x, 0.0)), 0.0).rgb;
         c = sharpen(c, n, s, w, r, pc.sharp);
     }
+#ifdef FG_SCALE_HDR
+    if (pc.deband > 0.0) c = debanded(c, uv, vec2(g));
+#endif
     if (outside > 0.0) c = mix(c, pc.side == 2 ? vec3(0.0) : side_fill(uv) + dither(g), outside);
     imageStore(dst, g, vec4(SHOWN(c), 1.0));
 }

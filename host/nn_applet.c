@@ -6,6 +6,9 @@
 #include "hos_paths.h"
 #include "hos_wide_size.h"
 #include "options_path.h"
+#ifdef __PROSPERO__
+#include "ps5/env_menu.h"
+#endif
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -212,13 +215,22 @@ int hos_output_parse(const char *text, uint32_t *w, uint32_t *h) {   /* (an expl
     return 1;
 }
 static uint32_t output_w, output_h;   /* (the explicit size; 0: the game's own) */
+#ifdef __PROSPERO__
+static const char *env_text(const char *name) { return getenv(name); }
+#endif
 static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
     static int read;
     if (!read) {
         read = 1;
         char text[80] = "";
         const char *e = getenv("HOS_OUTPUT_RES");
-        const int chosen = e || ini_text("output_res", text, sizeof text);
+#ifdef __PROSPERO__   /* (Longshot Trinity v1.5.0: an options file from before, whose size longshot_env.txt went over at every start: ps5/env_menu.h env_menu_has_rows) */
+        char since[8];
+        const int real = platform_is_pro() != 1 || ini_text("ps5_presets", since, sizeof since) || env_menu_has_rows(env_text);
+#else
+        const int real = 1;
+#endif
+        const int chosen = e || (real && ini_text("output_res", text, sizeof text));
         if (!handheld() && chosen) hos_output_parse(e ? e : text, &output_w, &output_h);
         /* (none chosen, a new install: the game's 2560 x 1440, or the screen's size where that has fewer pixels,
            hos_output_default; the menu's first start saves the same. A 2048 x 1152 screen: the game's own reduced size, as

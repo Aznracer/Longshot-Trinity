@@ -19,6 +19,7 @@ chip's passes took, and where the busiest processor thread's time went, by the n
 asked for."""
 import bisect
 import collections
+import glob
 import hashlib
 import json
 import lzma
@@ -49,18 +50,85 @@ def place_name(at):
 
 
 def pro_check(kit):
-    """ls_build.py looks at what the builder wrote for a PS5 Pro, by the numbers of before v1.0.0: brought up to date, the old file kept beside it"""
+    """ls_build.py looks for a PS5 Pro's settings among the lines of the longshot_env.txt the builder wrote. Since v1.5.0 the game has them itself and every line is behind a #:
+    it is told to look for none, the old file kept beside it"""
     path = os.path.join(kit, "ls_build.py")
     with open(path, encoding="utf-8") as f:
         was = f.read()
-    now = was.replace('PRO_ENV = {"HOS_PS5_RENDER_MB": "3584", "HOS_PS5_TEX_RESERVE_MB": "1600", "RX_VK_TEX_MAX_DIM": "1024"}',
-                      'PRO_ENV = {"HOS_PS5_RENDER_MB": "2560", "HOS_PS5_TEX_RESERVE_MB": "1000", "RX_VK_TEX_MAX_DIM": "4096"}').replace("3584/1600 MiB, 1024 textures", "2560/1000 MiB, 4096 textures")
+    now = re.sub(r"^PRO_ENV = \{[^}\n]*\}.*$", "PRO_ENV = {}   # (Longshot Trinity v1.5.0: the game's own, host/ps5/pro_settings.h)", was, flags=re.M)
+    now = re.sub(r", \d+/\d+ MiB, \d+ textures\)", ")", now)
     if now != was:
-        with open(path + ".before-v100", "w", encoding="utf-8") as f:
+        with open(path + ".before-v106", "w", encoding="utf-8") as f:
             f.write(was)
         with open(path, "w", encoding="utf-8") as f:
             f.write(now)
-        print("ls_build.py checks for the PS5 Pro settings of v1.0.0 now (the one before: ls_build.py.before-v100)")
+        print("ls_build.py no longer looks for the PS5 Pro's settings in the file: the game has them (the one before: ls_build.py.before-v106)")
+
+
+WORK = os.path.join(HOME, "Trinity-work")   # (one for every version: what a build makes of the game, ~8 GB)
+PACKAGE = 'run([py, "-I", os.path.join(SRC, "ps5", "builder", "package.py"), "--system", "macos-arm64", "--folder-only"], cwd=SRC, env=env)\n'
+QUICK = '''# (Longshot Trinity v1.5.0: the builder made last time is used again with this build's kit, unless something of the builder itself changed: trinity_run.py put this here)
+def builder_of(where):
+    trees = [out(["git", "rev-parse", "HEAD:" + d], cwd=SRC) for d in ("builder", "ps5/builder", "ps5/sce_sys", "ps5/deps/PS5_Vulkan", "third_party")]
+    return "\\n".join(trees) if all(trees) else ""
+_top = os.path.join(dist, "builder", "macos-arm64")
+_kit = os.path.join(_top, "LongshotTrinityBuilder-AppleSilicon.app", "Contents", "Resources", "kit")
+_mark, _now = os.path.join(_top, "packaged-from.txt"), builder_of(SRC)
+if _now and os.path.isdir(_kit) and os.path.exists(_mark) and open(_mark).read() == _now:
+    print("the builder is the one made before; only its kit is new")
+    shutil.rmtree(_kit)
+    if subprocess.run(["/bin/cp", "-Rc", os.path.join(dist, "kit"), _kit], capture_output=True).returncode != 0:
+        shutil.rmtree(_kit, ignore_errors=True)
+        shutil.copytree(os.path.join(dist, "kit"), _kit, symlinks=True)
+else:
+    ''' + PACKAGE + '''    if _now:
+        with open(_mark, "w") as f:
+            f.write(_now)
+'''
+
+
+def quick_package(kit):
+    """ls_build.py made the whole builder app again for every build: told to keep it while only the kit changed"""
+    path = os.path.join(kit, "ls_build.py")
+    with open(path, encoding="utf-8") as f:
+        was = f.read()
+    if QUICK in was or was.count(PACKAGE) != 1:
+        return
+    now = was.replace(PACKAGE, QUICK)
+    try:
+        compile(now, path, "exec")
+    except SyntaxError:
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(now)
+    print("ls_build.py keeps the builder it made while only the kit changes")
+
+
+def one_work_folder(out):
+    """What a build makes of the game (its translation, 494 compiled files, its shader lists) in one folder for every version: a new version's folder began with none of it, and
+    made it all again. The newest version's own is taken over the first time"""
+    link = os.path.join(out, "longshot-ps5-work")
+    if os.path.islink(link) and os.path.isdir(link):
+        return
+    if not os.path.isdir(WORK):
+        made = [d for d in glob.glob(os.path.join(HOME, "Desktop", "Trinity-v*", "longshot-ps5-work")) if not os.path.islink(d) and os.path.isfile(os.path.join(d, "lift", "gen", "lift.key"))]
+        if made:
+            newest = max(made, key=lambda d: os.path.getmtime(os.path.join(d, "lift", "gen", "lift.key")))
+            os.rename(newest, WORK)
+            os.symlink(WORK, newest)
+            print("What earlier builds made of the game is in %s now, for every version (from %s)" % (WORK, os.path.basename(os.path.dirname(newest))))
+        else:
+            os.makedirs(WORK)
+    os.makedirs(out, exist_ok=True)
+    if os.path.islink(link):   # (to a folder that is gone)
+        os.remove(link)
+    key = os.path.join("lift", "gen", "lift.key")
+    if os.path.isdir(link) and os.path.isfile(os.path.join(WORK, key)) and not (
+            os.path.isfile(os.path.join(link, key)) and os.path.getmtime(os.path.join(link, key)) > os.path.getmtime(os.path.join(WORK, key))):
+        os.rename(link, link + ".old")   # (v1.5.0 was a test's name once, before v1.0.0: what that one made of the game is no use now)
+        print("%s.old is of an older build with this version's name: it can be deleted" % link)
+    if not os.path.lexists(link):   # (this version built before with its own, newer: that one is used)
+        os.symlink(WORK, link)
 
 
 def build(patch, count=False):
@@ -73,6 +141,11 @@ def build(patch, count=False):
     kit = os.environ.get("NXNATIVE", os.path.join(HOME, "nxnative"))
     pro_check(kit)
     out = os.path.join(HOME, "Desktop", "Trinity-" + short(version))
+    try:   # (the build is the same without these, only longer)
+        quick_package(kit)
+        one_work_folder(out)
+    except OSError as e:
+        print("(the quick way could not be set up: %s)" % e)
     words = os.path.join(HOME, "ls_%s.txt" % short(version))
     print("Building %s%s. Its output goes to %s" % (version, ", the one that counts" if count else "", words), flush=True)
     began = time.time()
@@ -177,6 +250,47 @@ def mine_back():
     done = KEPT + "." + time.strftime("%Y%m%d-%H%M%S")
     os.rename(KEPT, done)
     print("Your own settings are back on the console (a copy stays in %s)" % done)
+
+
+def lines_on(text):
+    """An env file's lines that do something: [(name, value)]"""
+    return re.findall(r"^\s*([A-Z][A-Z0-9_]*)=(.*?)(?:\s+#.*)?\s*$", text, re.M)
+
+
+def settings_moved(text, new, main=""):
+    """The player's env file as the build's own, every line of it behind a #, with the player's lines that say something else than the game does under it. None: nothing to move.
+    main: the build's longshot_env.txt, for the values longshot_env_remote.txt says again"""
+    shown = dict(re.findall(r"^#([A-Z][A-Z0-9_]*)=(\S+)$", main + "\n" + new, re.M))
+    mine = lines_on(text)
+    if lines_on(new) or not shown or not any(shown.get(k) == v for k, v in mine):
+        return None
+    kept = [(k, v) for k, v in dict(mine).items() if shown.get(k) != v]
+    return new.rstrip("\n") + "\n" + ("\n# ---- Yours, kept from the file before ----\n" + "".join("%s=%s\n" % kv for kv in kept) if kept else ""), kept
+
+
+def settings(out, version):
+    """(v1.5.0: the game has its settings itself, and its menu changes them) The console's env files, whose lines went over the menu at every start, for the build's own"""
+    main = ""
+    for n in SETTINGS[:2]:
+        path = os.path.join(out, "PPSA99198", n)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            new = f.read()
+        mine = fetch(n)
+        moved = settings_moved(mine.decode("utf-8", "replace"), new, main) if mine else None
+        main = main or new
+        if not moved:
+            continue
+        kept = os.path.join(HOME, n.replace(".txt", "") + ".before-" + version + ".txt")
+        if not os.path.exists(kept):
+            with open(kept, "wb") as f:
+                f.write(mine)
+        if send(n, moved[0].encode()):
+            print("%s: every line is behind a # now, as the game has these settings itself (yours is kept in %s)%s" % (
+                n, kept, "; left on, as they differ: " + ", ".join("%s=%s" % kv for kv in moved[1]) if moved[1] else ""))
+        else:
+            print("The console did not take %s: the one it has still works, over the game's menu" % n)
 
 
 def record(version):
@@ -376,7 +490,7 @@ def sampled(path, version):
 
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "small": 0, "long": [], "said": {}, "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "late_tidy": [0, 0], "back": [], "ahead": 0, "late_at": []}
+    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "small": 0, "back_when": [], "haptics": [], "whose": [], "flicker": [], "pictures": [], "seen": {}, "cores": "", "reading": "", "common": "", "copies": "", "hidden": 0, "shown": [0, 0, 0], "loaded": -99.0, "undrawn": None, "targets": None, "compactions": 0, "touched": [], "long": [], "said": {}, "native": [], "steps": [], "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "late_tidy": [0, 0], "back": [], "ahead": 0, "late_at": []}
     seconds, timed, block, left = 0.0, False, None, 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
@@ -456,6 +570,72 @@ def read(path):
             m = re.search(r"textures let go since the last such line: (\d+); (\d+) made again \(\d+ MB\), (\d+) of them", s)
             if m:
                 out["back"].append([int(x) for x in m.groups()])
+                m = re.search(r"want of memory (\d+), (\d+) of those made again; the others came back within 5 s (\d+), 10 s (\d+), 20 s (\d+), 40 s (\d+), 60 s (\d+)", s)
+                if m:   # (v1.0.4: which rule let them go, and how soon the others came back)
+                    out["back_when"].append([int(x) for x in m.groups()])
+            m = re.search(r"frame interpolation: (\d+) frames shown on time, (\d+) late .*?7-9 \d+, 9-12 \d+, 12-17 (\d+), 17-25 (\d+), over 25 (\d+)", s)
+            if m and now and now["draws"] > 300:   # (v1.0.5: what the display showed, a refresh late or more; and how many of them soon after a load)
+                n = sum(int(x) for x in m.groups()[2:])
+                out["shown"][0] += int(m.group(1)) + int(m.group(2))
+                out["shown"][1] += n
+                out["shown"][2] += n if seconds - out["loaded"] < 12 else 0
+            if "vk: a load of " in s:
+                out["loaded"] = seconds
+            m = re.search(r"of the prepared ones let go so far (\d+) were drawn and (\d+) never; (\d+) not prepared", s)
+            if m:
+                out["undrawn"] = [int(x) for x in m.groups()]
+            m = re.search(r"render target images: (\d+) reused from the pool, (\d+) made new", s)
+            if m:
+                out["targets"] = [int(x) for x in m.groups()]
+            m = re.search(r"mem: (\d+) MB of new memory touched in (\d+) steps within (\d+) ms", s)
+            if m and now and now["draws"] > 300:
+                out["touched"].append([int(x) for x in m.groups()] + [at])
+            m = re.search(r"\] ((?:haptics|vibration): .*)", s)   # (v1.5.0: HD rumble)
+            if m:
+                out["haptics"].append(m.group(1).strip())
+            m = re.search(r"\] ((?:env: \d+ of \d+ settings are|env: \S+: \S+ left out: the menu|menu: (?:a first start|an options file from before|\S+ is the menu's from now on)).*)", s)   # (v1.5.0: whose the settings are)
+            if m:
+                out["whose"].append(m.group(1).strip())
+            if "[ps5] restart: " in s or "started again by the title itself" in s:
+                out["whose"].append(s.split("] ", 1)[1].strip())
+            m = re.search(r"vk: flicker \d+: (frame \d+ (?:black|a little).*)", s)   # (v1.5.0: gpu/vk/vk_flicker.cpp)
+            if m:
+                out["flicker"].append((at, m.group(1).strip()))
+            m = re.search(r"vk: flicker \d+, as shown: (a frame .*)", s)
+            if m:
+                out["flicker"].append((at, "on the screen, " + m.group(1).strip()))
+            m = re.search(r"vk: flicker, as shown: of (\d+) frames made in between (\d+) were a little lighter or darker than both around them, of (\d+) of the game's own (\d+)", s)
+            if m:
+                k = out["seen"].setdefault(at, [0, 0, 0, 0])
+                for i in range(4):
+                    k[i] += int(m.group(i + 1))
+            m = re.search(r"the frames before, in and after it: \S*?(\w+\.png)\s*$", s)
+            if m:
+                out["pictures"].append(m.group(1))
+            m = re.search(r"the game read much while it played: (.*)", s)
+            if m:
+                out["reading"] = m.group(1).strip()
+            m = re.search(r"the threads' cores, while it read: (.*)", s)
+            if m:
+                out["cores"] = m.group(1).strip()
+            m = re.search(r"vk: a load: (\d+ textures \(\d+ MB\) that every place draws stay.*)", s)
+            if m:
+                out["common"] = m.group(1).strip()
+            m = re.search(r"vk: present: (\d+x\d+), .*the Insert menu's HDR 2, HDR10 swapchain (\w+): (.*)", s)
+            if m:   # (HDR at Native: whether the game gives its own HDR picture then, or its SDR one)
+                out["native"].append("the game's own HDR picture" if "(Native)" in m.group(3) else "still the SDR picture" + ("" if m.group(2) == "yes" else ", the screen SDR"))
+            m = re.search(r"vk: the upscaler by the load: rung (\d+) of \d+, (.*?) at (\d+)% .*?: ([\d.]+) fps, the GPU at ([\d.]+) ms", s)
+            if m:
+                out["steps"].append((at, m.group(3), m.group(4), m.group(5)))
+            m = re.search(r"sound queue: (a sound to stop waited.*)", s)
+            if m:
+                out["copies"] = m.group(1).strip()
+            m = re.search(r"VRAM compaction (\d+) begins", s)
+            if m:
+                out["compactions"] = int(m.group(1))
+            m = re.search(r"compute dispatches run with the 3D's render enable off.*?, (\d+) in all", s)
+            if m:
+                out["hidden"] = max(out["hidden"], int(m.group(1)))
             m = re.search(r"textures ahead: (\d+) prepared so far", s)
             if m:
                 out["ahead"] = max(out["ahead"], int(m.group(1)))
@@ -561,6 +741,28 @@ def heaviest(windows):
     return line
 
 
+def pictures(names, version):
+    """The three pictures of each of the first flickers (gpu/vk/vk_flicker.cpp), brought over from the title's folder: where they are now"""
+    to, got = os.path.join(HOME, "Downloads", "flicker_" + short(version)), []
+    for n in list(dict.fromkeys(names))[:30]:
+        try:
+            data = fetch("flicker/" + n)
+        except SystemExit:   # (the console is off by now: the summary is worth more)
+            return ["on the console, in %sflicker" % FOLDER]
+        if data:
+            os.makedirs(to, exist_ok=True)
+            with open(os.path.join(to, n), "wb") as f:
+                f.write(data)
+            got.append(n)
+    if not got:
+        return []
+    import zipfile
+    with zipfile.ZipFile(to + ".zip", "w") as z:
+        for n in got:
+            z.write(os.path.join(to, n), n)
+    return ["%s.zip, %d of them (and in %s)" % (to, len(got), to)]
+
+
 def summary(path, version=None):
     log = read(path)
     version = log["version"] if log["version"] != "?" else version or "?"
@@ -605,8 +807,22 @@ def summary(path, version=None):
     if log["back"]:
         gone, back, soon = (sum(x[i] for x in log["back"]) for i in range(3))
         L.append("textures let go to save memory: %d, %d of them loaded again, %d within a minute" % (gone, back, soon))
+    if log["back_when"]:
+        w = [sum(x[i] for x in log["back_when"]) for i in range(7)]
+        L.append("    for a load, an area or want of memory %d, %d of them loaded again; the others came back within 5 s %d, 10 s %d, 20 s %d, 40 s %d, a minute %d" % tuple(w))
+    if log["undrawn"] and sum(log["undrawn"]):
+        L.append("    of those prepared and let go since %d were drawn, %d never; %d not prepared, as they were for nothing twice" % tuple(log["undrawn"]))
+    if log["touched"]:
+        L.append("new memory for the game in play: %d MB in %d steps (%s)" % (sum(x[0] for x in log["touched"]), sum(x[1] for x in log["touched"]),
+                 ", ".join(sorted({PLACES.get(x[3], x[3]) for x in log["touched"]}))))
+    if log["targets"]:
+        L.append("render targets: %d used again, %d made new; the textures' memory tidied up %d times" % (log["targets"][0], log["targets"][1], log["compactions"]))
+    if log["hidden"]:
+        L.append("hidden compute work that runs now, as on the console: %d jobs" % log["hidden"])
     if log["ahead"]:
         L.append("textures loaded during loading screens, before they were needed: %d" % log["ahead"])
+    if log["shown"][0]:
+        L.append("frames you saw (frame generation on): %d, late by a refresh or more: %d, %d of them in the first seconds after a load" % tuple(log["shown"]))
     if log["late"]:
         n = sum(x[0] for x in log["late"])
         L.append("frames late by a refresh (21 to 33 ms): %d; in each on average the render thread %.1f ms of work (uploads %.1f for %.1f MB, programs %.1f), the game's main thread %.1f on a core, %.1f blocked"
@@ -620,6 +836,26 @@ def summary(path, version=None):
             L.append("    within 3 frames of the game's texture heap tidied up: %d; it was tidied up %d times" % tuple(log["late_tidy"]))
     if log["long"]:
         L.append("long frames, loads included: %d, the longest %d ms" % (len(log["long"]), max(log["long"])))
+    if log["haptics"]:
+        L += ["vibration:"] + ["    " + x for x in dict.fromkeys(log["haptics"])]
+    if log["whose"]:
+        L += ["settings:"] + ["    " + x[:200] for x in dict.fromkeys(log["whose"])]
+    if log["flicker"]:
+        L += ["parts of the picture black, lighter or darker for one frame: %d lines, the first of each place:" % len(log["flicker"])]
+        for place in dict.fromkeys(at for at, _ in log["flicker"]):
+            mine = [x for at, x in log["flicker"] if at == place]
+            L += ["    %s (%d): %s" % (place_name(place), len(mine), x) for x in ([x for x in mine if not x.startswith("on the screen")][:3] + [x for x in mine if x.startswith("on the screen")][:2])]
+        L += ["    pictures: %s" % x for x in pictures(log["pictures"], version)]
+    if log["seen"]:
+        L += ["on the screen, a little lighter or darker than the frames around them:"] + [
+            "    %s: %.1f%% of the frames made in between, %.1f%% of the game's own" % (place_name(at), 100 * k[1] / max(k[0], 1), 100 * k[3] / max(k[2], 1)) for at, k in log["seen"].items()]
+    if log["native"]:
+        L.append("HDR at Native: " + ", then ".join(dict.fromkeys(log["native"])))
+    if log["steps"]:
+        L.append("Dynamic resolution, %d steps: %s" % (len(log["steps"]), "; ".join("%s%% in %s (%s fps, the GPU %s ms)" % (r, place_name(at), f, g) for at, r, f, g in log["steps"][:8])))
+    for k, name in (("reading", "the next place read in play"), ("cores", "    the threads' cores meanwhile"), ("common", "kept over loads"), ("copies", "sounds")):
+        if log[k]:
+            L += ["%s: %s" % (name, log[k])]
     if log["stands"]:
         play = sorted((x for x in log["stands"] if x[3]), key=lambda x: -x[0])
         L.append("the game's main thread stood still for 25 ms or more %d times, %d of them in play%s" % (len(log["stands"]), len(play), ", the longest:" if play else ""))
@@ -662,6 +898,7 @@ def main():
         version = a[1] if a[1].startswith("v") else "v" + a[1]
         if a[0] == "--install":
             install(os.path.join(HOME, "Desktop", "Trinity-" + short(version)))
+            settings(os.path.join(HOME, "Desktop", "Trinity-" + short(version)), version)
     elif a[0] in ("--profile", "--profile-take") and len(a) == 2:
         out, version = with_profile(a[1], a[0] == "--profile-take")
         install(out)
@@ -681,6 +918,7 @@ def main():
     elif len(a) == 1 and not a[0].startswith("-"):
         out, version = build(a[0])
         install(out)
+        settings(out, version)
     else:
         sys.exit(__doc__)
     summary(record(version), version)

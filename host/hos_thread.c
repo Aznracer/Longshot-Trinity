@@ -90,6 +90,7 @@ struct HosThread {
     /* (longshot) the frame trace (RX_VK_FRAME_TRACE, MkwVkHost thread_times): time waiting for a core and time blocked (from
        hos_vcore_away to hos_vcore_back, the core's wait taken out), in ns, counted while hos_fps_timing is on */
     volatile int64_t vc_wait_total, blocked_total;
+    int64_t cpu_said;   /* (PS5: when it last said its own processor time, hos_vcore_back) */
     int64_t away_at, away_long;   /* (away_long: the length of its last block of STAND_LOOK_NS or more, host/stand_watch.h) */
     CONDITION_VARIABLE vc_cv;
     /* (longshot) fibers: the context running now (NULL: ctx, the thread's own), the thread's host fiber once it
@@ -2311,6 +2312,12 @@ void hos_vcore_back(void) {
         t->blocked_total += stood;
         if (stood >= STAND_LOOK_NS) __atomic_store_n(&t->away_long, stood, __ATOMIC_RELAXED);
         __atomic_store_n(&t->away_at, 0, __ATOMIC_RELEASE);
+#ifdef __PROSPERO__   /* (v1.5.0: nobody else can ask for this thread's time there: host/posix/win32_posix.c GetThreadTimes) */
+        if (t->serial && hos_now_ns() - t->cpu_said >= 500000) {
+            void hos_ps5_cpu_note(void);
+            hos_ps5_cpu_note(), t->cpu_said = hos_now_ns();
+        }
+#endif
     }
     if (!t->vc_held) vc_acquire(t);
 }

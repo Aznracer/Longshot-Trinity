@@ -155,7 +155,7 @@ int main(int, char** v) {
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; di.queueCreateInfoCount = 1, di.pQueueCreateInfos = &qi, di.pEnabledFeatures = &ft; OK(vkCreateDevice(phys, &di, nullptr, &dev));
     vkGetDeviceQueue(dev, 0, 0, &queue); VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; OK(vkCreateCommandPool(dev, &pi, nullptr, &pool));
     VkSamplerCreateInfo sa{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; sa.addressModeU = sa.addressModeV = sa.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, sa.maxLod = 0.25f, sa.magFilter = sa.minFilter = VK_FILTER_LINEAR; OK(vkCreateSampler(dev, &sa, nullptr, &linear_));
-    const Pipe scale = pipe(dir + "/scale.spv", 3, 36), whole = pipe(dir + "/scale_f.spv", 3, 36), hdr = pipe(dir + "/hdr.spv", 2, 48), both = pipe(dir + "/both.spv", 3, 52);
+    const Pipe scale = pipe(dir + "/scale.spv", 3, 36), whole = pipe(dir + "/scale_f.spv", 3, 36), hdr = pipe(dir + "/hdr.spv", 2, 48), both = pipe(dir + "/both.spv", 3, 56);
     const uint32_t sw = 320, sh = 184;
     std::vector<uint32_t> px(sw * sh);
     uint32_t x = 1234567; const auto next = [&] { x ^= x << 13, x ^= x >> 17, x ^= x << 5; return x; };
@@ -183,11 +183,11 @@ int main(int, char** v) {
         for (const VkImage i : {mid.image, midf.image, out[0].image, out[1].image, out[2].image}) barrier(c, i);
         barrier(c, src.image);
         const VkBufferImageCopy uc{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sw, sh, 1}}; vkCmdCopyBufferToImage(c, ub, src.image, VK_IMAGE_LAYOUT_GENERAL, 1, &uc); barrier(c);
-        const struct { int mode; float sharp, x0, x1; int side; int crop[4]; float white, peak, knee, contrast; } pc{mode, sharp, 0, 1, 0, {0, 0, 320, 180}, 200, 1000, 0.6f, contrast};
+        const struct { int mode; float sharp, x0, x1; int side; int crop[4]; float white, peak, knee, contrast, deband; } pc{mode, sharp, 0, 1, 0, {0, 0, 320, 180}, 200, 1000, 0.6f, contrast, 0};
         const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, colour_vision, pad; } hc{{0, 0, 1, 1}, 200, 1000, 0.6f, 0, contrast, 1, 0, 0};
         run(c, dp, scale, src, mid, &pc, 36), run(c, dp, hdr, mid, out[0], &hc, 48);
         run(c, dp, whole, src, midf, &pc, 36), run(c, dp, hdr, midf, out[1], &hc, 48);
-        run(c, dp, both, src, out[2], &pc, 52);
+        run(c, dp, both, src, out[2], &pc, 56);
         for (int k = 0; k < 3; k++) { const VkBufferImageCopy d{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}}; vkCmdCopyImageToBuffer(c, out[k].image, VK_IMAGE_LAYOUT_GENERAL, db[k], 1, &d); }
         barrier(c); OK(vkEndCommandBuffer(c));
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1, si.pCommandBuffers = &c; OK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE)); OK(vkQueueWaitIdle(queue));
@@ -200,6 +200,38 @@ int main(int, char** v) {
         const uint32_t f = most(1, 2), now = most(0, 2), bound = most(0, 1);
         if (f > 1 || now > bound + 1) { std::printf("FAIL: %ux%u sharp %.1f contrast %.1f mode %d: %u steps from the float way (at most 1), %u from the three steps (their 8 bits: %u)\n", w, h, sharp, contrast, mode, f, now, bound); return 1; }
         worst_float = std::max(worst_float, f), worst_now = std::max(worst_now, now), worst_bound = std::max(worst_bound, bound), runs++;
+    }
+    {   // the bands: a sky towards the sun in 8 bits, against the same sky in floats; and a grain of a few steps, a text's edges and a ramp beside it, which stay as they are
+        const Image sky = image(sw, sh, VK_FORMAT_R8G8B8A8_UNORM), whole_sky = image(sw, sh, VK_FORMAT_R32G32B32A32_SFLOAT);
+        void *u8, *uf; const VkBuffer b8 = buffer(sw * sh * 4, &u8), bf = buffer(sw * sh * 16, &uf);
+        for (uint32_t j = 0; j < sh; j++) for (uint32_t i = 0; i < sw; i++) {
+            const float dx = (float)i - 60, dy = (float)j - 90, r = std::sqrt(dx * dx + dy * dy) / 200;
+            float v[3] = {0.985f - 0.030f * r, 0.965f - 0.036f * r, 0.90f - 0.030f * r};   // (bands of some 25 texels)
+            if (i >= 224) for (float& k : v) k = i < 256 ? (120 + (float)(next() % 9)) / 255 : i < 288 ? ((i / 3 + j / 4) & 1 ? 0.92f : 0.1f) : (float)(j * 255 / sh) / 255;
+            for (int k = 0; k < 4; k++) ((float*)uf)[(j * sw + i) * 4 + k] = k < 3 ? v[k] : 1.0f, ((uint8_t*)u8)[(j * sw + i) * 4 + k] = k < 3 ? (uint8_t)(v[k] * 255 + 0.5f) : 255;
+        }
+        Image out[3]; for (auto& o : out) o = image(480, 270, VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1}; VkCommandBuffer c; OK(vkAllocateCommandBuffers(dev, &ca, &c));
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; OK(vkBeginCommandBuffer(c, &bi));
+        for (const VkImage i : {sky.image, whole_sky.image, out[0].image, out[1].image, out[2].image}) barrier(c, i);
+        const VkBufferImageCopy uc{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sw, sh, 1}};
+        vkCmdCopyBufferToImage(c, b8, sky.image, VK_IMAGE_LAYOUT_GENERAL, 1, &uc), vkCmdCopyBufferToImage(c, bf, whole_sky.image, VK_IMAGE_LAYOUT_GENERAL, 1, &uc); barrier(c);
+        for (int k = 0; k < 3; k++) {   // (in floats, as it was, debanded)
+            const struct { int mode; float sharp, x0, x1; int side; int crop[4]; float white, peak, knee, contrast, deband; } pc{3, 0.7f, 0, 1, 0, {0, 0, 320, 180}, 200, 1000, 0.6f, 1, k == 2 ? 1.0f : 0.0f};
+            run(c, dp, both, k ? sky : whole_sky, out[k], &pc, 56);
+            const VkBufferImageCopy d{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {480, 270, 1}}; vkCmdCopyImageToBuffer(c, out[k].image, VK_IMAGE_LAYOUT_GENERAL, db[k], 1, &d);
+        }
+        barrier(c); OK(vkEndCommandBuffer(c));
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount = 1, si.pCommandBuffers = &c; OK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE)); OK(vkQueueWaitIdle(queue));
+        const auto at = [&](int k, int i, int j) { return (int)(((uint32_t*)down[k])[j * 480 + i] >> 10 & 1023); };
+        double edge[2] = {}; int blocks = 0;   // (a band is its edge: how much more two neighbouring squares of 6 x 6 differ than the smooth sky's do, squared: one step in one place shows, the same slowly does not)
+        const auto mean = [&](int k, int i, int j) { double m = 0; for (int y = 0; y < 6; y++) for (int q = 0; q < 6; q++) m += at(k, i + q, j + y) / 36.0; return m; };
+        for (int j = 30; j + 6 < 240; j += 6) for (int i = 30; i + 12 < 300; i += 6, blocks++)
+            for (int k = 1; k < 3; k++) { const double d = (mean(k, i + 6, j) - mean(k, i, j)) - (mean(0, i + 6, j) - mean(0, i, j)); edge[k - 1] += d * d; }
+        int changed = 0;
+        for (int j = 0; j < 270; j++) for (int i = 340; i < 432; i++) changed += ((uint32_t*)down[1])[j * 480 + i] != ((uint32_t*)down[2])[j * 480 + i];
+        std::printf("the bands' edges: %.2f of 1,023 steps before, %.2f after; %d of %d texels with detail changed\n", std::sqrt(edge[0] / blocks), std::sqrt(edge[1] / blocks), changed, 270 * 92);
+        if (edge[1] > 0.25 * edge[0] || changed > 270 * 92 / 100) { std::printf("FAIL: the bands\n"); std::exit(1); }
     }
     VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(phys, &p);
     std::printf("PASS: %d pictures on %s: one step is the three with nothing rounded in between (at most %u of 1,023 steps apart); from the three as they were at most %u, their own 8 bits at most %u; %.0f %% of the texels the same\n",

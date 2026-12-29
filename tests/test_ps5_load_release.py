@@ -77,7 +77,7 @@ int main() {
         ("if (run_from != seen) seen = run_from, room_at = room;", "the free memory at the run's start"),
         ("RX_VK_LOAD_ROOM_MB", "the line before a load"), (": 2560) << 20", "2560 MiB by default"),
         ("const uint64_t run_from = quiet_from ? quiet_from : area_arriving_from();", "the quiet run, or the one before an area coming in"),
-        ("asked_for != run_from && ((quiet_from && room < line && taken >= fall) || (room < ahead && (!quiet_from || taken >= fall * (room < (1792ull << 20) ? 2 : 4))))", "the load's test, once a run"),
+        ("asked_for != run_from && ((quiet_from && room < line && taken >= fall) || (room < ahead && (!quiet_from || ahead_black.on || taken >= fall * (room < (1792ull << 20) ? 2 : 4))))", "the load's test, once a run"),
         ("load_now || fast_now || (ps5_short_asked.load(std::memory_order_relaxed) && fast_release::due(frame_no, short_at, false))",
          "a load's release at once, not behind the 30 presents"),
         ("const uint64_t since = fast_release::since(frame_no, load_now ? run_from : quiet_from, fast);", "the later of the two (fast_release.h)"),

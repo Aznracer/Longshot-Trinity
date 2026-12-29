@@ -29,7 +29,7 @@ GRAPHICS = [
     ("Frame generation and latency", ["Frame generation", "Frame generation by", "Game frame rate cap",
                                       "NVIDIA Reflex", "AMD Anti-Lag 2"]),
     ("Screen", ["Fullscreen", "Fullscreen monitor", "V-Sync", "Window scaling filter", "CRT filter", "CRT lines", "Ultrawide menus"]),
-    ("HDR", ["HDR", "HDR paper white", "HDR peak brightness", "HDR contrast", "HDR tone mapper"]),
+    ("HDR", ["HDR", "HDR paper white", "HDR menu brightness", "HDR peak brightness", "HDR contrast", "HDR tone mapper"]),
     ("Accessibility", ["Colour vision correction"]),
     ("Post-processing", ["ReShade preset", "Compare ReShade Preset", "User preset file", "Rescan ReShade presets"]),
     ("Detail", ["Anisotropic filtering", "Shadow resolution"]),

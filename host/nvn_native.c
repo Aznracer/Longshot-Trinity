@@ -1705,12 +1705,52 @@ static void live_handle_remove(uint64_t h) {   /* (copy_lock held exclusively; b
 /* (longshot) The least `after` of the dead copies (UINT64_MAX: none): every AddControlMemory went through all of them under the
    exclusive lock, though none could go before the replay passed that one */
 static uint64_t dead_first = UINT64_MAX;
+/* (Longshot Trinity v1.5.0, after PC Longshot's #4051 by llun) A copy is not let go under a thread that reads it. A release and the free behind it fit between a
+   reader's check_handle and its read: the replay had caught up, the next walk let the copy go, the pool handed the block out again at once, and the submission walked another recording's
+   bytes ("corrupt recording at submit", the game's end) or a call copied them. So:
+   - a call's copy into its caller (inline_recording) names the recording in its thread's own slot, from before the check until the bytes are copied, and the walk keeps a copy a slot names.
+     A thread past the last slot counts itself instead, and nothing goes while it reads;
+   - a submission counts itself open from before its checks until it is pushed. A copy released while one is open has no place in the queue yet that is known to be behind that submission
+     (COPY_UNSETTLED): it gets one at the first walk that finds none open.
+   A release clears the copy's magic first and looks at both after it; a reader makes itself known first and looks at the magic after it (all of it sequentially consistent) */
+#define COPY_READERS 512
+#define COPY_UNSETTLED UINT64_MAX
+static struct { _Alignas(64) volatile uint64_t h; } copy_readers[COPY_READERS];
+static volatile LONG copy_readers_n, copy_readers_over, submits_open;
+static _Thread_local int copy_reader_slot = -1;   /* (COPY_READERS: none left) */
+static size_t dead_unsettled;
+static uint64_t held_count(void);
+static void copy_read_begin(uint64_t h) {   /* (one read at a time in a thread) */
+    if (copy_reader_slot < 0) {
+        const LONG n = __atomic_fetch_add(&copy_readers_n, 1, __ATOMIC_SEQ_CST);
+        copy_reader_slot = n < COPY_READERS ? (int)n : COPY_READERS;
+    }
+    if (copy_reader_slot < COPY_READERS) __atomic_store_n(&copy_readers[copy_reader_slot].h, h, __ATOMIC_SEQ_CST);
+    else __atomic_add_fetch(&copy_readers_over, 1, __ATOMIC_SEQ_CST);
+}
+static void copy_read_end(void) {
+    if (copy_reader_slot < COPY_READERS) __atomic_store_n(&copy_readers[copy_reader_slot].h, 0, __ATOMIC_RELEASE);
+    else __atomic_sub_fetch(&copy_readers_over, 1, __ATOMIC_RELEASE);
+}
+static int copy_being_read(const copy_prefix *p) {
+    const uint64_t h = (uint64_t)(uintptr_t)(p + 1);
+    LONG n = __atomic_load_n(&copy_readers_n, __ATOMIC_SEQ_CST);
+    if (n > COPY_READERS) n = COPY_READERS;
+    for (LONG i = 0; i < n; i++)
+        if (__atomic_load_n(&copy_readers[i].h, __ATOMIC_SEQ_CST) == h) return 1;
+    return __atomic_load_n(&copy_readers_over, __ATOMIC_SEQ_CST) != 0;
+}
+static uint64_t copy_after(void) {   /* (after the magic is cleared: the place in the queue every submission that may name the copy is before) */
+    return __atomic_load_n(&submits_open, __ATOMIC_SEQ_CST) ? COPY_UNSETTLED : rx_nvn_pushed() + held_count();
+}
 static void free_dead_copies(void) {   /* (copy_lock held) */
+    const uint64_t settled = dead_unsettled ? copy_after() : COPY_UNSETTLED;
     const uint64_t done = rx_nvn_replayed();
-    if (done < dead_first) return;
+    if (done < dead_first && settled == COPY_UNSETTLED) return;
     uint64_t first = UINT64_MAX;
     for (size_t i = 0; i < ndead;) {
-        if (dead[i].after <= done) {
+        if (dead[i].after == COPY_UNSETTLED && settled != COPY_UNSETTLED) dead[i].after = settled, dead_unsettled--;
+        if (dead[i].after <= done && !copy_being_read(dead[i].p)) {
             InterlockedAdd64(&copy_bytes, -(LONG64)dead[i].p->bytes);
             pool_put(dead[i].p, (unsigned)dead[i].p->cls);
             dead[i] = dead[--ndead];
@@ -1728,12 +1768,11 @@ static void dead_copy_add(copy_prefix *p, uint64_t after) {   /* (copy_lock held
     }
     dead[ndead].p = p;
     dead[ndead].after = after;
-    ndead++;
+    ndead++, dead_unsettled += after == COPY_UNSETTLED;
     if (after < dead_first) dead_first = after;
 }
 static void release_copies(uint64_t lo, uint64_t hi) {
     if (hi <= lo || !rec_buckets) return;
-    const uint64_t after = rx_nvn_pushed() + held_count();   /* (held submits name them too) */
     AcquireSRWLockExclusive(&copy_lock);
     free_dead_copies();
     /* (a range over 4 GiB: every bucket once instead of every block) */
@@ -1748,9 +1787,9 @@ static void release_copies(uint64_t lo, uint64_t hi) {
                 continue;
             }
             copy_prefix *p = (copy_prefix *)n->copy - 1;
-            p->magic = 0;   /* (no submit names it any more) */
+            __atomic_store_n(&p->magic, 0, __ATOMIC_SEQ_CST);   /* (no submit names it any more) */
             live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(p, after);
+            dead_copy_add(p, copy_after());   /* (held submits name them too) */
             *pn = n->next;
             free(n);
             ncopies--;
@@ -1775,7 +1814,6 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     if (off < 0) off = env_on("HOS_NVN_NO_SWEEP");
     if (off || !rec_buckets) return 0;
     free_dead_copies();
-    const uint64_t after = rx_nvn_pushed() + held_count();
     size_t swept = 0;
     static unsigned next_slice;   /* (the next slice's first bucket) */
     const unsigned from = next_slice;
@@ -1800,9 +1838,9 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
                 continue;
             }
             copy_prefix *pre = (copy_prefix *)n->copy - 1;
-            pre->magic = 0;
+            __atomic_store_n(&pre->magic, 0, __ATOMIC_SEQ_CST);
             live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(pre, after);
+            dead_copy_add(pre, copy_after());
             *pn = n->next;
             free(n);
             ncopies--;
@@ -1971,20 +2009,25 @@ static void check_handle(uint64_t h) {
         live = live_handle_has(h);
         ReleaseSRWLockShared(&copy_lock);
     }
-    if (!live || ((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC)
+    if (!live || __atomic_load_n(&((const copy_prefix *)(uintptr_t)h - 1)->magic, __ATOMIC_SEQ_CST) != COPY_MAGIC)
         die("command handle %#llx is not a live recording", (unsigned long long)h);
 }
 /* a called recording is copied into the caller at the call (it is complete now; the game may retire it before the
    caller is submitted) */
 static void inline_recording(nvn_cmd *o, uint64_t h) {
+    copy_read_begin(h);
     check_handle(h);
     const copy_prefix *pre = (const copy_prefix *)(uintptr_t)h - 1;
     const size_t total = (size_t)pre->bytes - sizeof *pre;   /* BEGIN, the records, END: the records in one copy */
-    if (total <= 16) return;
+    if (total <= 16) {
+        copy_read_end();
+        return;
+    }
     const size_t n = total - 16;
     cmd_rec *r = cmd_host(o);
     cmd_reserve_rec(r, n);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
+    copy_read_end();
     r->cur += n;
     o->cmd_used += n;
     o->hw_used += n;
@@ -2695,6 +2738,7 @@ NV(nvnQueueSubmitCommands) {
             hos_log("nvn: QueueSubmitCommands #%ld: queue %p (its #%llu), %d handles (lr %#llx)", (long)i, (void *)q,
                     (unsigned long long)q->submits, n, (unsigned long long)c->x[30]);
     }
+    __atomic_add_fetch(&submits_open, 1, __ATOMIC_SEQ_CST);   /* (until it is pushed or held: free_dead_copies) */
     for (int i = 0; i < n; i++) {
         check_handle(h[i]);
         resolve_deferred((uint8_t *)(uintptr_t)h[i]);
@@ -2706,6 +2750,7 @@ NV(nvnQueueSubmitCommands) {
            Nothing in the replay runs guest code or needs the core) */
         const int away = hos_vcore_away();
         rx_nvn_submit_q(h, n, (uint64_t)(uintptr_t)q);
+        __atomic_sub_fetch(&submits_open, 1, __ATOMIC_SEQ_CST);
         if (away) hos_vcore_back();
         return;
     }
@@ -2718,6 +2763,7 @@ NV(nvnQueueSubmitCommands) {
     memcpy(held[nheld].h, h, 8 * (size_t)n);
     nheld++;
     LeaveCriticalSection(&held_cs);
+    __atomic_sub_fetch(&submits_open, 1, __ATOMIC_SEQ_CST);
 }
 
 /* ---- window ---- */

@@ -73,6 +73,11 @@ int tells;
 void dlssg_backbuffer(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t image_w, uint32_t image_h) {
     ++tells; told = {x, y, w, h}; told_w = image_w; told_h = image_h;
 }
+// (Longshot Trinity: the flicker recorder of a test build, off here)
+bool flicker_on = false;
+bool framegen_on() { return false; }
+std::atomic<int> present_kind{0};
+template <class... A> void flicker_shown(A&&...) { CHECK(false); }
 const int* drawn_crop;
 VkImage drawn_source;
 void vkCmdClearColorImage(int, VkImage, int, const VkClearColorValue* color, int count,

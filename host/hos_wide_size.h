@@ -27,8 +27,18 @@ static inline int hos_output_size_valid(uint32_t w, uint32_t h) {
    16:9 size too; 1280 x 800 and 1920 x 1200 did so before. A screen not known (0 x 0), or of no size the game takes, gets
    2560 x 1440 too. host/nn_applet.c at boot and the Insert menu's first start (gpu/vk/vk_menu.cpp menu_init) take it alike,
    so the run and the menu agree with no restart. */
+#ifdef __PROSPERO__
+#ifdef __cplusplus
+extern "C"
+#endif
+int platform_is_pro(void);   /* (host/ps5/platform.c) */
+#endif
 static inline void hos_output_default(uint32_t sw, uint32_t sh, uint32_t *w, uint32_t *h) {
 #ifdef __PROSPERO__
+    if (platform_is_pro() == 1) {   /* (Longshot Trinity v1.5.0: a PS5 Pro's 1440p on any screen, a 1080p display and Remote Play too: menu/preset_ps5.h's first) */
+        *w = 2560, *h = 1440;
+        return;
+    }
     *w = 1920, *h = 1080;
 #else
     *w = 2560, *h = 1440;

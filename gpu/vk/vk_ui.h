@@ -43,10 +43,28 @@ inline ImU32 kInk = rgba(240, 232, 214), kInkBright = rgba(255, 250, 240), kSoft
              kStartBg = rgba(14, 10, 6), kStartGlow = rgba(46, 33, 18, 4), kWordmark = rgba(246, 232, 204);   // (the start-up screen)   // (the selection's ring)
 inline float kRound = 0;   // (cells' and boxes' corners, points: square in Classic)
 constexpr int kDimAlpha = 185;   // (the game behind the menu)
-enum Theme { kModernDark = 0, kClassic = 1 };
+enum Theme { kModernDark = 0, kClassic = 1, kTrinity = 2 };
+inline bool kKnot = false;   // (Longshot Trinity v1.5.0: the Trinity theme: its three-cornered knot in the banner and behind the help, its red light under the banner)
 /// The Menu theme's palette (opts.menu_theme): Modern dark, slate greys with a soft blue for the selection; Classic, the game's
 /// own pause menu's tan and gold. Each text keeps its 4.5:1 on its background in both
 inline void set_theme(int theme) {
+    kKnot = theme == kTrinity;
+    if (theme == kTrinity) {   // (Longshot Trinity v1.5.0: the title's own black and neon red, as its icon)
+        kInk = rgba(240, 230, 230), kInkBright = rgba(255, 255, 255), kSoft = rgba(214, 196, 197), kDim = rgba(164, 142, 144);
+        kGold = rgba(240, 62, 64), kGoldHi = rgba(255, 108, 106), kGoldInk = rgba(24, 2, 4), kAccent = rgba(255, 118, 114);
+        kEdge = rgba(255, 96, 96, 34), kCellDark = rgba(10, 6, 7, 244), kCellName = rgba(27, 16, 18, 240);
+        kCellNameSel = rgba(58, 18, 23, 250), kBronze = rgba(92, 30, 34), kColumn = rgba(9, 5, 6, 236);
+        kBannerTop = rgba(34, 9, 13, 252), kBanner = rgba(13, 5, 7, 252), kBannerInk = rgba(214, 176, 178);
+        kBannerEdge = rgba(4, 1, 2), kTabInset = rgba(74, 18, 24, 250), kBox = rgba(16, 9, 11, 250);
+        kBoxEdge = rgba(255, 92, 92, 76), kBar = rgba(8, 4, 5, 240), kListen = rgba(176, 40, 44);
+        kSelStart = rgba(134, 26, 34, 250), kTabEdge = rgba(255, 110, 110, 60), kBannerHi = rgba(255, 70, 70, 120);
+        kShade = rgba(6, 2, 3, kDimAlpha), kKeyInk = rgba(26, 14, 16), kKeyDim = rgba(150, 128, 130);
+        kFrame = rgba(255, 120, 120, 30), kFrameSel = rgba(24, 2, 4, 60), kTrackSel = rgba(24, 2, 4, 90);
+        kPanel = rgba(11, 6, 7, 242), kOutline = rgba(255, 176, 172), kRound = 4;
+        kKeyCap = rgba(84, 26, 32), kKeyCapHi = rgba(124, 38, 44);
+        kStartBg = rgba(5, 2, 3), kStartGlow = rgba(80, 8, 14, 3), kWordmark = rgba(255, 236, 234);
+        return;
+    }
     if (theme == kClassic) {
         kInk = rgba(240, 232, 214), kInkBright = rgba(255, 250, 240), kSoft = rgba(214, 204, 184), kDim = rgba(168, 156, 136);
         kGold = rgba(222, 152, 40), kGoldHi = rgba(238, 168, 52), kGoldInk = rgba(36, 24, 8), kAccent = rgba(214, 170, 96);
@@ -341,12 +359,55 @@ inline float prompt_bar(Ctx& c, const Prompt* list, int n) {
     prompts(k, ImVec2(c.w - c.safe - pw - 10 * s, py + (ph - kh) * 0.5f), list, n, true);
     return py - 12 * s;
 }
+/// (Longshot Trinity v1.5.0) The title's three-cornered knot, r from its middle to a tip: three half circles from tip to tip, each over one of the others and under the next. It is
+/// drawn on a plain ground (on), its colours k of the way from there to the red, 0 to 1, so nothing shows through itself; light: the bright line along its middle
+inline void knot(Ctx& c, ImVec2 m, float r, ImU32 on, float k, bool light) {
+    constexpr float kPi = 3.14159265f;
+    const float thick = r * 0.2f, R = r * 0.8660254f;
+    const auto mix = [&](int cr, int cg, int cb) {
+        const auto part = [&](int shift, int to) { const int from = (int)(on >> shift & 0xFF); return from + (int)((float)(to - from) * k); };
+        return rgba(part(IM_COL32_R_SHIFT, cr), part(IM_COL32_G_SHIFT, cg), part(IM_COL32_B_SHIFT, cb));
+    };
+    const struct {
+        float width;
+        ImU32 col;
+    } coats[] = {{thick, mix(168, 16, 24)}, {thick * 0.72f, mix(222, 38, 44)}, {thick * 0.4f, mix(246, 74, 74)}, {std::max(1.0f, thick * 0.13f), mix(255, 220, 216)}};
+    const int coats_n = light ? 4 : 3;
+    // (an arc's angles as on paper, up is 90 degrees; the screen's go the other way round. Arc i is the first one turned by a third)
+    const auto arc = [&](int i, float from, float to, float width, ImU32 col) {
+        const float turn = 2 * kPi / 3 * (float)i, at = 5 * kPi / 6 + turn;
+        c.d->PathArcTo(ImVec2(m.x + 0.5f * r * std::cos(at), m.y - 0.5f * r * std::sin(at)), R, -(from + turn), -(to + turn), 40);
+        c.d->PathStroke(col, 0, width);
+    };
+    for (int n = 0; n < coats_n; n++)
+        for (int i = 0; i < 3; i++) {
+            const float w = coats[n].width, a = kPi / 2 + 2 * kPi / 3 * (float)i;
+            arc(i, kPi / 3, -2 * kPi / 3, w, coats[n].col);
+            // (the tip: the two ends' outer corners drawn out to the point where their edges meet)
+            const auto to = [&](float angle, float far) { return ImVec2(m.x + r * std::cos(a) + far * std::cos(angle), m.y - r * std::sin(a) - far * std::sin(angle)); };
+            c.d->AddQuadFilled(to(a, 0), to(a - kPi / 6, w * 0.5f), to(a, w * 0.5774f), to(a + kPi / 6, w * 0.5f), coats[n].col);
+        }
+    // (where an arc goes over the next one: a gap of the ground on both its sides, then the arc again)
+    const float half = 1.12f * thick / R, over = -kPi / 3;
+    for (int i = 0; i < 3; i++) {
+        arc(i, over + half * 0.92f, over - half * 0.92f, thick * 1.5f, on);
+        for (int n = 0; n < coats_n; n++) arc(i, over + half, over - half, coats[n].width, coats[n].col);
+    }
+}
 /// The tan banner across the top, hh pixels high, its dark lower edge
 inline void banner(Ctx& c, float hh) {
     const float s = c.s;
     c.d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(c.w, hh), kBannerTop, kBannerTop, kBanner, kBanner);
     c.d->AddRectFilled(ImVec2(0, hh - 3 * s), ImVec2(c.w, hh), kBannerEdge);
     c.d->AddLine(ImVec2(0, hh - 4 * s), ImVec2(c.w, hh - 4 * s), kBannerHi, std::max(1.0f, s));
+    if (!kKnot) return;
+    // (the Trinity theme: a red light along the banner's lower edge, brightest in the middle, and what it throws on the screen below)
+    const ImU32 lit = rgba(255, 60, 62), none = alpha(lit, 0), faint = alpha(lit, 0.13f);
+    const float t = std::max(1.0f, 1.5f * s), mid = c.w * 0.5f;
+    c.d->AddRectFilledMultiColor(ImVec2(0, hh - 3 * s - t), ImVec2(mid, hh - 3 * s), none, lit, lit, none);
+    c.d->AddRectFilledMultiColor(ImVec2(mid, hh - 3 * s - t), ImVec2(c.w, hh - 3 * s), lit, none, none, lit);
+    c.d->AddRectFilledMultiColor(ImVec2(0, hh), ImVec2(mid, hh + 22 * s), none, faint, none, none);
+    c.d->AddRectFilledMultiColor(ImVec2(mid, hh), ImVec2(c.w, hh + 22 * s), faint, none, none, none);
 }
 /// A box (the help, the restart question): opaque, a fine edge, a soft shadow
 inline void box(Ctx& c, ImVec2 a, ImVec2 b) {

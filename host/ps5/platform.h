@@ -104,6 +104,14 @@ int pad_player_readings(int player, const struct pad_reading **readings);
 /* Rumble: the large and the small motor, 0..1 each; 0, 0 stops it. */
 void pad_vibrate(float large, float small);
 void pad_player_vibrate(int player, float large, float small);
+/* (Longshot Trinity v1.5.0) Player 0's voice coils, in place of the motors: the game's HD rumble values, {amp_low, freq_low, amp_high, freq_high} a hand
+ * (0 left, 1 right). open and close, tick (the menu's test and strength) and alive are the pads' poll's; push comes from any thread. */
+bool haptics_wanted(void);
+bool haptics_open(void);
+bool haptics_alive(void);
+void haptics_close(void);
+void haptics_push(int side, const float value[4]);
+void haptics_tick(bool test, float gain);
 /* The light bar's colour. */
 void pad_light_bar(uint8_t r, uint8_t g, uint8_t b);
 void pad_player_light_bar(int player, uint8_t r, uint8_t g, uint8_t b);

@@ -10,6 +10,8 @@
  */
 #include "platform.h"
 
+#include "pad_haptics.h"
+
 #include <ps5platform/klog.h>
 #include <ps5platform/videoout.h>
 
@@ -82,8 +84,8 @@ platform_init(const char *title_name)
 int
 platform_is_pro(void)
 {
-   static int pro = -2;
-   if (pro == -2) {
+   static int pro = -1;
+   if (pro < 0) {   /* (v1.5.0: asked again while the console does not say: the first to ask is before main now, host/hos_main.c pro_defaults) */
       const int has = sceKernelHasNeoMode(), neo = sceKernelIsNeoMode();
       pro = has < 0 || neo < 0 ? -1 : neo ? 1 : 0;
    }
@@ -572,4 +574,244 @@ audio_stop(void)
    pthread_join(audio_thread, NULL);
    (void)sceAudioOutClose(audio_port);
    audio_port = -1;
+}
+
+/* ---- (Longshot Trinity v1.5.0) player 0's voice coils: the game's HD rumble as sound (pad_haptics.h), through the console's
+ * vibration port, one channel a grip. The port's type and the pad's other vibration mode are as PS5_RetroArch, PS5_Mariachii and
+ * ProsperoEden (GPL-3.0) found them on the console; what is played is ours. While it plays, the pad is in the mode that has no motors.
+ * A thread writes a grain at a time, which paces it, and sleeps while nothing vibrates ---- */
+#define PAD_VIBRATION_HAPTICS 1
+#define AUDIO_PORT_VIBRATION 10
+#define AUDIO_FORMAT_S16_STEREO 1
+#define AUDIO_FORMAT_F32_STEREO 4
+#define HAPTICS_FAILURES 40       /* grains refused one after another: the motors again */
+#define HAPTICS_QUIET_GRAINS 190  /* ~1 s of silence: the thread sleeps */
+
+static struct {
+   pthread_mutex_t lock;
+   pthread_cond_t woken;
+   pthread_t thread;
+   PadHapticsSide side[2];
+   int32_t port, handle;
+   bool as_float, open, stop, failed, asleep, done;
+   bool test;      /* (the menu's Test vibration: both bands at half) */
+   float gain;
+   unsigned grains, played, refused;
+} haptics = {.lock = PTHREAD_MUTEX_INITIALIZER, .woken = PTHREAD_COND_INITIALIZER, .port = -1, .handle = -1, .gain = 1.0f};
+
+void
+haptics_push(int side, const float value[4])
+{
+   pthread_mutex_lock(&haptics.lock);
+   const bool loud = value[0] > 0.0f || value[2] > 0.0f;
+   if (haptics.open && (loud || !haptics.asleep)) { /* (silence is not kept for a thread that sleeps: it would go before what wakes it) */
+      pad_haptics_push(&haptics.side[side & 1], value);
+      if (haptics.asleep)
+         pthread_cond_signal(&haptics.woken);
+      haptics.asleep = false;
+   }
+   pthread_mutex_unlock(&haptics.lock);
+}
+
+void
+haptics_tick(bool test, float gain)
+{
+   pthread_mutex_lock(&haptics.lock);
+   haptics.gain = gain;
+   if (test && !haptics.test)
+      pthread_cond_signal(&haptics.woken);
+   haptics.test = test;
+   pthread_mutex_unlock(&haptics.lock);
+}
+
+static void *
+haptics_main(void *unused)
+{
+   (void)unused;
+   static int16_t grain[PAD_HAPTICS_GRAIN * 2] __attribute__((aligned(64)));
+   static float grain_f[PAD_HAPTICS_GRAIN * 2] __attribute__((aligned(64)));
+   float value[2][PAD_HAPTICS_QUEUE][4];
+   int quiet = 0, refused = 0;
+   bool said = false;
+   pthread_mutex_lock(&haptics.lock);
+   while (!haptics.stop) {
+      int n[2];
+      for (int i = 0; i < 2; i++) {
+         n[i] = pad_haptics_take(&haptics.side[i], value[i]);
+         if (haptics.test) {
+            static const float buzz[4] = {0.5f, 160.0f, 0.5f, 320.0f};
+            memcpy(value[i][0], buzz, sizeof buzz), n[i] = 1;
+         }
+      }
+      const float gain = haptics.gain;
+      const int32_t port = haptics.port;
+      const bool as_float = haptics.as_float;
+      pthread_mutex_unlock(&haptics.lock);
+      int moved = 0;
+      for (int i = 0; i < 2; i++)
+         moved |= pad_haptics_render(&haptics.side[i], value[i], n[i], gain, PAD_HAPTICS_GRAIN, grain + i);
+      if (as_float)
+         for (int i = 0; i < PAD_HAPTICS_GRAIN * 2; i++)
+            grain_f[i] = grain[i] / 32768.0f;
+      const int r = sceAudioOutOutput(port, as_float ? (const void *)grain_f : (const void *)grain); /* (waits for the grain before) */
+      if (moved && !said) {
+         said = true;
+         say("haptics: the first vibration played: left low %.2f at %.0f Hz, high %.2f at %.0f Hz, the port answered 0x%x", value[0][0][0], value[0][0][1],
+             value[0][0][2], value[0][0][3], (unsigned)r);
+      }
+      if (r < 0)
+         sceKernelUsleep(5000);
+      refused = r < 0 ? refused + 1 : 0;
+      quiet = moved ? 0 : quiet + 1;
+      pthread_mutex_lock(&haptics.lock);
+      haptics.grains++, haptics.played += moved, haptics.refused += r < 0;
+      if (refused >= HAPTICS_FAILURES) {
+         say("haptics: the port refused %d grains (0x%x): the motors again", refused, (unsigned)r);
+         haptics.failed = true;
+         break;
+      }
+      if (quiet >= HAPTICS_QUIET_GRAINS) {
+         quiet = 0;
+         bool loud = false; /* (a value that came while the last grain was written) */
+         for (int i = 0; i < 2; i++)
+            for (int k = 0; k < haptics.side[i].n; k++)
+               loud |= haptics.side[i].value[k][0] > 0.0f || haptics.side[i].value[k][2] > 0.0f;
+         if (!loud)
+            haptics.side[0].n = haptics.side[1].n = 0;
+         haptics.asleep = !loud;
+         while (haptics.asleep && !haptics.stop && !haptics.test)
+            pthread_cond_wait(&haptics.woken, &haptics.lock);
+         haptics.asleep = false;
+      }
+   }
+   haptics.done = true;
+   pthread_mutex_unlock(&haptics.lock);
+   return NULL;
+}
+
+bool
+haptics_wanted(void)
+{
+   /* HOS_PS5_HAPTICS=0: the motors, as before. 1: over Remote Play too. Unset: not while Remote Play is connected (asked every 5 s), where a game's
+    * vibration port (GTA VI's) reached no controller while the motors' vibration does */
+   static int forced = -1, remote = -1;
+   static double next;
+   if (forced < 0) {
+      const char *e = getenv("HOS_PS5_HAPTICS");
+      forced = e && *e ? (atoi(e) != 0 ? 1 : 0) : 2;
+      if (forced != 2)
+         say("haptics: %s (HOS_PS5_HAPTICS)", forced ? "on, over Remote Play too" : "off: the motors");
+   }
+   if (forced != 2)
+      return forced;
+   const double now = now_seconds();
+   if (remote < 0 || now >= next) {
+      int hos_ps5_remote_play_now(void);
+      const int was = remote;
+      remote = hos_ps5_remote_play_now();
+      next = now + 5.0;
+      if (remote != was)
+         say("haptics: %s", remote ? "Remote Play is connected: plain vibration (HOS_PS5_HAPTICS=1: the voice coils there too)"
+                                   : "the game's HD rumble goes to the DualSense's voice coils (HOS_PS5_HAPTICS=0: plain vibration)");
+   }
+   return !remote;
+}
+
+bool
+haptics_alive(void)
+{
+   const struct pad_player_state *state = pad_state(0);
+   pthread_mutex_lock(&haptics.lock);
+   const bool alive = haptics.open && !haptics.failed && !haptics.stop && state && state->handle == haptics.handle;
+   pthread_mutex_unlock(&haptics.lock);
+   return alive;
+}
+
+void
+haptics_close(void)
+{
+   pthread_mutex_lock(&haptics.lock);
+   const bool was = haptics.open;
+   haptics.stop = true;
+   pthread_cond_signal(&haptics.woken);
+   pthread_mutex_unlock(&haptics.lock);
+   if (!was)
+      return;
+   bool done = false;
+   for (int i = 0; i < 100 && !done; i++) { /* (a grain is 5 ms; the pads' poll and the title's end must not wait for a port that never answers) */
+      pthread_mutex_lock(&haptics.lock);
+      done = haptics.done;
+      pthread_mutex_unlock(&haptics.lock);
+      if (!done)
+         sceKernelUsleep(2000);
+   }
+   const struct pad_player_state *state = pad_state(0);
+   if (!done) {
+      say("haptics: the port did not take its last grain: left open, the motors from now on");
+      if (state && state->handle == haptics.handle)
+         (void)scePadSetVibrationMode(state->handle, PAD_VIBRATION_COMPATIBLE);
+      return; /* (still open: haptics_open refuses, haptics_alive says no) */
+   }
+   pthread_join(haptics.thread, NULL);
+   (void)sceAudioOutClose(haptics.port);
+   int mode = -1;
+   if (state && state->handle == haptics.handle)
+      mode = scePadSetVibrationMode(state->handle, PAD_VIBRATION_COMPATIBLE);
+   say("haptics: closed: %u grains, %u with vibration, %u refused; the motors' mode answered 0x%x", haptics.grains, haptics.played, haptics.refused, (unsigned)mode);
+   pthread_mutex_lock(&haptics.lock);
+   haptics.open = false, haptics.port = haptics.handle = -1;
+   pthread_mutex_unlock(&haptics.lock);
+}
+
+bool
+haptics_open(void)
+{
+   const struct pad_player_state *state = pad_state(0);
+   if (state == NULL || haptics.open)
+      return false;
+   static int tries;
+   const bool tell = tries++ < 3;
+   const int init = sceAudioOutInit();
+   if (init < 0 && init != AUDIO_ALREADY_INITIALISED) {
+      if (tell)
+         say("haptics: sceAudioOutInit 0x%08x", (unsigned)init);
+      return false;
+   }
+   bool as_float = false;
+   int32_t port = sceAudioOutOpen(state->user, AUDIO_PORT_VIBRATION, 0, PAD_HAPTICS_GRAIN, PAD_HAPTICS_RATE, AUDIO_FORMAT_S16_STEREO);
+   if (port < 0) {
+      if (tell)
+         say("haptics: the vibration port is not taken as 16-bit (0x%08x): as float", (unsigned)port);
+      as_float = true;
+      port = sceAudioOutOpen(state->user, AUDIO_PORT_VIBRATION, 0, PAD_HAPTICS_GRAIN, PAD_HAPTICS_RATE, AUDIO_FORMAT_F32_STEREO);
+   }
+   if (port < 0) {
+      if (tell)
+         say("haptics: no vibration port for user %d (0x%08x): the motors", (int)state->user, (unsigned)port);
+      return false;
+   }
+   const int mode = scePadSetVibrationMode(state->handle, PAD_VIBRATION_HAPTICS);
+   if (mode != 0) {
+      if (tell)
+         say("haptics: the pad's haptics mode answered 0x%08x: the motors", (unsigned)mode);
+      (void)sceAudioOutClose(port);
+      (void)scePadSetVibrationMode(state->handle, PAD_VIBRATION_COMPATIBLE);
+      return false;
+   }
+   pthread_mutex_lock(&haptics.lock);
+   memset(haptics.side, 0, sizeof haptics.side);
+   haptics.port = port, haptics.handle = state->handle, haptics.as_float = as_float;
+   haptics.stop = haptics.failed = haptics.test = haptics.asleep = haptics.done = false;
+   haptics.grains = haptics.played = haptics.refused = 0;
+   haptics.open = pthread_create(&haptics.thread, NULL, haptics_main, NULL) == 0;
+   const bool open = haptics.open;
+   pthread_mutex_unlock(&haptics.lock);
+   if (!open) {
+      say("haptics: no thread: the motors");
+      (void)sceAudioOutClose(port);
+      (void)scePadSetVibrationMode(state->handle, PAD_VIBRATION_COMPATIBLE);
+      return false;
+   }
+   say("haptics: the vibration port %d for user %d, 48 kHz %s, %d frames at a time", (int)port, (int)state->user, as_float ? "float" : "16-bit", PAD_HAPTICS_GRAIN);
+   return true;
 }

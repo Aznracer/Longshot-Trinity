@@ -348,6 +348,13 @@ void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms) {
     (void)pad, (void)ms;
     pad_vibrate(low / 65535.0f, high / 65535.0f);
 }
+/* (Longshot Trinity v1.5.0) the DualSense's voice coils (host/ps5/platform.c haptics_*, pad_haptics.h), for host/pad_sdl.c's VIB_PS5 */
+int hos_ps5_haptics_wanted(void) { return haptics_wanted(); }
+int hos_ps5_haptics_open(void) { return haptics_open(); }
+int hos_ps5_haptics_alive(void) { return haptics_alive(); }
+void hos_ps5_haptics_close(void) { haptics_close(); }
+void hos_ps5_haptics_push(int side, const float value[4]) { haptics_push(side, value); }
+void hos_ps5_haptics_tick(int test, float gain) { haptics_tick(test != 0, gain); }
 int hos_sdl_pad_type(void *pad) { (void)pad; return 0; }
 int hos_sdl_pad_has_effect(void) { return 0; }
 int hos_sdl_pad_effect(void *pad, const void *data, int size) { (void)pad, (void)data, (void)size; return 0; }

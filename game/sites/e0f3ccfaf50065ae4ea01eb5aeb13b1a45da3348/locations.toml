@@ -1614,3 +1614,16 @@ name = "wait.sumsClear"
 function = "f_80357060"
 in = "wait.skyReset"
 point = { words = "a9007e9f" }   # (stp xzr, xzr, [x20])
+
+# The queue of sounds to stop, added to under its own lock: the adder, f_833316a0, at its start and once it returns.
+[[site]]
+name = "sound.stopQueueAdd"
+function = "f_833316a0"
+signature_offset = 0x14
+signature = "b4000001/ff00001f b9400008/ffc0001f 6b02011f 54000001/ff00001f f9400008 b4000008/ff00001f"   # (cbz x1, *; ldr w8, [*]; cmp w8, w2; b.ne *; ldr x8, [x0]; cbz x8, *)
+
+[[site]]
+name = "sound.stopQueueAdded"
+function = "f_833316a0"
+signature_offset = 0x14
+signature = "b4000001/ff00001f b9400008/ffc0001f 6b02011f 54000001/ff00001f f9400008 b4000008/ff00001f"   # (cbz x1, *; ldr w8, [*]; cmp w8, w2; b.ne *; ldr x8, [x0]; cbz x8, *)

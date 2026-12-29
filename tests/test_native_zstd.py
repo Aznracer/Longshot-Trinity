@@ -90,6 +90,8 @@ void zs_mark(const void *p, size_t n);
 int hos_vcore_away(void);
 void hos_vcore_back(void);
 void hos_log(const char *fmt, ...);
+void hos_writing(const void *p, size_t n);   /* (the PS5's: what a block's end is about to overwrite; a wider bound than what is marked) */
+int64_t hos_now_ns(void);
 ''' % BASE
 
 FIXTURE = r'''
@@ -107,6 +109,8 @@ void zs_mark(const void *p, size_t n) {
             marks[q] = 1, memcpy(shadow + (q << 12), zs_mem + (q << 12), 4096);
 }
 int hos_vcore_away(void) { aways++; return 1; }
+void hos_writing(const void *p, size_t n) { (void)p, (void)n; }
+int64_t hos_now_ns(void) { static int64_t t; return t += 1000; }
 void hos_vcore_back(void) { backs++; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 #include "hos_zstd.c"
@@ -200,6 +204,8 @@ static void thr_yield(void) { sched_yield(); }
 uint8_t *zs_mem;
 void zs_mark(const void *p, size_t n) { (void)p, (void)n; }
 int hos_vcore_away(void) { return 1; }
+void hos_writing(const void *p, size_t n) { (void)p, (void)n; }
+int64_t hos_now_ns(void) { return 0; }
 void hos_vcore_back(void) {}
 static int armed, b_done, stuck, n_on, n_note;
 static int (*fn)(Ctx *);

@@ -2444,9 +2444,24 @@ constexpr uint64_t kStateOps = 1ull << NOP_VIEWPORTS | 1ull << NOP_SCISSOR | 1ul
 static_assert(NOP_COUNT_ <= 64);
 bool op_sets_state(uint32_t op) { return op < 64 && (kStateOps >> op & 1); }
 
+/// (Longshot Trinity v1.0.4, from PC Longshot's #4733 by Jer9) Render enable is the 3D engine's: on the console a compute dispatch runs with it off, and under a render condition that leaves
+/// the draws out. It was left out here, and what it writes stayed as it was. RX_VK_DISPATCH_HIDDEN=0: left out, as before. st_dispatch_hidden: how many did so far
+bool dispatch_hidden_on() {
+    static const bool on = [] { const char* e = getenv("RX_VK_DISPATCH_HIDDEN"); return !e || atoi(e) != 0; }();
+    return on;
+}
+int64_t st_dispatch_hidden;
+/// Whether a dispatch runs: always, or with the switch off as a clear does
+bool dispatch_runs(const NvnState& s) {
+    if (!dispatch_hidden_on()) return s.render_enabled && cond_cpu_ok(s);
+    if (!s.render_enabled || !cond_cpu_ok(s)) st_dispatch_hidden++;
+    return true;
+}
+
 /// One the state lets through (console_order.h: the work a frame's tail is counted in)
 bool op_is_recorded(uint32_t op, const NvnState& s) {
-    return op_is_work(op) && s.render_enabled && (!s.raster_discard || op == NOP_DISPATCH || op == NOP_DISPATCH_INDIRECT);
+    const bool compute = op == NOP_DISPATCH || op == NOP_DISPATCH_INDIRECT;
+    return op_is_work(op) && (s.render_enabled || (compute && dispatch_hidden_on())) && (!s.raster_discard || compute);
 }
 
 // ---- (v0.8.99) the runs of draws another core could record (draw_stretches.h). strict: a uniform update ends one; loose: it does not ----
@@ -3175,12 +3190,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         case NOP_DISPATCH: {
             const auto d = payload<nvn_p_dispatch>(a, avail);
-            if (s.render_enabled && cond_cpu_ok(s)) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
+            if (dispatch_runs(s)) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0);
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
             const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
-            if (s.render_enabled && cond_cpu_ok(s)) dispatch(cmd, s, 1, 1, 1, d.addr);
+            if (dispatch_runs(s)) dispatch(cmd, s, 1, 1, 1, d.addr);
             break;
         }
         default: break;
@@ -3419,6 +3434,9 @@ void early_split(VkCommandBuffer& cmd) {
 /// line and the process ended with a crash's exit code (dlssg_shutdown, the window's close, takes locks and waits: not
 /// for a fatal end, from any thread). The detach also ran this DLL's atexit, the performance summary's last
 /// (perf_report.cpp at_exit): written here first
+#ifdef __PROSPERO__
+extern "C" void hos_ps5_fatal_note(const char* why);   // (host/ps5/win32_ps5.c)
+#endif
 [[noreturn]] void replay_fatal(const char* why) {
     // The host's crash/freeze records read this prefix (host/hos_report_prefixes.h); keep it stable.
     logf("vk: FATAL: %s", why);
@@ -3430,6 +3448,9 @@ void early_split(VkCommandBuffer& cmd) {
         perf_report_final(-1);
         TerminateProcess(GetCurrentProcess(), 3);
     }
+#endif
+#ifdef __PROSPERO__
+    hos_ps5_fatal_note(why);   // (standard error is a pipe the exit outruns: the reason and the memory left straight to klog)
 #endif
     std::_Exit(3);
 }
@@ -6310,6 +6331,11 @@ void log_frame_stats() {
                 logf("vk: a frame: render conditions on what is hidden: %.1f, read where they were counted (RX_VK_COND_COUNTS); under %.1f of them nothing was drawn",
                      st_cond_counts[0] / 120.0, st_cond_counts[1] / 120.0);
             st_cond_counts[0] = st_cond_counts[1] = 0;
+            if (static int64_t l_hidden = 0; st_dispatch_hidden != l_hidden) {
+                static int64_t told = 0, since = 0;
+                since += st_dispatch_hidden - l_hidden, l_hidden = st_dispatch_hidden;
+                if (++told <= 5 || told % 50 == 0) logf("vk: compute dispatches run with the 3D's render enable off (RX_VK_DISPATCH_HIDDEN): %lld since the last such line, %lld in all", (long long)since, (long long)st_dispatch_hidden), since = 0;
+            }
             if (light[0] + light[1] + light[2])
                 logf("vk: a frame: mesh draws by compute (RX_VK_MESH_LIGHT): %.1f within their pass and no drain, %.1f after one barrier, "
                      "%.1f with a drain at each step", light[0] / 120.0, light[1] / 120.0, light[2] / 120.0);
@@ -6398,20 +6424,37 @@ void log_frame_stats() {
 /// have every core but the render thread's, as before. On the render thread at each present
 #ifdef __PROSPERO__
 }   // namespace
-extern "C" int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t others, int* refused);   // (host/posix/win32_posix.c)
+extern "C" int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t others, uint64_t decoders, int* refused);   // (host/posix/win32_posix.c)
+extern "C" int64_t hos_zstd_busy_ns(void);   // (host/hos_zstd.c)
 namespace {
 #endif
 void play_cores_tick(int64_t took_ns, int64_t draws) {
 #ifdef __PROSPERO__
     static bool on = env_on_or("RX_VK_PLAY_CORES", 1) && env_int("RX_VK_RENDER_CORE", 6) == 6 && !getenv("RX_VK_AHEAD_CORE") && !getenv("RX_VK_RECORDER_PIN");
     static play_cores::Rule rule;
-    if (!on || !rule.present(draws, took_ns)) return;
-    const auto& c = rule.playing ? play_cores::kPlaying : play_cores::kLoading;
+    static play_cores::Reading reading;   // (v1.5.0: a warp song's effect, the next place read while this one is drawn: tried and no better, play_cores.h. RX_VK_PLAY_CORES=2: with it)
+    static const bool with_reading = env_int("RX_VK_PLAY_CORES", TRINITY_TEST_BUILD && TRINITY_TEST_CORES ? 3 : 1) > 1;
+    static const bool in_turn = env_int("RX_VK_PLAY_CORES", TRINITY_TEST_BUILD && TRINITY_TEST_CORES ? 3 : 1) == 3;   // (3: both layouts in turn while it reads, compared)
+    static play_cores::Trial trial;
+    if (!on) return;
+    const bool turned = rule.present(draws, took_ns), read = with_reading && reading.present(rule.playing, hos_zstd_busy_ns(), took_ns);
+    if (read && !reading.on && (reading.times <= 12 || reading.times % 20 == 0)) {
+        logf("vk: the threads' cores (RX_VK_PLAY_CORES): the game read much while it played: %lld times so far, %.1f s in all%s", (long long)reading.times, reading.presents / 60.0,
+             in_turn ? "" : "; its decompressing had a core of its own");
+        const auto side = [&](int k) { const auto& x = trial.side[k]; return std::pair{x.frames ? x.ns / 1e6 / x.frames : 0.0, x.frames ? 100.0 * x.late / x.frames : 0.0}; };
+        if (in_turn && trial.side[0].frames && trial.side[1].frames)
+            logf("vk: the threads' cores, while it read: as in play %lld frames, %.2f ms each, %.1f%% late; the decompressing on a core of its own %lld frames, %.2f ms each, %.1f%% late",
+                 (long long)trial.side[0].frames, side(0).first, side(0).second, (long long)trial.side[1].frames, side(1).first, side(1).second);
+    }
+    bool swapped = false;
+    if (in_turn && reading.on) read ? (void)trial.begin() : (void)(swapped = trial.present(took_ns));
+    if (!turned && !read && !swapped) return;
+    const auto& c = !rule.playing ? play_cores::kLoading : reading.on && !(in_turn && !trial.now) ? play_cores::kReading : play_cores::kPlaying;
     int refused = 0;
-    const int placed = hos_ps5_layout(c.render, c.ahead, c.recorder, c.others, &refused);
+    const int placed = hos_ps5_layout(c.render, c.ahead, c.recorder, c.others, c.decoders, &refused);
     if (placed < 0) return on = false, logf("vk: the threads' cores stay as they were: the processors are others than thought (RX_VK_PLAY_CORES)");
     static int told = 0;
-    if (told++ < 4 || refused)
+    if ((turned && told++ < 4) || refused)
         if (told < 40)
             logf("vk: the threads' cores (RX_VK_PLAY_CORES): %s; %d threads placed, %d refused",
                  rule.playing ? "in play, the renderer's three have their half of the cache to themselves" : "little is drawn, the game's threads have every core but the render thread's", placed, refused);
@@ -6438,6 +6481,7 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
     const double at = (now_ns - first_at) / 1e9;
     switch (loads.frame(now_ns, took_ns, draws)) {
     case frame_notes::Loads::kArrived:
+        if (flicker_on) [[unlikely]] flicker_place();
         logf("vk: a load of %.1f s, at %.0f s: the place's first frame took %.0f ms", loads.load_ns / 1e9, at, loads.first_ns / 1e6);
         break;
     case frame_notes::Loads::kWatched:
@@ -8791,6 +8835,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     const int colour = menu_colour_vision_mode();
     // (Longshot Trinity v1.5.0: an SDR picture expanded to HDR10 goes to the screen in one step where nothing else is asked of it: framegen_present_hdr. On a TV at 4K it had three, each
     // over the whole screen: scaled and sharpened into an image, expanded into a second, copied into the screen's; for every picture shown, 120 a second with frame generation)
+    if (flicker_on && src && framegen_on()) [[unlikely]] flicker_shown(f.cmd, src, sw, sh, crop, present_kind.load(std::memory_order_relaxed) == 1);   // (v1.5.0: made frames too)
     const bool one = ending.one(dev.hdr && dev.swap_storage && allow_scale && src && view && !native_pq && !has_bars && !colour_vision::enabled(colour) &&
                                 index < dev.swap_views.size() && dev.swap_views[index]);
     bool direct = false;

@@ -219,6 +219,18 @@ static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {
     static volatile LONG touched;
     if (InterlockedIncrement(&touched) <= 16)
         hos_log("mem: %#llx committed on first touch (nothing handed it out)", (unsigned long long)guest);
+#ifdef __PROSPERO__
+    {   /* (Longshot Trinity v1.0.5: more at a time where the game touches one unit after another, host/ps5/touch_ahead.h) */
+        int hos_ps5_touch(uintptr_t addr, unsigned *mb, unsigned *steps, unsigned *ms);
+        unsigned mb, steps, ms;
+        if (hos_ps5_touch((uintptr_t)p, &mb, &steps, &ms)) {
+            static volatile LONG said;
+            if (mb && InterlockedIncrement(&said) <= 200)
+                hos_log("mem: %u MB of new memory touched in %u steps within %u ms, the last by this thread (HOS_PS5_TOUCH_AHEAD)", mb, steps, ms);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
+#endif
     if (VirtualAlloc(GP(guest & ~0xFFFFULL), 0x10000, MEM_COMMIT, PAGE_READWRITE)) return EXCEPTION_CONTINUE_EXECUTION;
     /* (longshot: at the commit limit the touch waits for the renderer to give commit back, as hos_commit does) */
     const DWORD err = GetLastError();

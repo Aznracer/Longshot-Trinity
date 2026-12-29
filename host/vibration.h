@@ -21,7 +21,8 @@
 enum { VIB_MODE_AUTO = 0, VIB_MODE_BASIC = 1, VIB_MODE_OFF = 2 };   /* the Vibration row (HOS_OPT_VIBRATION) */
 enum { VIB_FORCE_AUTO = 0, VIB_FORCE_MOTORS, VIB_FORCE_HD, VIB_FORCE_RENHDRUM };   /* HOS_RUMBLE_BACKEND */
 enum { VIB_PAD_OTHER = 0, VIB_PAD_DUALSENSE, VIB_PAD_XBOX, VIB_PAD_SWITCH, VIB_PAD_STEAM };
-enum { VIB_NONE = 0, VIB_MOTORS, VIB_HD, VIB_RH_DS_USB, VIB_RH_DS_BT, VIB_RH_XBOX, VIB_RH_SWITCH, VIB_RH_STEAM };
+enum { VIB_NONE = 0, VIB_MOTORS, VIB_HD, VIB_RH_DS_USB, VIB_RH_DS_BT, VIB_RH_XBOX, VIB_RH_SWITCH, VIB_RH_STEAM,
+       VIB_PS5 };   /* (Longshot Trinity v1.5.0: on the console, the DualSense's voice coils through its vibration port, host/ps5/pad_haptics.h: pad_sdl.c chooses it) */
 /* A Steam Controller (2026) by its USB ids (Valve's 0x28de): 0x1302 on a cable, 0x1303 Bluetooth, 0x1304 its dongle */
 enum { VIB_STEAM_VENDOR = 0x28de, VIB_STEAM_CABLE = 0x1302, VIB_STEAM_BLUETOOTH = 0x1303, VIB_STEAM_DONGLE = 0x1304 };
 static inline int vibration_steam_2026(unsigned vendor, unsigned product) {
@@ -96,6 +97,7 @@ enum {
     VIB_SAY_NO_LIB,        /* a pad RenHDrum would play, without renhdrum.dll / .so: its motors */
     VIB_SAY_BLUETOOTH,     /* a DualSense over Bluetooth whose HID device can't be written: its motors */
     VIB_SAY_GRIPS,         /* a Steam Controller (2026)'s grips (RenHDrum, experimental) */
+    VIB_SAY_PS5,           /* the console: a DualSense's voice coils (VIB_PS5) */
 };
 static inline int vibration_status(int kind, int say) { return kind * 16 + say; }
 static inline int vibration_status_kind(int status) { return status < 0 ? 0 : status / 16; }
@@ -111,6 +113,7 @@ static inline int vibration_say(int backend, int kind, int wireless, int rh, int
     case VIB_RH_XBOX: return VIB_SAY_FOUR;
     case VIB_RH_SWITCH: return VIB_SAY_HD_RH;
     case VIB_RH_STEAM: return VIB_SAY_GRIPS;
+    case VIB_PS5: return VIB_SAY_PS5;
     default:
         if (mode == VIB_MODE_AUTO && kind == VIB_PAD_DUALSENSE) {
             if (!rh) return VIB_SAY_NO_LIB;

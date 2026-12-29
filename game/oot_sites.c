@@ -494,9 +494,9 @@ int hos_site_song_cue_other(Ctx *A64_NOESC c) {
 
 extern volatile int hos_oc_wait, hos_oc_last_kind;   /* (host/nn_hid.c: the ocarina's note controls) */
 extern volatile unsigned hos_oc_beat;
-/* (the input kinds the note buttons are for: 1 and 3 the field ocarina, 2 a song lesson, 7 the Lost Woods skull kids' songs, 10
-   the scarecrow's recording, 11 its recall; 13, a dialogue's, stays the game's) */
-#define HOS_OC_BUTTONS(k) ((k) == 1 || (k) == 2 || (k) == 3 || (k) == 7 || (k) == 10 || (k) == 11)
+/* (the input kinds the note buttons are for: 1 and 3 the field ocarina, 2 a song lesson, 7 the Lost Woods skull kids' songs, 9
+   the last game of the frogs in Zora's River (PC Longshot's #4280), 10 the scarecrow's recording, 11 its recall, 13 the red-hatted scarecrow's recording (#4749)) */
+#define HOS_OC_BUTTONS(k) ((k) == 1 || (k) == 2 || (k) == 3 || (k) == 7 || (k) == 9 || (k) == 10 || (k) == 11 || (k) == 13)
 
 /* ocarina.waitStart (after ldr w1, [x19, #0x20]): the wait began, for the note buttons or not by its kind */
 int hos_site_oc_wait_start(Ctx *A64_NOESC c) {
@@ -835,3 +835,37 @@ int hos_site_foliage_impostor_flags(Ctx *A64_NOESC c) {
     return 0;
 }
 
+int hos_guest_mutex_lock(uint64_t guest);   /* (host/nn_os_sync.c: 1 when another thread had it) */
+void hos_guest_mutex_unlock(uint64_t guest);
+/* (Longshot Trinity v1.5.0, after PC Longshot's #3474) The queue's mutex, held from sound.stopQueueAdd to sound.stopQueueAdded: what this thread locked, one inside another at most
+   (the adder may stop a sound at once, and that may add). HOS_SOUND_QUEUE_LOCK=0: no lock, as the game has it */
+static _Thread_local struct { uint64_t mutex[4]; int n; } sound_stop_held;
+
+/* sound.stopQueueAdd (entry): x0 the module, its mutex at +0x30 */
+int hos_site_sound_stop_queue_add(Ctx *A64_NOESC c) {
+    static int on = -1;
+    if (__atomic_load_n(&on, __ATOMIC_RELAXED) < 0) {
+        const char *e = getenv("HOS_SOUND_QUEUE_LOCK");
+        __atomic_store_n(&on, !(e && e[0] == '0'), __ATOMIC_RELAXED);
+    }
+    const int i = sound_stop_held.n++;
+    if (i >= 4) return 0;
+    sound_stop_held.mutex[i] = __atomic_load_n(&on, __ATOMIC_RELAXED) && c->x[0] ? c->x[0] + 0x30 : 0;
+    if (!sound_stop_held.mutex[i]) return 0;
+    static volatile int waits;
+    if (hos_guest_mutex_lock(sound_stop_held.mutex[i])) {
+        const int n = __atomic_add_fetch(&waits, 1, __ATOMIC_RELAXED);
+        if (n == 1 || n == 10 || n == 100)
+            hos_log("sound queue: a sound to stop waited for the queue's lock, held by another thread: %d times so far (the game's own code would have gone on without it)", n);
+    }
+    return 0;
+}
+
+/* sound.stopQueueAdded (return) */
+int hos_site_sound_stop_queue_added(Ctx *A64_NOESC c) {
+    (void)c;
+    if (sound_stop_held.n <= 0) return 0;
+    const int i = --sound_stop_held.n;
+    if (i < 4 && sound_stop_held.mutex[i]) hos_guest_mutex_unlock(sound_stop_held.mutex[i]);
+    return 0;
+}

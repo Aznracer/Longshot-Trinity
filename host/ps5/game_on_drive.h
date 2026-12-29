@@ -75,9 +75,10 @@ static int god_in(GameOnDrive *g, const char *dir, int deep, char *out, size_t c
     }
     return found;
 }
+/* (Longshot Trinity v1.0.4) The M.2 drive in the console's slot is ext1, and comes before the USB ones: with the file on both, the faster is read. ext0 is the USB extended storage */
 /* The game's file on a drive under `root` ("/mnt"): 1 and its path in out, or 0; g->drives says how many drives there are */
 static int game_on_drive(GameOnDrive *g, const char *root, char *out, size_t cap) {
-    static const char *const names[] = {"usb0", "usb1", "usb2", "usb3", "usb4", "usb5", "usb6", "usb7", "ext0", "ext1"};
+    static const char *const names[] = {"ext1", "usb0", "usb1", "usb2", "usb3", "usb4", "usb5", "usb6", "usb7", "ext0"};
     static const char *const first[] = {"longshottrinity", "longshot", "roms"};
     g->drives = 0;
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {

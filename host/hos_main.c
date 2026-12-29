@@ -28,6 +28,11 @@ void hos_tracy_start(void) {
 #include "hos_paths.h"
 #include "../game/game.h"   /* (the game's hooks: its start, its folder's layout, the Discord status, the mods and cheats) */
 #include "options_path.h"
+#ifdef __PROSPERO__
+#include "ps5/env_menu.h"
+#include "ps5/platform.h"   /* (platform_is_pro) */
+#include "ps5/pro_settings.h"
+#endif
 #include "save_dir.h"       /* (the profile's saves/: the run's save folder, refused at the start when unusable) */
 #include "longshot_exit.h"
 #include "builder_channel.h"   /* (the hand-over to a version folder's builder) */
@@ -696,6 +701,33 @@ static int env_line_allowed(const char *name, const char *value) {
    this has its later lines for the names past it taken as the environment's, logged as left out */
 static char from_file[256][128];
 static int from_file_n;
+#ifdef __PROSPERO__
+static unsigned char from_us[256];   /* (Longshot Trinity v1.5.0: that name's value is a PS5 Pro's own, ps5/pro_settings.h: a line of either file goes over it) */
+/* What a PS5 Pro plays with where no line says otherwise. over: over the values set here before (Remote Play's) */
+static void pro_defaults(const char *const (*list)[2], int n, int over) {
+    int set = 0;
+    for (int i = 0; i < n; i++) {
+        int k = 0;
+        while (k < from_file_n && strcmp(from_file[k], list[i][0])) k++;
+        if (k < from_file_n ? !(over && from_us[k]) : getenv(list[i][0]) != NULL) continue;
+        if (k == from_file_n) {
+            if (from_file_n == (int)(sizeof from_file / sizeof *from_file)) continue;
+            strcpy(from_file[from_file_n++], list[i][0]);
+        }
+        from_us[k] = 1, set++;
+        setenv(list[i][0], list[i][1], 1);
+    }
+    if (set) fprintf(stderr, "env: %d of %d settings are the PS5 Pro's own%s\n", set, n, over ? " for Remote Play" : "");
+}
+#endif
+#ifdef __PROSPERO__
+static int menu_over(const char *name, const char *value) {
+    static EnvMenu over;
+    static int read_it;
+    if (!read_it++) env_menu_read(&over, "/app0/" ENV_MENU_FILE);
+    return env_menu_over(&over, name, value);
+}
+#endif
 /* One env file's NAME=VALUE lines into the environment. any: every line (HOS_ENV_FILE, a test run's file); else only the game's
    switches and no paths (env_line_allowed). label: the file's name in the log */
 static void env_lines(FILE *f, const char *label, int any) {
@@ -728,12 +760,23 @@ static void env_lines(FILE *f, const char *label, int any) {
         }
         int ours = 0;
         for (int i = 0; i < from_file_n && !ours; i++) ours = !strcmp(from_file[i], s);
+#ifdef __PROSPERO__
+        if (!any && menu_over(s, eq + 1)) {   /* (Longshot Trinity v1.5.0: a row the player changed in the menu since goes over the file's line, ps5/env_menu.h) */
+            fprintf(stderr, "env: %s: %s=%s left out: the menu's choice goes over it (" ENV_MENU_FILE ")\n", label, s, eq + 1);
+            if (ours) unsetenv(s);   /* (longshot_env.txt's, under longshot_env_remote.txt's) */
+            continue;
+        }
+#endif
         if (!ours && getenv(s)) {
             fprintf(stderr, "env: %s: %s left out (set in the environment, which goes first)\n", label, s);
             continue;
         }
         if (!ours && from_file_n < (int)(sizeof from_file / sizeof *from_file) && strlen(s) < sizeof from_file[0])
             strcpy(from_file[from_file_n++], s);
+#ifdef __PROSPERO__
+        for (int i = 0; i < from_file_n; i++)
+            if (!strcmp(from_file[i], s)) from_us[i] = 0;   /* (the file's from now on) */
+#endif
 #ifdef _WIN32
         *eq = '=';
         _putenv(s);
@@ -754,14 +797,15 @@ static void load_remote_env(void) {
     if (test) fclose(test);
     if ((other && *other) || test) return;   /* (a test run's file: that run's switches alone) */
     FILE *f = fopen("/app0/longshot_env_remote.txt", "r");
-    if (!f) return;
+    if (!f && platform_is_pro() != 1) return;
     if (hos_ps5_remote_play()) {
         fprintf(stderr, "env: Remote Play: longshot_env_remote.txt's lines go over longshot_env.txt's\n");
-        env_lines(f, "longshot_env_remote.txt", 0);
+        if (platform_is_pro() == 1) pro_defaults(pro_settings_remote, (int)(sizeof pro_settings_remote / sizeof *pro_settings_remote), 1);
+        if (f) env_lines(f, "longshot_env_remote.txt", 0);
     } else {
         fprintf(stderr, "env: no Remote Play: longshot_env_remote.txt left out\n");
     }
-    fclose(f);
+    if (f) fclose(f);
 }
 #endif
 static void load_longshot_env(void) {
@@ -797,8 +841,14 @@ static void load_longshot_env(void) {
         }
 #endif
     }
+#ifdef __PROSPERO__   /* (Longshot Trinity v1.5.0: a PS5 Pro has its settings with no file too) */
+    if (f) env_lines(f, other && *other ? "HOS_ENV_FILE" : "longshot_env.txt", other && *other);
+    else if (other && *other) return;
+    if (!(other && *other) && platform_is_pro() == 1) pro_defaults(pro_settings, (int)(sizeof pro_settings / sizeof *pro_settings), 0);
+#else
     if (!f) return;
     env_lines(f, other && *other ? "HOS_ENV_FILE" : "longshot_env.txt", other && *other);
+#endif
 #ifdef __PROSPERO__
     const int later = env_reads++ != 0;
     if (later && !(other && *other)) load_remote_env();   /* (Remote Play connected: longshot_env_remote.txt over it) */
@@ -812,7 +862,7 @@ static void load_longshot_env(void) {
         if (later) hos_log("libc: memcmp and bcmp %s (HOS_FAST_MEMCMP)", fast ? "32 bytes at a time" : "a byte at a time");
     }
 #endif
-    fclose(f);
+    if (f) fclose(f);
 }
 
 
@@ -1647,7 +1697,8 @@ int main(int argc, char **argv) {
                memory floor closed it; two at a time played through) */
             {"RX_VK_COMPUTE_AT_ONCE", "2"},
         };
-        for (size_t i = 0; i < sizeof defaults / sizeof *defaults; i++) setenv(defaults[i][0], defaults[i][1], 0);
+        for (size_t i = 0; i < sizeof defaults / sizeof *defaults; i++)
+            if (!menu_over(defaults[i][0], defaults[i][1])) setenv(defaults[i][0], defaults[i][1], 0);   /* (v1.5.0: Frame pacing is a row of the menu too) */
     }
     void hos_ps5_timing_probe(void);
     void hos_ps5_cpu_topology(void);

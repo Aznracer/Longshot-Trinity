@@ -1,47 +1,57 @@
-# Longshot Trinity on a PS5 Pro, as it is played and measured: 4K output, textures up to 4096, 60 fps (ps5/settings/README.md).
-# Frame generation and HDR are off at first: turn them on in the game's menu, on the Graphics tab. They have no line here, since a
-# line here goes over the menu at every start
+# Longshot Trinity on a PS5 Pro: settings to try. The game has all of these already, with the values shown.
+# To try another value, take the # from the front of its line, change it, and start the game again. Put the # back to undo it.
+# A line without the # goes over the game's own setting (ps5/settings/README.md)
 
-# The picture: drawn at 2560x1440, sent to the TV at 3840x2160, 120 Hz where it has that
-HOS_PS5_DISPLAY=3840x2160
-HOS_OUTPUT_RES=2560x1440
-HOS_PS5_HZ=120
-HOS_DYNRES=0
-RX_VK_UPSCALE=3
-RX_VK_SHARPNESS=70
+# ---- Rows of the game's menu: change them there. A line here goes over the menu, until you change that row in the menu ----
+# Output resolution
+#HOS_OUTPUT_RES=2560x1440
+# Render resolution: 0 is 100%, 1 is the game's dynamic resolution
+#HOS_DYNRES=0
+# Window scaling filter: 0 off, 1 Catmull-Rom, 2 Lanczos, 3 FSR 1
+#RX_VK_UPSCALE=3
+# Sharpness, 0 to 100
+#RX_VK_SHARPNESS=70
+# Game frame rate cap
+#HOS_FPS_MAX=60
+# Anisotropic filtering: 0, 2, 4, 8 or 16
+#RX_VK_ANISO=16
+# Grass distance, 1 to 4
+#RX_VK_GRASS_DISTANCE=1
 
-# Frame rate: at most 60. The other two are for frame generation, once it is on
-HOS_FPS_MAX=60
-RX_VK_LSFG_FLOW=0.75
-RX_VK_FG_AUTO_ROOM_MB=400
+# ---- The picture sent to the TV: the console takes the largest size and rate the TV has ----
+#HOS_PS5_DISPLAY=3840x2160
+#HOS_PS5_HZ=120
 
-# A first start keeps these settings: it does not choose an upscaler and a resolution by itself
-RX_VK_AUTO_PRESET=0
+# ---- Vibration: 0 is plain vibration, 1 is HD rumble over Remote Play too ----
+#HOS_PS5_HAPTICS=1
 
-# Textures and detail
-RX_VK_TEX_MAX_DIM=4096
-RX_VK_TEX_SKIP_MB=64
-RX_VK_ASTC_BC_ALL=1
-RX_VK_ANISO=16
-RX_VK_GRASS_DISTANCE=1
+# ---- Frame generation, once it is on ----
+#RX_VK_LSFG_FLOW=0.75
+#RX_VK_FG_AUTO_ROOM_MB=400
 
-# Memory
-HOS_PS5_RENDER_MB=2560
-HOS_PS5_RESERVE_MB=1536
-HOS_PS5_TEX_RESERVE_MB=1000
-RX_VK_TEX_GOV=1
-RX_VK_TEX_GOV_LOW_MB=500
-RX_VK_TEX_GOV_HIGH_MB=800
-RX_VK_TEX_RESTORE_FALL_MB=48
-RX_VK_EVICT_MIN_UNUSED=60
-RX_VK_PIPE_AREAS=2
+# ---- Textures. If the game closes itself in a heavy area, try RX_VK_TEX_MAX_DIM=2048 first ----
+#RX_VK_TEX_MAX_DIM=4096
+#RX_VK_TEX_SKIP_MB=64
+#RX_VK_ASTC_BC_ALL=1
 
-# The PS5 Pro profile and the rest
-HOS_PS5_ZERO_FIRST=1
-RX_VK_COMPILE_SHADERS=most
-RX_VK_EXACT_STALE=1
-RX_VK_IMPORT_CHUNK_MB=4
-RX_VK_IMPORT_SPAN_MB=16
-RX_VK_WB_MAX_KB=1024
-RX_VK_COMPUTE_AT_ONCE=2
-RX_VK_RENDER_CORE=6
+# ---- Memory ----
+#HOS_PS5_RENDER_MB=2560
+#HOS_PS5_RESERVE_MB=1536
+#HOS_PS5_TEX_RESERVE_MB=1000
+#RX_VK_TEX_GOV=1
+#RX_VK_TEX_GOV_LOW_MB=500
+#RX_VK_TEX_GOV_HIGH_MB=800
+#RX_VK_TEX_RESTORE_FALL_MB=48
+#RX_VK_EVICT_MIN_UNUSED=60
+#RX_VK_PIPE_AREAS=2
+
+# ---- The rest ----
+#RX_VK_AUTO_PRESET=0
+#HOS_PS5_ZERO_FIRST=1
+#RX_VK_COMPILE_SHADERS=most
+#RX_VK_EXACT_STALE=1
+#RX_VK_IMPORT_CHUNK_MB=4
+#RX_VK_IMPORT_SPAN_MB=16
+#RX_VK_WB_MAX_KB=1024
+#RX_VK_COMPUTE_AT_ONCE=2
+#RX_VK_RENDER_CORE=6

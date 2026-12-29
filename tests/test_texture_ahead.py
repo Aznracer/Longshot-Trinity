@@ -85,9 +85,11 @@ def check_source():
         if needle not in frame:
             fail.append("texture_ahead_frame no longer has: " + needle)
     # (the console, v1.0.1: only what the load under way made, only with room, by what a texture is alone, and the list written off the drawing thread)
-    for needle in ("texture_ahead::console_room(hos_ps5_direct_room(), ps5_gov_cap() != 0)", "texture_ahead::of_this_load(made, ahead_light.since_ms)", "ahead_queue.later("):
+    for needle in ("texture_ahead::console_room(hos_ps5_direct_room(), ps5_gov_cap() != 0, ahead_this_load)", "ahead_misses.skip(sig)", "made->ahead_sig = sig", "texture_ahead::of_this_load(made, ahead_light.since_ms)", "ahead_queue.later("):
         if needle not in run:
             fail.append("texture_ahead_run no longer has, for the console: " + needle)
+    if "ahead_gone_from_cache(*tex);" not in tex or "ahead_misses.wanted(s)" not in tex:
+        fail.append("the ones prepared for nothing are not learnt (texture_ahead.h Misses)")
     if "small_file_job([set = ahead_drawn]" not in frame:
         fail.append("texture_ahead_frame: the console's list is written by the thread that draws")
     # what a draw samples for the first time is remembered; what was prepared is not learnt from itself

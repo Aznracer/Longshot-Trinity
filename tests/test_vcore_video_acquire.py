@@ -52,6 +52,10 @@ typedef struct AVFrame AVFrame;
 struct SwsContext;
 typedef long long LONG64;
 typedef struct { int locked; } SRWLOCK;
+typedef void *HANDLE;   // (host/nn_video.c's decoding thread: none here, the pictures decoded in the acquire. tests/test_video_ahead.py has it)
+typedef struct { int unused; } CONDITION_VARIABLE;
+static inline int SleepConditionVariableSRW(CONDITION_VARIABLE *, SRWLOCK *, unsigned, unsigned) { return 1; }
+static inline void WakeAllConditionVariable(CONDITION_VARIABLE *) {}
 typedef struct { uint64_t x[32]; } Ctx;
 #define ARG(n) (c->x[n])
 #define RET(v) (c->x[0] = (uint64_t)(v))

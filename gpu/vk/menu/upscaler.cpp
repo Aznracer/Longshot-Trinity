@@ -76,11 +76,37 @@ const char* tx_resolution(int v) {
 
 namespace {
 int dyn_res_ui = 1;            // (UI-only mirror of dynamic_resolution_on; unsaved, synced from opts.resolution)
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: the console's row, dynamic_resolution_set)
+MODULE_HINTS(hn_dynamic_resolution, 0,
+             "Fixed render resolution: choose a steady scale on the Render resolution slider below.",
+             "By the GPU's load: a step down while the GPU holds the frame rate, back up when it has time to spare. From 100% with the "
+             "game's own Upscaler, from Quality with the others. The Render resolution row shows where it is.")
+#else
 MODULE_HINTS(hn_dynamic_resolution, 0,
              "Fixed render resolution: choose a steady scale on the Render resolution slider below.",
              "Automatic: the game adjusts the 3D resolution dynamically to maintain frame rate.")
+#endif
 #ifndef MENU_LAYOUT_ONLY
 int last_fixed_resolution = 3; // (remembered fixed resolution ID across Dynamic resolution On/Off; default 67% Quality)
+/// The Dynamic resolution row, set and read. The console's is the 3D's size in steps by the load (upscale_gov.h), after JorgeHSantana's PS5_Longshot #103: the game's own dynamic size
+/// goes by a clock that is steady here and stood at 75 % whatever was in view (a player's report, issue 5). That one is left to HOS_DYNRES=1 in longshot_env.txt
+void dynamic_resolution_set(bool on) {
+#ifdef __PROSPERO__
+    opts.mode_auto = on;
+    if (on || !ur::percent(opts.resolution)) opts.resolution = ur::engine(upscaler()) == ur::GAME ? 1 : 3;   // (the top of the ladder)
+#else
+    int next_up = upscaler();
+    opts.resolution = ur::toggle_dynamic_resolution(upscaler(), opts.resolution, on, &last_fixed_resolution, &next_up);
+    if (next_up != upscaler()) opts.dlss = next_up;
+#endif
+}
+bool dynamic_resolution_set_on() {
+#ifdef __PROSPERO__
+    return opts.mode_auto || !ur::percent(opts.resolution);
+#else
+    return ur::dynamic_resolution_on(upscaler(), opts.resolution);
+#endif
+}
 /// Format a fixed Render resolution stop ID (for the stepped slider and drag preview, independent of full_scale(upscaler())).
 std::string tx_resolution_stop(int stop_v) {
     char b[64];
@@ -374,13 +400,9 @@ MENU_MODULE(upscaler) {
               .lo = 0, .hi = 1,
               .shown = MENU_HOOK([] { return !ur::render_fixed(upscaler()); }),
               .hint = hn_dynamic_resolution,
-              .on_change = MENU_HOOK([](int v) {
-                  int next_up = upscaler();
-                  opts.resolution = ur::toggle_dynamic_resolution(upscaler(), opts.resolution, v != 0, &last_fixed_resolution, &next_up);
-                  if (next_up != upscaler()) opts.dlss = next_up;
-              }),
-              .unsaved = true,
-              .sync = MENU_HOOK([] { return ur::dynamic_resolution_on(upscaler(), opts.resolution) ? 1 : 0; })},
+              .on_change = MENU_HOOK([](int v) { dynamic_resolution_set(v != 0); }),
+              .unsaved = true,   // (the console's: vk_menu.cpp save() writes mode_auto= beside upscaler_auto=)
+              .sync = MENU_HOOK([] { return dynamic_resolution_set_on() ? 1 : 0; })},
              menu::after("handheld_profile").order(35))
         .row({.key = "resolution",
               .label = "Render resolution",

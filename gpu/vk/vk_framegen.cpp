@@ -1919,16 +1919,17 @@ bool framegen_present_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uin
     if (!scale.hdr_tried) {
         scale.hdr_tried = true;
         const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        const bool made = make_pipe(scale.pipe_hdr, BUILTIN_SPV_ARGS(FG_SCALE_HDR_COMP_SPV), {S, I, S}, 52);
+        const bool made = make_pipe(scale.pipe_hdr, BUILTIN_SPV_ARGS(FG_SCALE_HDR_COMP_SPV), {S, I, S}, 56);
         logf("vk: the picture to the screen: %s", made ? "scaled, sharpened, expanded to HDR10 and written into the screen's image in one step (RX_VK_PRESENT_ONE)"
                                                       : "the one step was not made: in three");
     }
     if (!scale.pipe_hdr.pipe) return false;
+    static const bool deband = env_on_or("RX_VK_HDR_DEBAND", 1);   // (a smooth sky without its 8 bits' contour lines: fg_scale.comp debanded)
     // (fg_scale.comp's push constants, then hdr_encode.comp's paper white, peak, knee and contrast, as framegen_hdr gives them)
-    const struct { int mode; float sharp, x0, x1; int side; int crop[4]; float white, peak, knee, contrast; } pc{
+    const struct { int mode; float sharp, x0, x1; int side; int crop[4]; float white, peak, knee, contrast, deband; } pc{
         opts.upscale, opts.sharpness / 100.0f, 0.0f, 1.0f, 0, {(int)source.x, (int)source.y, (int)source.w, (int)source.h},
-        (float)std::clamp(opts.hdr_white, 80, 500), (float)std::clamp(opts.hdr_peak, 400, 10000), 0.6f, std::clamp(opts.hdr_contrast, 50, 200) / 100.0f};
-    static_assert(sizeof pc == 52);
+        (float)std::clamp(opts.hdr_white, 80, 500), (float)std::clamp(opts.hdr_peak, 400, 10000), 0.6f, std::clamp(opts.hdr_contrast, 50, 200) / 100.0f, deband ? 1.0f : 0.0f};
+    static_assert(sizeof pc == 56);
     pass(cmd, scale.pipe_hdr, {{src, scale.linear}, {dst, VK_NULL_HANDLE}, {src, scale.linear}}, dw, dh, &pc, sizeof pc);
     return true;
 }

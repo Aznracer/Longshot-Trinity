@@ -64,6 +64,10 @@ void image_barrier(int, VkImage, int, int) {}
 void full_barrier(int) {}
 void dlssg_backbuffer(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}   // (vk_dlssg.cpp: Streamline's, not traced)
 VkImageView framegen_scaled_view() { return 19; }
+// (Longshot Trinity: the flicker recorder of a test build, off here)
+bool flicker_on = false;
+bool framegen_on() { return false; }
+template <class... A> void flicker_shown(A&&...) { CHECK(false); }
 VkImage framegen_hdr(int, VkImageView, uint32_t, uint32_t, const int*, uint32_t, uint32_t, bool, int mode = 0) {
     hdr_colour = mode;
     ++hdr_calls;

@@ -1559,3 +1559,22 @@ shape = "data"
 thread = "worker"
 require = false
 args = ["x20:u64:block"]
+
+# The queue of sounds to stop, added to under its own lock (Longshot Trinity v1.5.0, after PC Longshot's #3474 by llun; game/oot_sites.c). A module of the
+# sound manager keeps it (count +0x128, room +0x12c, nodes +0x130, free list +0x138) under its nn::os mutex (+0x30): the queue's update (f_83330fc0) and its other users lock it, the
+# adder (f_833316a0, as an actor goes) does not. On another thread in the update's midst it left a node without its sound: the game's end on the way into the Lost Woods as an adult.
+[[site]]
+name = "sound.stopQueueAdd"
+doc = "A sound to stop is about to be added to its module's queue (x0 the module): the callback locks the module's mutex"
+shape = "event"
+thread = "worker"
+require = false
+args = ["x0:ptr:module"]
+
+[[site]]
+name = "sound.stopQueueAdded"
+doc = "The sound to stop has been added: the callback unlocks the mutex the site above locked"
+at = "return"
+shape = "event"
+thread = "worker"
+require = false

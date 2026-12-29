@@ -25,6 +25,9 @@
 #include <cstring>
 #ifdef __PROSPERO__
 #include <strings.h>   // (strcasecmp: RX_VK_FRAMEGEN_BY)
+#include "menu/console_texts_ps5.h"
+#include "menu/preset_ps5.h"   // (the console's Quality presets)
+#include "../../host/ps5/env_menu.h"   // (a row changed here goes over longshot_env.txt's line)
 #endif
 #include <iterator>
 #include <deque>
@@ -588,6 +591,11 @@ std::vector<Row>& row_table() {
                     last = i;
                 }
         }
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: the console's words, menu/console_texts_ps5.h)
+        for (Row& r : table)
+            if (!r.heading)
+                if (const char* here = console_texts::help(r.setting ? r.setting->key : core_key(r))) r.help = here;
+#endif
     });
     return table;
 }
@@ -924,6 +932,23 @@ std::mutex options_save_mu;
 /// selection is a place on its tab (tab_selected), so a row hidden after the selected one leaves the selection where it is,
 /// and menu_tick brings back one past the end
 bool row_shown(int i) {
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: not the rows for what only a PC has, menu/console_texts_ps5.h)
+    static const std::vector<char> pc_only = [] {
+        std::vector<char> t;
+        for (const Row& r : rows) t.push_back(!r.heading && console_texts::hidden(r.setting ? r.setting->key : core_key(r)));
+        for (int tab = 0; tab <= TAB_PAGE; tab++) {   // (and a section's title with none left under it)
+            const std::vector<int>& order = row_order(tab);
+            for (size_t k = 0; k < order.size(); k++) {
+                if (!rows[order[k]].heading) continue;
+                size_t next = k + 1;
+                while (next < order.size() && !rows[order[next]].heading && t[(size_t)order[next]]) next++;
+                if (next > k + 1 && (next == order.size() || rows[order[next]].heading)) t[(size_t)order[k]] = 1;
+            }
+        }
+        return t;
+    }();
+    if (pc_only[(size_t)i]) return false;
+#endif
     const int* v = rows[i].value;
     return ((rows[i].cheat < 0 && v != &opts.damage_taken && v != &opts.invincible && v != &opts.infinite_magic && v != &opts.infinite_items &&
              v != &opts.infinite_rupees) || cheats_on()) &&
@@ -1010,12 +1035,41 @@ void env_override(int* value, int v) {
         env_overrides[env_override_count++] = {value, *value, v};
     *value = v;
 }
+#ifdef __PROSPERO__
+/// (Longshot Trinity v1.5.0) On the console the environment is longshot_env.txt's, read again at every start: a row the player changes goes over its line from
+/// then on (host/ps5/env_menu.h; host/hos_main.c leaves the line out)
+void env_line_over(const int* value) {
+    static const struct {
+        const int* value;
+        const char* name;
+    } lines[] = {{&opts.output_res, "HOS_OUTPUT_RES"}, {&opts.resolution, "HOS_DYNRES"},       {&opts.upscale, "RX_VK_UPSCALE"},
+                 {&opts.sharpness, "RX_VK_SHARPNESS"}, {&opts.fps_cap, "HOS_FPS_MAX"},         {&opts.anisotropy, "RX_VK_ANISO"},
+                 {&opts.pace, "RX_VK_PACE"},           {&opts.framegen, "RX_VK_FRAMEGEN_MULT"}, {&opts.framegen_by, "RX_VK_FRAMEGEN_BY"},
+                 {&opts.hdr, "RX_VK_HDR"},             {&opts.hdr_white, "RX_VK_HDR_WHITE"},   {&opts.hdr_peak, "RX_VK_HDR_PEAK"},
+                 {&opts.realtime, "HOS_REALTIME_STEP"}, {&opts.grass_distance, "RX_VK_GRASS_DISTANCE"}};
+    static EnvMenu over;
+    static bool read_it;
+    const char* const file = "/app0/" ENV_MENU_FILE;
+    for (const auto& l : lines) {
+        const char* e = l.value == value ? getenv(l.name) : nullptr;
+        if (!e) continue;
+        if (!read_it) read_it = true, env_menu_read(&over, file);
+        if (!env_menu_take(&over, l.name, e)) return;   // (over it already)
+        const bool ok = env_menu_write(&over, file) != 0;
+        logf("menu: %s is the menu's from now on, over longshot_env.txt's %s%s", l.name, e, ok ? "" : ": NOT KEPT (" ENV_MENU_FILE " cannot be written)");
+        return;
+    }
+}
+#else
+void env_line_over(const int*) {}
+#endif
 /// The value save() writes for a row: the player's, not the environment's
 int saved_value(int* value) {
     for (int i = 0; i < env_override_count; i++) {
         EnvOverride& o = env_overrides[i];
         if (o.value != value) continue;
         if (*value == o.forced) return o.saved;
+        env_line_over(value);
         o.value = nullptr;   // (changed in the menu: the player's choice from now on)
     }
     return *value;
@@ -1025,7 +1079,7 @@ int saved_value(int* value) {
 /// one the environment forced
 void env_release(const int* value) {
     for (int i = 0; i < env_override_count; i++)
-        if (env_overrides[i].value == value) env_overrides[i].value = nullptr;
+        if (env_overrides[i].value == value) env_line_over(value), env_overrides[i].value = nullptr;
 }
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 /// Whether the environment still holds the row (saved_value has not seen the player change it)
@@ -1100,7 +1154,8 @@ void save() {
                         key == "microphone_device" || key == "options_version" || key == "memory_budget" || key == "auto_for" ||
                         key == "auto_tuned" || key == "auto_output" || key == "auto_steps";
             mine |= key == "upscaler_auto";   // (PS5: the Upscaler row at Auto, upscale_gov.h)
-            mine |= key == "mode_auto";       // (and the Auto resolution row)
+            mine |= key == "mode_auto";       // (and the Dynamic resolution row)
+            mine |= key == "ps5_presets";     // (and whose presets quality_preset= names)
             mine |= key == "sprint_auto_bind";
             mine |= key == "fullscreen_monitor_id";
             mine |= key == "fullscreen_monitor_name";
@@ -1153,6 +1208,9 @@ void save() {
         if (auto_for) fprintf(f, "auto_for=%016llx\n", (unsigned long long)auto_for);   // (the hardware Auto (this PC) chose for)
         if (opts.upscaler_auto) fprintf(f, "upscaler_auto=1\n");   // (PS5: the Upscaler row at Auto, upscale_gov.h)
         if (opts.mode_auto) fprintf(f, "mode_auto=1\n");           // (and the Resolution mode row)
+#ifdef __PROSPERO__
+        fprintf(f, "ps5_presets=1\n");   // (quality_preset= is one of the console's: menu/preset_ps5.h)
+#endif
         if (auto_tuned) fprintf(f, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
         // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
         if (auto_for && auto_tuning.steps) fprintf(f, "auto_steps=%d,%d\n", auto_tuning.steps, auto_tuning.went_down ? 1 : 0);
@@ -1303,6 +1361,12 @@ bool debug_warning = false;
 int debug_warning_choice = 0;
 
 static bool request_native_preview(Out target, bool from_field = false);
+#ifdef __PROSPERO__
+void preset_output(uint32_t w, uint32_t h);
+}
+bool apply_console_preset(int p);   // (menu/preset_ps5.cpp)
+namespace {
+#endif
 void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.debug_tools && !opts.debug_tools && v > 0) {
         debug_warning = true;
@@ -1346,8 +1410,18 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
     if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
     if (stops_at_ends(r)) v = std::min(std::max(v, r.lo), r.hi);   // (a scale: it stops at its ends)
+#ifdef __PROSPERO__   // (its presets have no 5: menu/preset_ps5.h)
+    if (r.value == &opts.preset && dir) v = ps5_preset::step(*r.value, dir, kAutoPreset, platform_is_pro() != 1);
+#endif
     if (r.value == &opts.preset) {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: the console's presets, the Output resolution too, menu/preset_ps5.h)
+        if (apply_console_preset(*r.value)) {
+            const ps5_preset::Rows& p = *ps5_preset::rows_of(*r.value);
+            grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
+            preset_output(p.w, p.h);
+        } else
+#endif
         apply_preset(*r.value);
     } else {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;   // (Game language: written when the row is left, game_lang_tick)
@@ -1356,14 +1430,17 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
             const int out = output_for_aspect(*r.value);
             if (out != opts.output_res) opts.output_res = out, env_release(&opts.output_res);
         }
+#ifdef __PROSPERO__   // (the console's presets set these too, which no PC's does)
+        if (r.value == &opts.output_res || r.value == &opts.anisotropy || r.value == &opts.grass_distance || r.value == &opts.fps_cap) opts.preset = 0;
+#endif
         if (!r.preset_exempt) {   // (rows no preset sets: the controls, the window, the counter...)
             // (Custom, still the preset it came from in opts.budget: Minimum's mip trimming on a small card stays with it)
             opts.preset = 0; // Custom
         }
     }
     if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
-#ifdef __PROSPERO__   // (the Render resolution set by hand, or the game's dynamic one chosen: Auto resolution is left)
-    if (r.value != &opts.mode_auto && opts.resolution != prev_res) opts.mode_auto = 0;
+#ifdef __PROSPERO__   // (the Render resolution set by hand: Dynamic resolution is left. That row and a preset have set both)
+    if (!(r.setting && !strcmp(r.setting->key, "dynamic_resolution")) && r.value != &opts.preset && opts.resolution != prev_res) opts.mode_auto = 0;
 #endif
     if (r.value == &opts.transition_autosave) sync_transition_autosave();
     if (r.value == &opts.grass_distance) grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
@@ -1383,6 +1460,21 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (keep) save();
 }
 
+#ifdef __PROSPERO__
+void output_field_show();
+/// A preset's Output resolution: one of the sizes offered, or the player's own size (as Custom output size typed)
+void preset_output(uint32_t w, uint32_t h) {
+    const Out now = output_at(opts.output_res);
+    if (now.w != w || now.h != h) {
+        opts.output_res = output_choice_of(w, h);
+        opts.ultrawide = aspect_of_choice(opts.output_res, aspect_follows_host(opts.ultrawide));
+        for (Row& r : rows)
+            if (r.value == &opts.output_res) r.hi = last_choice();
+        output_field_show();
+    }
+    env_release(&opts.output_res);
+}
+#endif
 static bool request_native_preview(Out target, bool from_field) {
     if (output_preview_target.w || opts.handheld || env_holds(&opts.output_res) ||
         target.w != 1024 || target.h != 576) return false;
@@ -1824,7 +1916,11 @@ bool fps_vram_over = false;                    // (the VRAM line in red: past wh
 /// without V-Sync)
 /// The frame rate cap in effect: HOS_FPS_MAX's over the Game frame rate cap row's
 int fps_cap_now() {
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: a cap the row has is the row's: menu_init)
+    static const int env_max = !getenv("HOS_FPS_MAX") || env_menu_fps_row(atoi(getenv("HOS_FPS_MAX"))) != ENV_MENU_NO_ROW ? 0 : std::max(1, atoi(getenv("HOS_FPS_MAX")));
+#else
     static const int env_max = getenv("HOS_FPS_MAX") ? std::max(1, atoi(getenv("HOS_FPS_MAX"))) : 0;
+#endif
     return fps_stats::cap_rate(opts.fps_cap, env_max);
 }
 double fps_target_ms() {
@@ -2005,6 +2101,10 @@ void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const
     const float y1 = std::min(y0 + fixed + body, y_max);
     ui::box(c, ImVec2(x0, y0), ImVec2(x1, y1));
     c.d->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
+    if (ui::kKnot && y1 - y0 > 200 * s) {   // (the Trinity theme's knot in the box's ground, faint enough to read over)
+        const float r = std::min(x1 - x0, y1 - y0) * 0.36f;
+        ui::knot(c, ImVec2((x0 + x1) * 0.5f, (y0 + y1) * 0.5f + r * 0.2f), r, ui::kBox | IM_COL32_A_MASK, 0.13f, false);
+    }
     float y = y0 + 22 * s;
     if (title) ui::text(c, c.f.heading, 21 * s, ImVec2(x0 + 24 * s, y), ui::kInk, title), y += 32 * s;
     if (after_restart) {   // (this row's change applies at the next start: said here, not in the row, where it would cut the name)
@@ -2709,13 +2809,19 @@ void draw_options(ui::Ctx& c) {
         // until it fits, at Large at its size or not at all, as the version)
         const float room = (c.w - total) * 0.5f - 60 * s - c.safe, px = 24 * s;
         float aspect = 1;
-        ImTextureData* logo = ui::logo(&aspect);
+        ImTextureData* logo = ui::kKnot ? nullptr : ui::logo(&aspect);
+        const bool knot = ui::kKnot;   // (the Trinity theme: drawn, sharp at any size; the console's logo is its square icon)
         const auto width = [&](float p) {
-            return (logo ? p * 1.25f * aspect + 10 * s : 0) + ui::size_of(c.f.heading, p, kBannerName).x;
+            return (knot ? p * 1.45f + 12 * s : logo ? p * 1.25f * aspect + 10 * s : 0) + ui::size_of(c.f.heading, p, kBannerName).x;
         };
         const float fit = ui::fit_px(px, opts.menu_size == 3 ? px : 14 * s, 0.5f * s, room, width);
         if (fit > 0) {
             float lx = c.safe;
+            if (knot) {
+                const float r = fit * 0.72f;
+                ui::knot(c, ImVec2(lx + r, ty + r * 0.2f), r, ui::rgba(23, 7, 10), 1, true);
+                lx += 2 * r + 12 * s;
+            }
             if (logo) {
                 const float lh = fit * 1.25f;
                 c.d->AddImage(logo->GetTexRef(), ImVec2(lx, ty - lh * 0.5f), ImVec2(lx + lh * aspect, ty + lh * 0.5f));
@@ -3534,6 +3640,8 @@ void draw_menu(ui::Ctx& c) {
     ui::Ctx k = c;
     k.w = std::min(c.w, std::floor(c.h * 16.0f / 9.0f + 0.5f));
     menu_ox = std::floor((c.w - k.w) * 0.5f);
+    if (ui::kKnot && !(tune_mode && page == 0))   // (Longshot Trinity v1.5.0: the Trinity theme's red light, from behind the help)
+        for (int i = 16; i >= 1; i--) c.d->AddCircleFilled(ImVec2(menu_ox + k.w * 0.8f, k.h * 0.53f), k.h * 0.045f * (float)i, ui::rgba(150, 10, 18, 5), 96);
     const int vtx0 = c.d->VtxBuffer.Size, cmd0 = c.d->CmdBuffer.Size;
     hits.clear(0, 0, k.w, k.h);
     if (debug_warning) draw_debug_warning(k);
@@ -4322,6 +4430,9 @@ void menu_init() {
     bool has_options = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
+#ifdef __PROSPERO__
+    bool ps5_presets = false;   // (a file since v1.5.0: its quality_preset= is one of the console's, menu/preset_ps5.h)
+#endif
     const char* cheats = getenv("HOS_OOT_CHEATS");
     cheats_env = cheats && !strcmp(cheats, "1");
     if (cheats_env) {
@@ -4364,6 +4475,9 @@ void menu_init() {
 #ifdef __PROSPERO__   // (a file's Auto, the row's value before it had the console's generators: the network's, as it was)
             if (!strcmp(line, "frame_generation_by") && atoi(eq + 1) < fg_by::kLeast) opts.framegen_by = fg_by::kDefault;
             if (!strcmp(line, "frame_generation_by")) opts.framegen_by = fg_by::known(opts.framegen_by);   // (a 2: fg_by.h)
+#endif
+#ifdef __PROSPERO__
+            ps5_presets |= !strcmp(line, "ps5_presets");
 #endif
             has_resolution |= !strcmp(line, "resolution");
             has_vibration |= !strcmp(line, "vibration");   // (longshot)
@@ -4448,6 +4562,35 @@ void menu_init() {
     menu_antilag_changed(opts.antilag);
     menu_sync_hud_placement();
     sync_transition_autosave();
+#ifdef __PROSPERO__
+    if (has_options && !ps5_presets && opts.menu_theme == 0) opts.menu_theme = ui::kTrinity;   // (a file from before v1.5.0 wrote the default of then, Modern dark, whether chosen or not)
+#endif
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: a PS5 Pro's rows start from what Trinity comes with, menu/preset_ps5.h, and are the menu's; longshot_env.txt set them at every start before)
+    if (platform_is_pro() == 1 && !ps5_presets) {
+        const ps5_preset::Rows& pro = *ps5_preset::rows_of(ps5_preset::kFirst);
+        const bool lines = env_menu_has_rows([](const char* name) -> const char* { return getenv(name); });   // (a file from before v1.5.0 with some of its lines: the rows it has none for were the menu's)
+        if (!lines) has_output = false;   // (2560x1440, below: the size saved then was the screen's, not one the game was drawn at)
+        // (what an options file from before says of these rows was never on the screen, the file's lines went over it: the game goes on as it was seen)
+        const auto ships = [&](int& row, int now, const char* line) {
+            if (!lines || getenv(line)) row = now;
+        };
+        ships(opts.resolution, pro.resolution, "HOS_DYNRES");
+        ships(opts.upscale, pro.upscale, "RX_VK_UPSCALE");
+        ships(opts.sharpness, pro.sharpness, "RX_VK_SHARPNESS");
+        ships(opts.anisotropy, pro.anisotropy, "RX_VK_ANISO");
+        ships(opts.grass_distance, pro.grass, "RX_VK_GRASS_DISTANCE");
+        ships(opts.fps_cap, 0, "HOS_FPS_MAX");
+        opts.preset = !lines && opts.resolution == pro.resolution && opts.upscale == pro.upscale && opts.sharpness == pro.sharpness && opts.anisotropy == pro.anisotropy &&
+                              opts.grass_distance == pro.grass && opts.shadow_res == pro.shadow && opts.fps_cap == 0 && !opts.mode_auto
+                          ? ps5_preset::kFirst : 0;
+        ps5_presets = true;
+        logf("menu: %s: Resolution %d, scaling filter %d, Sharpness %d, Anisotropic filtering %d, Grass distance %d: %s", has_options ? "an options file from before v1.5.0" : "a first start",
+             opts.resolution, opts.upscale, opts.sharpness, opts.anisotropy, opts.grass_distance, opts.preset ? "the PS5 Pro preset" : "Custom");
+    }
+#endif
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: a file with the game's own dynamic size, which kept one size here, has the row's steps by the load: menu/upscaler.cpp dynamic_resolution_set)
+    if (!opts.mode_auto && !ur::render_fixed(upscaler()) && !ur::percent(opts.resolution)) opts.mode_auto = 1, opts.resolution = ur::engine(upscaler()) == ur::GAME ? 1 : 3;
+#endif
     grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
     if (!has_output && !(handheld_env ? !env_value_off(handheld_env) : opts.handheld != 0)) {
@@ -4467,6 +4610,10 @@ void menu_init() {
         opts.upscale = 0;
         opts.sharpness = 0;
     }
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: the PC's presets by memory are gone; a file on one keeps its rows, as Custom)
+    if (!ps5_presets && opts.preset != kAutoPreset) opts.preset = 0;
+    if (opts.preset > 0) has_memory_budget = true;
+#endif
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
@@ -4498,6 +4645,15 @@ void menu_init() {
                                                                                    : fg_by::known(std::clamp(atoi(e), (int)fg_by::kLeast, (int)fg_by::kMost));
         env_override(&opts.framegen_by, by);
     }
+    // (Longshot Trinity v1.5.0: these three went over their rows for good, and changing the row did nothing. A value the row has is the row's start now)
+    const auto line_row = [](const char* name, int (*row_of)(const char*), int* row) {
+        const char* e = getenv(name);
+        if (const int v = e && *e ? row_of(e) : ENV_MENU_NO_ROW; v != ENV_MENU_NO_ROW) env_override(row, v);
+    };
+    line_row("HOS_FPS_MAX", [](const char* e) { return env_menu_fps_row(atoi(e)); }, &opts.fps_cap);
+    line_row("RX_VK_ANISO", [](const char* e) { return env_menu_aniso_row(atoi(e)); }, &opts.anisotropy);
+    line_row("RX_VK_GRASS_DISTANCE", [](const char* e) { return env_menu_grass_row(atof(e)); }, &opts.grass_distance);
+    grass_distance_now.store(opts.grass_distance, std::memory_order_relaxed);
 #endif
     if (const char* e = getenv("HOS_REALTIME_STEP")) env_override(&opts.realtime, !env_value_off(e));
     if (const char* e = getenv("HOS_DYNRES")) env_override(&opts.resolution, env_value_off(e) ? 1 : 0);
@@ -4677,7 +4833,9 @@ int menu_free_camera() { return cheats_on() ? free_camera.load(std::memory_order
 int menu_link_speed() { return cheats_on() ? link_speeds[std::clamp(link_speed.load(std::memory_order_relaxed), 0, kLinkSpeeds - 1)] : 100; }
 int menu_memory_tier() {
     if (opts.budget > 0) return opts.budget;
+#ifndef __PROSPERO__   // (the console's presets are no memory tiers: menu/preset_ps5.h)
     if (opts.preset > 0 && opts.preset < kAutoPreset) return opts.preset;   // (a file with a preset and memory_budget=0)
+#endif
     return auto_choice.tier;
 }
 /// The size the host draws the sun's cascades at (HOS_OPT_SHADOW_RES: 0 the game's 1600, 1 2200, 2 3072): the row's, or for
@@ -4931,7 +5089,7 @@ bool walk_to(State state, At at, Step step, int limit) {
 /// preset. RX_VK_AUTO_TUNE=0: off. Before the tuning, in play (the upscaler has run, NGX has answered): the Render resolution for
 /// the upscaler that runs, when it is not the one Auto chose (auto_settings.h resolution_for)
 /// (PS5) The upscaler by the GPU's load (upscale_gov.h), each of the replay's 120-present windows: with the Upscaler row or
-/// the Auto resolution row on, a rung down the ladder while the frame rate is under the low line and back up when it is over
+/// the Dynamic resolution row on, a rung down the ladder while the frame rate is under the low line and back up when it is over
 /// the high one, written to opts.dlss and opts.resolution as the rows would. Not while the menu is open (the player is choosing) or
 /// out of play (under 150 draws: a menu of the game's, a movie). RX_VK_UPSCALE_GOV_CYCLE=<n>, a test: the next rung every n
 /// windows, round and round. RX_VK_UPSCALE_GOV_ROOM_MB: the free direct memory under which it does not go up (400)
@@ -4943,7 +5101,9 @@ void menu_upscale_gov_tick(double gpu_ms, double draws, double fps) {
     namespace ug = upscale_gov;
     static const int cycle = env_int("RX_VK_UPSCALE_GOV_CYCLE", 0);
     static const uint64_t room_line = (uint64_t)env_int("RX_VK_UPSCALE_GOV_ROOM_MB", 400) << 20;
-    static const float low_fps = (float)env_int("RX_VK_UPSCALE_GOV_FPS", 40);
+    // (Longshot Trinity: 57, where it was 40: this game is to run at 60, and a base PS5 at 50 to 55 stayed at the full size (issue 4). A step that buys nothing is given back, upscale_gov.h)
+    static const float low_fps = (float)env_int("RX_VK_UPSCALE_GOV_FPS", 57);
+    static const float gpu_line = (float)env_int("RX_VK_UPSCALE_GOV_GPU", (int)(ug::kGpuShare * 100 + 0.5f)) / 100.0f;
     static ug::Gov g;
     static int windows = 0;
     std::lock_guard lk(menu_mu);
@@ -4956,15 +5116,26 @@ void menu_upscale_gov_tick(double gpu_ms, double draws, double fps) {
     const uint64_t room = hos_ps5_direct_room();
     const float frame_ms = (float)(1000.0 / fps);
     windows++;
-    if (cycle > 0) {
+    // (JorgeHSantana, PS5_Longshot #103: the first window in play of a start is from the top of the ladder, whatever rung the file was saved at. What a heavy place took down
+    // stayed down at the next starts too, where the frame rate never passes the line to go back up)
+    static bool begun = false;
+    const bool fresh = !begun;
+    begun = true;
+    if (fresh) {
+        g = ug::Gov{};
+    } else if (cycle > 0) {
         if (windows % cycle == 0) g.rung = (g.rung + 1) % n;
     } else {
-        // (the line: 40 fps, RX_VK_UPSCALE_GOV_FPS=<n> another; under a cap, upscale_gov.h step)
-        const double target = fps_target_ms();
+        // (the line: 57 fps, RX_VK_UPSCALE_GOV_FPS=<n> another; under a cap, upscale_gov.h step. The game runs at 60 with no cap of the player's, whatever the TV refreshes at)
+        const float cap = fps_cap_now() > 0 ? (float)fps_cap_now() : 60.0f;
         ug::In in;
-        in.fps = (float)fps, in.draws = (float)draws, in.low_fps = low_fps, in.cap_fps = target > 0 ? (float)(1000.0 / target) : 0.0f;
+        in.fps = (float)fps, in.draws = (float)draws, in.low_fps = low_fps, in.cap_fps = cap;
+        g.rung = std::clamp(g.rung, 0, n - 1);
         in.room_ok = room >= room_line, in.skip_to = ug::next_engine(l, n, g.rung);
         in.need = l[g.rung].up == ur::OFF ? ug::kGainStretch : ug::kGain;
+        // (the GPU's busy time over the frame's; not known where the driver has no clock for it)
+        in.gpu_share = gpu_ms > 0 && frame_ms > 0 ? (float)(gpu_ms / frame_ms) : 1.0f, in.gpu_line = gpu_line;
+        in.up_fits = g.rung <= 0 || l[g.rung].up != l[g.rung - 1].up || ug::fits((float)gpu_ms, ur::percent(l[g.rung].res), ur::percent(l[g.rung - 1].res), cap);
         g = ug::step(g, n, in);
     }
     if (g.rung >= n) g.rung = n - 1;
@@ -4979,7 +5150,7 @@ void menu_upscale_gov_tick(double gpu_ms, double draws, double fps) {
     menu_refresh = true;
     logf("vk: the upscaler by the load: rung %d of %d, %s at %d%% (from rung %d): %.1f fps, the GPU at %.1f ms of a %.1f ms frame, "
          "%llu MiB free%s", g.rung, n, name[std::clamp(opts.dlss, 0, ur::kUpscalers - 1)], ur::percent(opts.resolution), at, fps,
-         gpu_ms, frame_ms, (unsigned long long)(room >> 20), g.blocked == ug::kBlocked ? "; the step down bought nothing" : "");
+         gpu_ms, frame_ms, (unsigned long long)(room >> 20), fresh ? "; a new start, from the top of the ladder" : g.blocked == ug::kBlocked ? "; the step down bought nothing" : "");
     save();
 #else
     (void)gpu_ms, (void)draws, (void)fps;

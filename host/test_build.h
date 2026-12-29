@@ -16,3 +16,7 @@
 #define TRINITY_TEST_ENDS 0
 /* (v1.0.1, after v1.6.0) The game's upscaler made both ways and compared (gpu/vk/network_trial.h): v1.6.0 answered it, and each comparison is a slow frame */
 #define TRINITY_TEST_NETWORK 0
+/* (v1.5.0) Every picture looked at, small, for a part that is black or a little lighter or darker for one frame (gpu/vk/vk_flicker.cpp): the fog in the graveyard */
+#define TRINITY_TEST_FLICKER 1
+/* (v1.5.0) While a warp song's effect plays and the game reads the next place, the threads' cores dealt out both ways in turn and compared (gpu/vk/play_cores.h Trial) */
+#define TRINITY_TEST_CORES 1

@@ -1,5 +1,5 @@
 // The Insert menu's HDR rows (#1633): the Graphics tab's HDR section, after Screen. HDR is the picture's mode (Off, Expanded,
-// Native); the paper white, peak brightness and contrast show with HDR on, the tone mapper with Native alone. Their keys in
+// Native); the paper white, menu brightness, peak brightness and contrast show with HDR on, the tone mapper with Native alone. Their keys in
 // longshot_options.ini are as they were in vk_menu.cpp's table (tests/test_menu_ini_keys.py keeps them).
 #include "menu_module.h"
 
@@ -32,6 +32,11 @@ MENU_MODULE(hdr) {
               .help = "How bright the picture's white is with HDR on. Around 200 for a normal room; higher in a bright one.",
               .value = &opts.hdr_white, .lo = 80, .hi = 400, .step = 10, .preset_exempt = true,
               .shown = [] { return opts.hdr != 0; }, .text = nits})
+        .row({.key = "hdr_overlay_brightness", .label = "HDR menu brightness",
+              .help = "With HDR on, how bright this menu and the FPS counter are: a share of the paper white. The game's own "
+                      "picture, its hearts and its buttons stay as they are.",
+              .value = &opts.hdr_overlay, .lo = 40, .hi = 100, .step = 5, .preset_exempt = true,
+              .shown = [] { return opts.hdr != 0; }, .text = menu_text::percent})
         .row({.key = "hdr_peak_brightness", .label = "HDR peak brightness",
               .help = "The brightest highlights with HDR on: set it to your display's peak brightness.",
               .value = &opts.hdr_peak, .lo = 400, .hi = 4000, .step = 100, .preset_exempt = true,

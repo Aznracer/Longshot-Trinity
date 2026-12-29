@@ -30,6 +30,17 @@ int main() {
     CHECK(longer(2048 * MB) == 300 && longer(2304 * MB) == 1950 && longer(2560 * MB) == 3600 && longer(8000 * MB) == 3600);
     CHECK(keep_presents(3200 * MB, lo, 3000 * MB, 2048 * MB, 2560 * MB, 60, 300, 3600) == 300);   // (RX_VK_EVICT_KEEP_ROOM_MB over it all: no longer than that)
     CHECK(keep_presents(8000 * MB, lo, hi, 2048 * MB, 2560 * MB, 60, 300, 300) == 300);   // (RX_VK_EVICT_FAR_PRESENTS=300: as before)
+    const auto now = [&](uint64_t room, bool falling) { return keep_presents(room, lo, hi, 2048 * MB, 2560 * MB, 60, 300, 900, 3600, falling); };
+    was = 0;
+    for (uint64_t room = 0; room < 3000 * MB; room += 7 * MB) {   // (v1.0.4: longer from 1.5 GB on, never shorter with more free nor than before; as before at 10 s while it falls)
+        CHECK(now(room, false) >= was && now(room, false) >= longer(room) && now(room, true) == keep(room) && now(room, true) <= 300);
+        CHECK(room > hi || now(room, false) == keep(room));
+        was = now(room, false);
+    }
+    CHECK(now(hi, false) == 300 && now(1780 * MB, false) == 600 && now(2048 * MB, false) == 900 && now(2304 * MB, false) == 2250 && now(2560 * MB, false) == 3600 && now(8000 * MB, false) == 3600);
+    CHECK(keep_presents(1780 * MB, lo, hi, 2048 * MB, 2560 * MB, 60, 300, 300, 3600, false) == 300);   // (RX_VK_EVICT_MID_PRESENTS=300: as before)
+    CHECK(keep_presents(2304 * MB, lo, hi, 2048 * MB, 2560 * MB, 60, 300, 300, 3600, false) == longer(2304 * MB));
+    CHECK(keep_presents(3000 * MB, lo, 3200 * MB, 2048 * MB, 2560 * MB, 60, 300, 900, 3600, false) <= 300);   // (RX_VK_EVICT_KEEP_ROOM_MB over it all)
     CHECK(scaled(300, rate_scale(60)) == 600 && scaled(300, rate_scale(20)) == 300 && scaled(300, rate_scale(500)) == 1200);
     CHECK(cap_full(64, 0, 64, 64 * MB) && cap_full(1, 64 * MB, 64, 64 * MB) && !cap_full(63, 63 * MB, 64, 64 * MB));
     Rate r;
@@ -47,7 +58,7 @@ def main():
     ap.add_argument("--cxx", default="g++")
     a = ap.parse_args()
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
-    assert "evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, far_top)," in tex, "the wait is not asked of evict_slide.h"
+    assert "evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, mid_top, far_top, falling)," in tex, "the wait is not asked of evict_slide.h"
     with tempfile.TemporaryDirectory() as d:
         c = Path(d) / "t.cpp"
         c.write_text(TEST, encoding="utf-8")

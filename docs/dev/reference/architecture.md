@@ -449,13 +449,19 @@ waits for memory half of its time. With the render thread, the thread that prepa
 they took 4.28, and 15.7 % of the frames came late where 21.5 % did. That is the layout in play since v1.6.0 ([`play_cores.h`](../../../gpu/vk/play_cores.h), `RX_VK_PLAY_CORES`); while the game
 loads, its threads have every core but the render thread's.
 
+A warp song reads the next place while this one is still drawn, and in Kakariko it takes the frame rate to 40 to 50 for two seconds. The game's own signal that a frame's data is there comes some 14 ms after the
+renderer could have begun, where it is 1 to 2 ms else; the frame is recorded by then (`RX_VK_EARLY_START`) and goes to the GPU as one. Its decompressing on a core of its own (`kReading`, `RX_VK_PLAY_CORES=2`)
+was tried in turn with the layout of play and is no better: 7.8 % of the frames late and 8.4 %.
+
+A movie's pictures are decoded up to eight ahead by a thread of the decoder's own (`host/nn_video.c`, `HOS_VIDEO_AHEAD`), so a picture that takes longer than a frame to decode is not one that is missed.
+
 ### The picture to the screen
 
 An SDR picture went to an HDR10 screen in three steps, each over the whole screen: scaled and sharpened into an RGBA8 image (`fg_scale.comp`), expanded to HDR10 into an RGB10A2 one
 (`hdr_encode.comp`), copied into the screen's. At 4K that is 33 MB written or read again five times for a picture shown, and with frame generation at 120 Hz two are shown for a frame of the game. The
 passes' timing does not hold it, since the present has a command buffer of its own; `vk: frame overlap` had it as idle time, 1.0 to 1.7 ms a frame.
 
-`framegen_present_hdr` (v1.5.0, `RX_VK_PRESENT_ONE`) does it in one: `fg_scale.comp` compiled with `FG_SCALE_HDR` scales, sharpens, expands ([`hdr_expand.glsl`](../../../gpu/vk/shaders/hdr_expand.glsl),
+`framegen_present_hdr` (v1.5.0, `RX_VK_PRESENT_ONE`) does it in one: `fg_scale.comp` compiled with `FG_SCALE_HDR` scales, sharpens, smooths the steps of even areas (`RX_VK_HDR_DEBAND`), expands ([`hdr_expand.glsl`](../../../gpu/vk/shaders/hdr_expand.glsl),
 `hdr_encode.comp`'s own words) and stores into the swapchain's image, which the console's driver makes in the same tiles with storage usage or without. The menu's overlays are drawn over it as
 before. The game's own HDR picture, black bars, the colour vision correction, ultrawide's menu sides, the split view and a CRT filter keep the three steps, and so does a swapchain that is
 refused with storage usage. `tests/test_present_one.py` runs both ways on a software Vulkan device: with the picture between the steps kept in floats they are the same to 1 of 1,023 steps;

@@ -101,6 +101,9 @@
 #include "tex_gov.h"   // (PS5: the textures' governor, RX_VK_TEX_GOV)
 #include "fast_release.h"  // (PS5: the release while free memory runs out, v0.8.71)
 #include "room_ahead.h"    // (PS5: the free memory looked at before an image is made)
+#include "common_textures.h" // (PS5, v1.5.0: the textures every place draws)
+#include "new_depth.h"       // (PS5, v1.5.0: where a new depth image begins)
+#include "real_pressure.h"   // (PS5, v1.0.5: how short the console really is of memory)
 #include "evict_slide.h"   // (PS5: the eviction's slide with free memory, from Longshot Oberon by way of Grapnel Shot)
 
 #ifdef __PROSPERO__
@@ -425,20 +428,30 @@ uint64_t evicted_key(uint64_t gpu, uint32_t w, uint32_t h, uint32_t fmt) {
     return gpu ^ ((uint64_t)w << 48) ^ ((uint64_t)h << 32) ^ ((uint64_t)fmt << 20);
 }
 /// (Longshot Trinity v1.0.1) How many textures the budget let go come back, and how soon: what the time they are kept (evict_slide.h) is judged by. Said every 600 presents
+/// (v1.0.4) and which rule had let them go: the time in play (evict_slide.h: how many more seconds would have kept each), or a release for a load, an area or memory running short
 struct BackAgain {
-    std::unordered_map<uint64_t, uint64_t> went;   // (evicted_key -> the present it went at; evicted_mu)
-    uint64_t gone = 0, back = 0, soon = 0, bytes = 0;
-    void let_go(uint64_t key) {
+    static constexpr int kSpans = 5;
+    static constexpr uint64_t kSpan[kSpans] = {300, 600, 1200, 2400, 3600};   // (presents since it went: 5, 10, 20, 40 and 60 s at 60 fps)
+    std::unordered_map<uint64_t, uint64_t> went;   // (evicted_key -> the present it went at, twice, and 1 more for a release; evicted_mu)
+    uint64_t gone = 0, back = 0, soon = 0, bytes = 0, released = 0, released_back = 0, within[kSpans]{};
+    void let_go(uint64_t key, bool release) {
         if (went.size() > 30000) went.clear();
-        went[key] = frame_no, gone++;
+        went[key] = frame_no << 1 | (release ? 1 : 0), gone++, released += release;
     }
     void made(uint64_t key, uint64_t size) {
         const auto it = went.find(key);
         if (it == went.end()) return;
-        back++, bytes += size, soon += frame_no - it->second < 3600;
+        const uint64_t gap = frame_no - (it->second >> 1);
+        back++, bytes += size, soon += gap < 3600;
+        if (it->second & 1) released_back++;
+        else
+            for (int i = 0; i < kSpans; i++)
+                if (gap < kSpan[i]) { within[i]++; break; }
         went.erase(it);
     }
+    void said() { gone = back = soon = bytes = released = released_back = 0, std::fill(within, within + kSpans, 0); }
 } back_again;
+common_textures::Common common_tex;   // (v1.5.0, evicted_mu)
 bool remade_log_on() {
     static const bool on = getenv("RX_VK_LOG_REMADE") && atoi(getenv("RX_VK_LOG_REMADE")) != 0;
     return on;
@@ -504,6 +517,7 @@ std::unordered_map<uint64_t, uint64_t> taken_by_size;
 uint64_t st_miss[(int)target_pool::Miss::count], st_small_gap_pct, st_pool_trim_cap, st_pool_trim_idle;
 std::atomic<uint64_t> dead_pooled_n{0};   // (render targets' images in the dead queue on their way to the pool)
 uint64_t st_pool_put, st_pool_idle_out;   // (TEST, local, the trace's pool columns: put back; of the destroyed, those gone for idleness)
+uint64_t real_easy_n = 0;    // (PS5, v1.0.5: the presents without any pressure since the pool's last line, real_pressure.h)
 uint8_t pool_pressure = 0;   // 0: normal, 1: pressed (>90%, halve pool), 2: critical (>97%, flush pool)
 bool compact_on() {   // (longshot: the textures in a pool of their own, compacted: compact_step. On unless RX_VK_COMPACT=0)
     static const bool v = vram_compact::enabled(getenv("RX_VK_COMPACT"));
@@ -4741,7 +4755,21 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     di.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &di);
     if (depth) {
-        const VkClearDepthStencilValue z{0.0f, 0};
+        float start = 0.0f;
+#ifdef __PROSPERO__
+        // (v1.5.0: the half-size one at the far plane, new_depth.h. RX_VK_NEW_DEPTH=0: at 0 as before)
+        static const bool far_on = [] { const char* e = getenv("RX_VK_NEW_DEPTH"); return !e || atoi(e) != 0; }();
+        static new_depth::Screens screens;
+        static std::mutex screens_mu;
+        if (far_on) {
+            std::lock_guard lk(screens_mu);
+            start = screens.start(x.width, x.height);
+        }
+        static std::atomic<int64_t> begun{0};
+        if (const int64_t k = start != 0.0f ? ++begun : 0; k == 1 || (k && k % 1000 == 0))
+            logf("vk: the half-size depth begins at the far plane where it is made again (RX_VK_NEW_DEPTH): %lld times so far, %ux%u now", (long long)k, x.width, x.height);
+#endif
+        const VkClearDepthStencilValue z{start, 0};
         vkCmdClearDepthStencilImage(cmd, x.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &b.subresourceRange);
     } else if (!is_bc(x.format) && !is_astc(x.format)) {
         const VkClearColorValue z{};
@@ -4802,6 +4830,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     if (p->guest_size) {
         std::lock_guard lk(evicted_mu);
         back_again.made(evicted_key(p->gpu, p->width, p->height, p->nvn_format), p->guest_size);
+        common_tex.made(evicted_key(p->gpu, p->width, p->height, p->nvn_format));
     }
 #endif
     if (remade_log_on()) {   // (one evicted not long ago, made again)
@@ -5527,7 +5556,13 @@ struct AheadItem {
 };
 texture_ahead::Queue<AheadItem> ahead_queue;
 texture_ahead::Light ahead_light;           // (the console's: since when the screen is a load's)
+texture_ahead::BlackLoad ahead_black;       // (v1.5.0, the render thread's: a black screen behind which the next place is made)
+int64_t ahead_made_n = 0;                   // (the textures the game has made)
 std::unordered_set<uint64_t> ahead_drawn;   // (the signatures of the textures a draw has sampled: this run's and the file's)
+texture_ahead::Misses ahead_misses;         // (v1.0.5, the console's: the ones prepared and never drawn)
+bool ahead_misses_dirty = false;
+uint64_t ahead_this_load = 0;               // (how much was prepared since the screen went dark)
+int64_t ahead_let_go[2] = {}, ahead_skipped = 0;   // (prepared ones let go undrawn, and drawn; and how many were not prepared for having been so)
 bool ahead_loaded = false, ahead_dirty = false;
 std::atomic<int64_t> ahead_allow_ns{0}, ahead_spent_ns{0};   // (this frame's allowance and what the replay has spent of it)
 uint64_t ahead_budget_bytes = 0;                  // (the cache's budget as texture_frame last had it; 0: not known yet, no room)
@@ -5536,6 +5571,7 @@ struct AheadCounts {
 } ahead_n{};
 
 #ifdef __PROSPERO__
+constexpr const char* kUndrawnFile = "trinity_textures_undrawn.bin";
 constexpr const char* kAheadFile = "trinity_textures_seen.bin";   // (the console's list is by what a texture is alone: never read as the other)
 constexpr int64_t kAheadSettleMs = texture_ahead::kConsoleSettleMs;
 #else
@@ -5569,6 +5605,11 @@ void ahead_load() {   // (ahead_mu held)
     const bool ok = texture_ahead::load_drawn(cache_path(kAheadFile).c_str(), &ahead_drawn);
     logf("vk: textures ahead: %zu textures drawn before are known%s (RX_VK_TEX_AHEAD)", ahead_drawn.size(),
          ok ? "" : " (no list yet: this run starts it)");
+#ifdef __PROSPERO__
+    std::unordered_set<uint64_t> undrawn;
+    if (texture_ahead::load_drawn(cache_path(kUndrawnFile).c_str(), &undrawn)) ahead_misses.load(undrawn);
+    logf("vk: textures ahead: %zu of them were prepared for nothing before and are left to their draws", undrawn.size());
+#endif
 }
 /// A first upload a draw asked for: the texture is remembered, for the next time the game makes it
 void ahead_learn(const Texture& tex) {
@@ -5588,11 +5629,24 @@ void ahead_learn(const Texture& tex) {
         ahead_dirty = true, ahead_n.learnt++;
     else
         ahead_n.late++;   // (known, and its first draw came before it was prepared)
+#ifdef __PROSPERO__
+    ahead_misses_dirty |= ahead_misses.wanted(s);
+#endif
 }
+#ifdef __PROSPERO__
+/// (v1.0.5) One prepared is let go: whether a draw ever asked for it
+void ahead_gone_from_cache(const Texture& tex) {
+    if (!tex.ahead_at || !tex.ahead_sig) return;
+    std::lock_guard lk(ahead_mu);
+    const bool drawn = tex.last_frame > tex.ahead_at;
+    ahead_let_go[drawn]++, ahead_misses_dirty |= ahead_misses.gone(tex.ahead_sig, drawn);
+}
+#endif
 }  // namespace
 void texture_ahead_made(const nvn_tex* t) {
     if (!ahead_on() || !t || !ahead_wanted(t->d, t->gpu, t->L.size)) return;
     std::lock_guard lk(ahead_mu);
+    ahead_made_n++;
     ahead_queue.made(t->gpu, ahead_now_ms(), {*t});
 }
 void texture_ahead_gone(const nvn_tex* t) {
@@ -5608,10 +5662,21 @@ void texture_ahead_frame(int64_t draws) {
     ahead_spent_ns = 0;
     std::lock_guard lk(ahead_mu);
     ahead_light.frame(draws, ahead_now_ms());
+    ahead_black.frame(draws, ahead_made_n);
+    if (!ahead_light.since_ms) ahead_this_load = 0;
     ahead_n.stale += ahead_queue.trim(ahead_now_ms());
     static uint64_t frames = 0;
     if (++frames % 300) return;
 #ifdef __PROSPERO__
+    if (ahead_misses_dirty && frames % 3600 == 1800) {
+        ahead_misses_dirty = false;
+        small_file_job([set = ahead_misses.known()] { texture_ahead::save_drawn(cache_path(kUndrawnFile).c_str(), set); });
+    }
+    if (static int64_t told = 0; frames % 3600 == 300 && ahead_let_go[0] + ahead_let_go[1] + ahead_skipped != told) {
+        told = ahead_let_go[0] + ahead_let_go[1] + ahead_skipped;
+        logf("vk: textures ahead: of the prepared ones let go so far %lld were drawn and %lld never; %lld not prepared, as twice for nothing before", (long long)ahead_let_go[1],
+             (long long)ahead_let_go[0], (long long)ahead_skipped);
+    }
     if (ahead_dirty && frames % 3600 == 0) {   // (once a minute at most)
         ahead_dirty = false;
         small_file_job([set = ahead_drawn] {
@@ -5654,11 +5719,12 @@ void texture_ahead_run() {
     while (spent() < ahead_allow_ns) {
         nvn_tex t;
         bool known = false;
+        uint64_t sig = 0;
         {
             std::lock_guard lk(ahead_mu);
             ahead_load();
 #ifdef __PROSPERO__
-            const bool room = texture_ahead::console_room(hos_ps5_direct_room(), ps5_gov_cap() != 0);
+            const bool room = texture_ahead::console_room(hos_ps5_direct_room(), ps5_gov_cap() != 0, ahead_this_load);
 #else
             const bool room = texture_ahead::room(total_bytes, ahead_budget_bytes);
 #endif
@@ -5676,7 +5742,8 @@ void texture_ahead_run() {
                 continue;
             }
 #endif
-            known = ahead_drawn.count(ahead_signature(t.d, t.L, t.gpu)) != 0;
+            sig = ahead_signature(t.d, t.L, t.gpu);
+            known = ahead_drawn.count(sig) != 0;
 #ifdef __PROSPERO__
             if (!known && ++item.looks < texture_ahead::kConsoleLooks) {   // (not written yet, perhaps)
                 ahead_queue.later(t.gpu, now, item);
@@ -5684,13 +5751,17 @@ void texture_ahead_run() {
             }
 #endif
             if (!known) ahead_n.not_drawn_before++;
+#ifdef __PROSPERO__
+            if (known && ahead_misses.skip(sig)) known = false, ahead_skipped++;
+#endif
         }
         if (!known) continue;
         // (as a draw's first use of it would: made, and uploaded from the game's memory, into this recording's uploads)
         const uint64_t bytes0 = total_bytes;
         if (Texture* const made = texture_get(&t, true)) {
-            if (total_bytes > bytes0) made->ahead_at = frame_no;
+            if (total_bytes > bytes0) made->ahead_at = frame_no, made->ahead_sig = sig;
             std::lock_guard lk(ahead_mu);
+            ahead_this_load += total_bytes - std::min(total_bytes, bytes0);
             ahead_n.prepared++, ahead_n.bytes += (int64_t)(total_bytes - std::min(total_bytes, bytes0));
         }
     }
@@ -8557,9 +8628,21 @@ void texture_frame(uint64_t completed) {
     // of the allowance, level 1, the 90% rule's below and the target pool's "halve"; the count past 97% of it, level 2, the
     // pool's "flush". At level 0, a card with room, nothing more happens here than before)
     static mem_account::Arbiter arbiter;
-    const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);
-    pool_pressure = (uint8_t)asked.level;   // (target pool: halve at >90%, flush at >97%)
+    mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);
     compact.pressed = known && vram_compact::pressed(used, allowed);   // (longshot, RX_VK_COMPACT: by the driver's own count)
+#ifdef __PROSPERO__
+    // (v1.0.5) by the console's free memory, not by the allowance alone, which is past from the first place on: real_pressure.h. RX_VK_REAL_PRESSURE=0: by the allowance, as before
+    static const bool real_on = [] { const char* e = getenv("RX_VK_REAL_PRESSURE"); return !e || atoi(e) != 0; }();
+    if (real_on) {
+        static real_pressure::Level real;
+        const uint64_t free_now = hos_ps5_direct_room();
+        const int level = real.of(asked.level, free_now, ps5_gov_fall.load(std::memory_order_relaxed) > evict_slide::kFalling);
+        if (level < asked.level) asked.level = level, asked.want = 0, asked.entered = false;   // (nobody asked to give anything back)
+        compact.pressed = compact.pressed && free_now < real_pressure::kCalm;
+        real_easy_n += level == 0;
+    }
+#endif
+    pool_pressure = (uint8_t)asked.level;   // (target pool: halve at >90%, flush at >97%)
     // (and near the allowance the pools that keep memory only to use it again are asked for it, in their order, before the
     // textures: what they let go of comes off the excess the 90% rule takes from the cache, so a texture the game is using
     // stays while a spare buffer or a pooled image can go in its place. Not off the 97% rule's: there the driver is about to
@@ -8791,6 +8874,11 @@ void texture_frame(uint64_t completed) {
                  (unsigned long long)st_pool_resized, reuse_memory_level(),
                  (unsigned long long)st_pool_stolen, (unsigned long long)pool_n, (unsigned long long)(pool_bytes >> 20),
                  pool_cap() ? (pool_pressure >= 2 ? ", VRAM critical: given back" : pool_pressure == 1 ? ", VRAM short: halved" : "") : " (RX_VK_TARGET_POOL_MB=0)");
+#ifdef __PROSPERO__
+            logf("vk: the console's memory (RX_VK_REAL_PRESSURE): not short in %llu of the last 600 presents, %llu MiB free now", (unsigned long long)std::min<uint64_t>(real_easy_n, 600),
+                 (unsigned long long)(hos_ps5_direct_room() >> 20));
+            real_easy_n = 0;
+#endif
             if (reuse_memory_on()) {
                 using target_pool::Miss;
                 const auto n = [](Miss m) { return (unsigned long long)st_miss[(int)m]; };
@@ -8905,6 +8993,7 @@ void texture_frame(uint64_t completed) {
     // met it there. The game's textures come back from its own memory when it draws them again. RX_VK_AREA_RELEASE=0: off;
     // on by default on the PS5, where memory is short
     bool area_entered = false;   // (v1.0.1: this pass is the one after a new area is entered, not one for want of memory)
+    bool for_load = false;       // (v1.5.0: this one or that of the loading screen before it: what every place draws stays, common_textures.h)
     const uint64_t area_from = [&]() -> uint64_t {
 #ifdef __PROSPERO__
         static const bool on = [] { const char* e = getenv("RX_VK_AREA_RELEASE"); return !e || atoi(e) != 0; }();
@@ -8934,13 +9023,17 @@ void texture_frame(uint64_t completed) {
                 const uint64_t room = hos_ps5_direct_room();
                 if (run_from != seen) seen = run_from, room_at = room;
                 const uint64_t taken = room_at > room ? room_at - room : 0;
+                // (v1.5.0: and half a second into a black screen behind which textures are made, whatever was taken: texture_ahead.h BlackLoad)
                 // (v1.0.1: under 1.75 GB free already once twice the fall is taken, not four times: textures are kept longer in play now, evict_slide.h, and a load may begin with less)
-                if (asked_for != run_from && ((quiet_from && room < line && taken >= fall) || (room < ahead && (!quiet_from || taken >= fall * (room < (1792ull << 20) ? 2 : 4))))) {
+                if (asked_for != run_from && ((quiet_from && room < line && taken >= fall) || (room < ahead && (!quiet_from || ahead_black.on || taken >= fall * (room < (1792ull << 20) ? 2 : 4))))) {
                     asked_for = run_from;
                     logf("vk: a load under way (quiet since frame %llu%s, %llu MiB taken since, %llu MiB free): the area behind let go "
                          "(RX_VK_LOAD_RELEASE_MB, RX_VK_LOAD_ROOM_MB)", (unsigned long long)run_from, quiet_from ? "" : ", the next area's textures are coming in",
                          (unsigned long long)(taken >> 20), (unsigned long long)(room >> 20));
                     load_now = true;   // (at once: not behind the 30 presents between the memory-short releases)
+                    for_load = true;
+                    std::lock_guard lk(evicted_mu);
+                    common_tex.load(frame_no);
                 }
             }
         }
@@ -8962,7 +9055,7 @@ void texture_frame(uint64_t completed) {
 #endif
         const uint64_t at = area_entered_frame();
         if (!on || !at || at == done || frame_no < at + 120) return 0;
-        done = at, area_entered = true;
+        done = at, area_entered = for_load = true;
         logf("vk: an area entered at frame %llu: the textures not used since frame %llu let go (RX_VK_AREA_RELEASE; %llu MB "
              "held)", (unsigned long long)at, (unsigned long long)(at > 60 ? at - 60 : 1), (unsigned long long)(total_bytes >> 20));
         return at > 60 ? at - 60 : 1;
@@ -9142,7 +9235,10 @@ void texture_frame(uint64_t completed) {
             }();
             (void)caps;
             const uint64_t room = hos_ps5_direct_room(), lo = ps5_tex_reserve();
-            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, far_top),
+            // (v1.0.4) from 10 s at 1.5 GB to 30 s at 2 GB, and 10 s at the most while memory is being taken fast. RX_VK_EVICT_MID_PRESENTS=300: 10 s up to 2 GB, as before
+            static const uint64_t mid_top = getenv("RX_VK_EVICT_MID_PRESENTS") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_EVICT_MID_PRESENTS"))) : 900;
+            const bool falling = ps5_gov_fall.load(std::memory_order_relaxed) > evict_slide::kFalling;
+            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, mid_top, far_top, falling),
                                                                     evict_slide::rate_scale(slide_rate.per_s)));
             slide_cap = room > lo;
             if (!slide_told_at || frame_no - slide_told_at >= 600) {
@@ -9150,9 +9246,12 @@ void texture_frame(uint64_t completed) {
                 logf("vk: over the budget, textures kept until unused for %llu presents (%llu MiB free, %.0f presents a second; "
                      "RX_VK_EVICT_SLIDE)", (unsigned long long)slide_unused, (unsigned long long)(room >> 20), slide_rate.per_s);
                 std::lock_guard lk(evicted_mu);
-                logf("vk: textures let go since the last such line: %llu; %llu made again (%llu MB), %llu of them within a minute", (unsigned long long)back_again.gone,
-                     (unsigned long long)back_again.back, (unsigned long long)(back_again.bytes >> 20), (unsigned long long)back_again.soon);
-                back_again.gone = back_again.back = back_again.soon = back_again.bytes = 0;
+                const auto& b = back_again;
+                logf("vk: textures let go since the last such line: %llu; %llu made again (%llu MB), %llu of them within a minute; for a load, an area or want of memory %llu, %llu of those made again; "
+                     "the others came back within 5 s %llu, 10 s %llu, 20 s %llu, 40 s %llu, 60 s %llu", (unsigned long long)b.gone, (unsigned long long)b.back, (unsigned long long)(b.bytes >> 20),
+                     (unsigned long long)b.soon, (unsigned long long)b.released, (unsigned long long)b.released_back, (unsigned long long)b.within[0], (unsigned long long)b.within[1],
+                     (unsigned long long)b.within[2], (unsigned long long)b.within[3], (unsigned long long)b.within[4]);
+                back_again.said();
             }
         }
     }
@@ -9192,6 +9291,13 @@ void texture_frame(uint64_t completed) {
         evict.push_back({left_behind, false, false, false});
         pending_bytes += left_behind->bytes + left_behind->pad;
     }
+    uint64_t common_most = 0;
+#ifdef __PROSPERO__
+    if (for_load && !fast) {
+        static const uint64_t most = (uint64_t)(getenv("RX_VK_COMMON_MB") ? std::max(0, atoi(getenv("RX_VK_COMMON_MB"))) : (int)(common_textures::kMost >> 20)) << 20;
+        common_most = hos_ps5_direct_room() >= (900ull << 20) ? most : 0;
+    }
+#endif
     for (auto& [last, tex] : order) {
         if (tex == left_behind) continue;
         // (total_bytes can have drifted below the textures' sum (destroy_later clamps it): the chosen ones' bytes past it mean the
@@ -9203,6 +9309,11 @@ void texture_frame(uint64_t completed) {
         if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
         if (area_entered && !shifted && texture_ahead::kept_for_a_turn(tex->ahead_at, frame_no)) continue;   // (v1.0.1: prepared in the load just behind, not looked at yet)
         if (tex->last_value > completed || tex->retiring) continue;
+        // (v1.5.0: what every place draws stays over a load, while there is room: common_textures.h. RX_VK_COMMON_MB=0: goes, as before)
+        if (common_most && !shifted && !tex->gpu_written && tex->uploaded && !tex->released) {
+            std::lock_guard lk(evicted_mu);
+            if (common_tex.keep(evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format), tex->bytes + tex->pad, tex->layers, last, common_most)) continue;
+        }
         // (nor what the GPU wrote and the game still has: the image is its only copy, and one made again over that
         // storage started empty or from stale memory: a sky or course texture drawn once, garbage from then on)
         // (one unused for 3600 presents (a minute) goes: a course left behind; the game draws it again when it comes
@@ -9277,6 +9388,13 @@ void texture_frame(uint64_t completed) {
         pending_bytes += tex->bytes + tex->pad;
         if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;
     }
+#ifdef __PROSPERO__
+    if (common_most && !area_entered) {
+        std::lock_guard lk(evicted_mu);
+        logf("vk: a load: %zu textures (%llu MB) that every place draws stay (RX_VK_COMMON_MB); %zu learnt so far", common_tex.kept(), (unsigned long long)(common_tex.kept_bytes() >> 20),
+             common_tex.known());
+    }
+#endif
     {   // (longshot) nor one whose storage another image was drawn into after its own last drawing (evict_reason.h's
         // write_back_stale): its write-back puts old texels over memory that is the other image's now, and marks those pages
         // written. OoT draws its HUD's labels inside the storage of a 1920 x 1080 target it has stopped using; that target's
@@ -9454,7 +9572,9 @@ void texture_frame(uint64_t completed) {
 #ifdef __PROSPERO__
         if (!tex->gpu_written && tex->uploaded) {
             std::lock_guard lk(evicted_mu);
-            back_again.let_go(evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format));
+            back_again.let_go(evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format), area_from != 0);
+            if (for_load && !area_entered) common_tex.gone(evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format));
+            ahead_gone_from_cache(*tex);
         }
 #endif
         if (remade_log_on()) {
@@ -9611,6 +9731,12 @@ void moved_notes(const nvn_tex* t, uint64_t from) {
         std::lock_guard lk(from_memory_mu);   // (released, and its storage the game's own: made again it is uploaded from there)
         if (auto node = evicted_from_memory.extract(was)) evicted_from_memory[to] = node.mapped();
     }
+#ifdef __PROSPERO__
+    {
+        std::lock_guard lk(evicted_mu);
+        common_tex.moved(was, to);
+    }
+#endif
     std::lock_guard lk(restored_mu);
     for (std::unordered_set<uint64_t>* set : {&carried_keys, &carried_whole, &restored_keys})
         if (set->erase(was)) set->insert(to);

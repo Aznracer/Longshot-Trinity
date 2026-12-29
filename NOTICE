@@ -27,6 +27,14 @@ What Longshot Trinity added
     Longshot's #4220 by Veix and HumanBean, whose idea and rules it follows
   - render conditions evaluated on the GPU (gpu/vk/host_shaders/cond_eval.comp)
   - the queue between the title and klog (host/ps5/klog_queue.c), after Grapnel Shot Next
+  - HD rumble on the DualSense (host/ps5/pad_haptics.h, platform.c): that the console's vibration port is sceAudioOut's type 10, and the pad's mode for it, is
+    after PS5_RetroArch and ProsperoEden (GPL-3.0); the sound played is Trinity's own
+  - where a new depth picture begins (gpu/vk/new_depth.h): after Longshot Oberon's sky fix by rimidalv333 (GPL-3.0)
+  - the lock of the sounds' stop queue (game/oot_sites.c, host/nn_os_sync.c), a recording's copy kept while it is read (host/nvn_native.c), and the note controls with the frogs and the
+    red-hatted scarecrow: after PC Longshot's #3474, #4051, #4280 and #4749 by llun
+  - the movies' pictures decoded ahead (host/nn_video.c): Longshot Oberon 3.3.0's VAHEAD1 by rimidalv333 (GPL-3.0), brought to this tree
+  - the menu's Chinese, Japanese and Korean letters (third_party/fonts/noto-sans-cjk-menu): Noto Sans CJK (SIL Open Font License 1.1), cut to the menu's own letters, after Longshot Oberon
+  - the even parts of a picture without bands in HDR (gpu/vk/shaders/fg_scale.comp, debanded)
   - the game's file on a USB drive (host/ps5/game_on_drive.h): where drives are mounted is after Grapnel Shot Next and PS5_Mariachii
   - the title heap's patch (ps5/sdk-patches) and the driver's patches (ps5/mesa-patches), each naming its sources
   - the settings (ps5/settings), the play profile (ps5/profile), and the ports of PC Longshot's changes to the PS5 that the

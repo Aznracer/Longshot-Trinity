@@ -378,6 +378,14 @@ static int vib_rh_for(int kind) {
     if (vib_force == VIB_FORCE_HD || vib_force == VIB_FORCE_MOTORS || kind == VIB_PAD_OTHER) return 0;
     return rh_load();
 }
+#ifdef __PROSPERO__   /* (Longshot Trinity v1.5.0: host/ps5/hos_sdl_ps5.c) */
+int hos_ps5_haptics_wanted(void);
+int hos_ps5_haptics_open(void);
+int hos_ps5_haptics_alive(void);
+void hos_ps5_haptics_close(void);
+void hos_ps5_haptics_push(int side, const float value[4]);
+void hos_ps5_haptics_tick(int test, float gain);
+#endif
 /* what played pad i lets go of it, and its motors are stopped (whatever plays next sends what is playing) */
 static void vib_leave(int i, int64_t now) {
     (void)now;
@@ -402,6 +410,9 @@ static void vib_leave(int i, int64_t now) {
         }
         break;
     case VIB_RH_STEAM: rh_steam_close(); break;
+#ifdef __PROSPERO__
+    case VIB_PS5: hos_ps5_haptics_close(); break;
+#endif
     default: break;
     }
     if (pads[i].vib >= 0) hos_sdl_pad_rumble(gc, 0, 0, 0);
@@ -425,6 +436,12 @@ static void vib_choose(int i, int mode, int64_t now) {
         vib_leave(i, now);
         pads[i].vib_failed = VIB_RH_STEAM, pads[i].vib_retry_ns = now + 30000000000LL;
     }
+#ifdef __PROSPERO__
+    if (pads[i].vib == VIB_PS5 && !hos_ps5_haptics_alive()) {
+        vib_leave(i, now);
+        pads[i].vib_failed = VIB_PS5, pads[i].vib_retry_ns = now + 30000000000LL;
+    }
+#endif
     const int hd = !pads[i].virtual_pad && !pads[i].steam &&
                    pads[i].hd_kind != HD_RUMBLE_NONE && pads[i].hd != HD_RUMBLE_OFF;
     int eligible = 1;
@@ -451,6 +468,9 @@ static void vib_choose(int i, int mode, int64_t now) {
         ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
     }
     int want = vibration_pick(mode, vib_force, kind, pads[i].wireless, hd, rh, ds_usb, ds_hid);
+#ifdef __PROSPERO__   /* (Auto on the console: the voice coils) */
+    if (mode == VIB_MODE_AUTO && vib_force != VIB_FORCE_MOTORS && hos_ps5_haptics_wanted()) want = VIB_PS5;
+#endif
     if (want == pads[i].vib_failed && now < pads[i].vib_retry_ns) want = VIB_MOTORS;   /* (it would not open: not yet) */
     if (want == pads[i].vib) return;
     vib_leave(i, now);
@@ -460,8 +480,11 @@ static void vib_choose(int i, int mode, int64_t now) {
     else if (want == VIB_RH_STEAM) ok = rh_steam_open(gc, hos_sdl_pad_path(gc), pads[i].product == VIB_STEAM_CABLE);
     else if (want == VIB_RH_XBOX || want == VIB_RH_SWITCH)
         ok = rh_pad_open(gc, want, pads[i].wireless == 1, pads[i].hd_kind == HD_RUMBLE_PRO);
+#ifdef __PROSPERO__
+    else if (want == VIB_PS5) ok = hos_ps5_haptics_open();
+#endif
     if (!ok) {
-        pads[i].vib_failed = (int8_t)want, pads[i].vib_retry_ns = now + 5000000000LL;
+        pads[i].vib_failed = (int8_t)want, pads[i].vib_retry_ns = now + (want == VIB_PS5 ? 30000000000LL : 5000000000LL);
         want = VIB_MOTORS;
     }
     if (want != VIB_MOTORS || pads[i].vib_kind != VIB_PAD_OTHER)
@@ -470,6 +493,7 @@ static void vib_choose(int i, int mode, int64_t now) {
                 want == VIB_RH_DS_USB ? "fine haptics on its cable (RenHDrum)" :
                 want == VIB_RH_DS_BT ? "fine haptics over Bluetooth (RenHDrum)" :
                 want == VIB_RH_XBOX ? "four motors (RenHDrum)" :
+                want == VIB_PS5 ? "HD rumble on its voice coils" :
                 want == VIB_RH_STEAM ? "its grips (RenHDrum, experimental)" : "HD rumble (RenHDrum)");
     pads[i].vib = (int8_t)want;
 }
@@ -783,6 +807,12 @@ static void pads_poll(void) {
                 continue;
             }
             if (pads[i].vib == VIB_RH_STEAM) continue;   /* (its own thread plays) */
+#ifdef __PROSPERO__
+            if (pads[i].vib == VIB_PS5) {   /* (its own thread plays, host/ps5/platform.c: the strength and the test are told) */
+                hos_ps5_haptics_tick(testing, vibration_gain(strength));
+                continue;
+            }
+#endif
             if (pads[i].vib == VIB_RH_XBOX) {
                 four_poll(i, now);
                 continue;
@@ -808,6 +838,9 @@ static void pads_poll(void) {
                 const int k = pads[status_pad].vib_kind;
                 st = vibration_status(k, vibration_say(pads[status_pad].vib, k, pads[status_pad].wireless, vib_rh_for(k),
                                                        mode));
+#ifdef __PROSPERO__   /* (the reasons for the motors are a PC's) */
+                if (pads[status_pad].vib == VIB_MOTORS) st = vibration_status(k, VIB_SAY_MOTORS);
+#endif
             }
             rx_option_set(HOS_OPT_VIBRATION_STATUS, st);
         }
@@ -937,6 +970,9 @@ void hos_sdl_rumble_hd(int side, const float value[4]) {
     AcquireSRWLockExclusive(&hd_lock);
     memcpy(hd_values[side & 1], value, sizeof hd_values[0]);
     ReleaseSRWLockExclusive(&hd_lock);
+#ifdef __PROSPERO__   /* (each value as it comes: the poll would miss some) */
+    hos_ps5_haptics_push(side & 1, value);
+#endif
 }
 
 /* Give a poll already in progress time to finish before releasing its SDL objects. */

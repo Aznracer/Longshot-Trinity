@@ -37,6 +37,7 @@ struct State {
     // (the copy in `opaque`: the target it is of, and when)
     Texture* scene = nullptr;
     uint32_t level = 0, layer = 0, width = 0, height = 0;
+    uint32_t scene_id = 0;    // (scene->id when copied: whether that one is gone, texture_still_resolved)
     uint64_t scene_gen = 0;   // (texture_destroy_generation when copied: a target destroyed since is not read)
     uint64_t frame = 0;       // (texture_frame_no when copied)
     bool copied = false;      // (and not yet made into a mask)
@@ -235,7 +236,7 @@ bool copy_scene(VkCommandBuffer cmd, Texture* color, uint32_t level, uint32_t la
     r.extent = {width, height, 1};
     vkCmdCopyImage(cmd, color->image, VK_IMAGE_LAYOUT_GENERAL, s.opaque.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     s.scene = color, s.level = level, s.layer = layer, s.width = width, s.height = height;
-    s.scene_gen = texture_destroy_generation(), s.frame = texture_frame_no(), s.copied = true;
+    s.scene_id = s.scene ? s.scene->id : 0, s.scene_gen = texture_destroy_generation(), s.frame = texture_frame_no(), s.copied = true;
     return true;
 }
 
@@ -249,7 +250,7 @@ bool mask(VkCommandBuffer cmd, uint32_t width, uint32_t height, uint32_t image_w
     s.copied = false;   // (each frame's own copy)
     if (!copied || texture_frame_no() - s.frame > 1) return false;   // (nothing transparent this frame: no mask, no reason)
     if (!color || !width || !height || image_width < width || image_height < height) return fail("no colour input");
-    if (s.scene_gen != texture_destroy_generation()) return fail("the scene's target may be gone");
+    if (!texture_still_resolved(s.scene_id, s.scene_gen, texture_destroy_generation())) return fail("the scene's target may be gone");
     if (s.width != width || s.height != height) return fail("the copy is not the upscaler's input's size");
     if (!make_pipeline()) return fail("its pipeline was not made");
     const VkImageView now = scene_view(s.scene, s.level, s.layer);

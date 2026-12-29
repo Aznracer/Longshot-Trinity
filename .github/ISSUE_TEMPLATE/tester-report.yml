@@ -1,82 +1,74 @@
-name: "PS5 Hardware Test Report (Fat / Slim / Pro)"
-description: "Share stability results, FPS feedback, and crash_trace.txt telemetry from your PS5 console"
-title: "[PS5 Test] <Console Model> - <Area / Summary>"
+name: "PS5 test report (PS5, Slim or Pro)"
+description: "How Trinity runs on your console, or what goes wrong"
+title: "[PS5 Test] <Console> - <Area / Summary>"
 labels: ["tester-report"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for testing **Longshot Trinity (`PPSA99198`)**!
-        Please fill in the details below so we can validate stability across **PS5 Fat, PS5 Slim, and PS5 Pro**.
+        Thank you for testing **Longshot Trinity**! This page is public: please leave out e-mail addresses and anything else that is private. Answers come here, in the issue.
 
   - type: dropdown
     id: console_model
     attributes:
-      label: "PS5 Console Model"
-      description: "Which PS5 hardware model did you test on?"
+      label: "Console"
       options:
-        - "PS5 Fat (Base 12 GB)"
-        - "PS5 Slim (Base 12 GB)"
-        - "PS5 Pro (Expanded Memory)"
+        - "PS5"
+        - "PS5 Slim"
+        - "PS5 Pro"
     validations:
       required: true
 
-  - type: dropdown
-    id: builder_profile
+  - type: input
+    id: firmware
     attributes:
-      label: "Builder Console Profile Used"
-      description: "Which profile did you select in Longshot Trinity Builder?"
-      options:
-        - "PS5 / PS5 Slim (base - 512 texel limit)"
-        - "PS5 Pro (pro - 1024 texel limit)"
+      label: "System software"
+      placeholder: "e.g. 13.60"
     validations:
       required: true
 
   - type: input
     id: build_version
     attributes:
-      label: "Release / Build Version"
-      placeholder: "e.g., v0.3.2-plus"
-      value: "v0.3.2-plus"
+      label: "Trinity version"
+      description: "The menu shows it at the top right."
+      placeholder: "e.g. v1.5.0"
     validations:
       required: true
 
   - type: dropdown
-    id: graphics_setup
+    id: preset
     attributes:
-      label: "Output Resolution & Upscaler"
+      label: "Quality preset (in the game's menu, Graphics)"
       options:
-        - "1920x1080 + AMD FSR 3.1"
-        - "1920x1080 + AMD FSR 4.1.2 (Lite)"
-        - "1280x720 + AMD FSR 3.1"
-        - "1280x720 + AMD FSR 4.1.2 (Lite)"
-        - "2560x1440 / 3840x2160 (PS5 Pro)"
-        - "Other (specify in notes)"
+        - "PS5 Pro (as shipped)"
+        - "PS5"
+        - "1080p, more detail"
+        - "4K TV, sharper"
+        - "Custom (say below what you set)"
     validations:
       required: true
 
   - type: textarea
     id: areas_tested
     attributes:
-      label: "Areas / Dungeons Tested & Behavior"
-      description: "List the areas visited, zone transitions made, approximate FPS, and whether any freeze or MEMORY_FLOOR_EXIT occurred."
+      label: "What happens, and where"
+      description: "The place in the game, the frame rate, and whether it always happens or only at times. If it ran before: what has changed since? A photo or a video helps for anything you can see."
       placeholder: |
-        - Areas visited: Kokiri Forest, Hyrule Field, Kakariko Village, Forest Temple...
-        - Zone transitions: ~10 transitions without issues
-        - Notes: Smooth gameplay, no GPU freezes
+        - Hyrule Field at night, riding: 60 fps, down to 52 near the castle
+        - After a warp to Kakariko: a freeze of a second, each time
     validations:
       required: true
 
   - type: textarea
-    id: crash_trace
+    id: settings
     attributes:
-      label: "crash_trace.txt Log (/data/homebrew/PPSA99198/logs/crash_trace.txt)"
-      description: "Paste the contents of logs/crash_trace.txt (or drag & drop the file here). Leave blank if the file is empty."
-      render: text
+      label: "Settings you changed (optional)"
+      description: "In the menu (HDR, Frame generation, Resolution...) or in longshot_env.txt."
 
   - type: textarea
-    id: env_overrides
+    id: trace
     attributes:
-      label: "Custom longshot_env.txt Changes (Optional)"
-      description: "If you modified any variables in longshot_env.txt (e.g., RX_VK_TEX_MAX_DIM), paste them here."
-      render: ini
+      label: "longshot_trace.txt, if the game closed or stood still (optional)"
+      description: "On the console: /data/homebrew/PPSA99198/longshot_trace.txt. It has a few lines a start, and stays after a crash. For more, a klog: `nc YOUR.PS5.IP 3232 > klog.txt` on a computer before you start the game, then drag klog.txt in here."
+      render: text

@@ -107,7 +107,7 @@ def check_source(mt):
             fail.append(name + ": the accountant's figures (account.) are read outside its sample and its report functions")
     # (the arbiter: one look a pass at the lines the 90% rule and the target pool read before; the pools asked only past them,
     # before the textures' rules; what they gave taken off the 90% rule's excess, and off nothing else)
-    look = "const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);"
+    look = "mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);"
     asking = "const uint64_t given_back = asked.level ? account_ask(asked, used, allowed) : 0;"
     for needle in (look, asking, "pool_pressure = (uint8_t)asked.level;", "if (known && pressure > allowed / 10 * 9) {",
                    "if (const uint64_t left = over - std::min(over, given_back)) {"):

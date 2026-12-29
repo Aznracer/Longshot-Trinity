@@ -33,6 +33,10 @@
 // (builder/crates/build-compile/src/generated: the bundled fonts)
 extern const unsigned longshot_font_body_size, longshot_font_strong_size, longshot_font_heading_size;
 extern const unsigned char longshot_font_body[], longshot_font_strong[], longshot_font_heading[];
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: the menu's own letters of these four, third_party/fonts/noto-sans-cjk-menu)
+extern const unsigned longshot_font_ja_size, longshot_font_ko_size, longshot_font_zh_hans_size, longshot_font_zh_hant_size;
+extern const unsigned char longshot_font_ja[], longshot_font_ko[], longshot_font_zh_hans[], longshot_font_zh_hant[];
+#endif
 
 namespace mkwvk::ui {
 namespace {
@@ -189,6 +193,12 @@ void script_fonts(const char* lang) {
     for (const auto& f : kScriptFonts) {
         if (strcmp(f.lang, key)) continue;
         std::string merged;
+#ifdef __PROSPERO__   // (first, so that a word's letters are all of one design: the game's own font has only those of its texts, and no Japanese one is taken. A player's report, December 28, 2026)
+        const struct { const char* lang; const unsigned char* data; unsigned size; } own[] = {{"ja", longshot_font_ja, longshot_font_ja_size}, {"ko", longshot_font_ko, longshot_font_ko_size},
+            {"zh-Hans", longshot_font_zh_hans, longshot_font_zh_hans_size}, {"zh-Hant", longshot_font_zh_hant, longshot_font_zh_hant_size}};
+        for (const auto& o : own)
+            if (!strcmp(o.lang, key)) merged = "Noto Sans, the menu's letters", merge(std::vector<unsigned char>(o.data, o.data + o.size), merged.c_str());
+#endif
         static game_font::Reader reader;
         static bool opened = false, open = false;
         if (!opened) opened = true, open = open_game_files(reader);
@@ -316,8 +326,10 @@ ImU32 hdr10_of(ImU32 c, float white) {
     return (c & IM_COL32_A_MASK) | code(0.6274f * r + 0.3293f * g + 0.0433f * b) << IM_COL32_R_SHIFT |
            code(0.0691f * r + 0.9195f * g + 0.0114f * b) << IM_COL32_G_SHIFT | code(0.0164f * r + 0.0880f * g + 0.8956f * b) << IM_COL32_B_SHIFT;
 }
+/// The overlays' white with HDR on, in nits: the HDR menu brightness row's share of the paper white
+float overlay_white() { return (float)std::clamp(opts.hdr_white, 80, 400) * (float)std::clamp(opts.hdr_overlay, 40, 100) / 100.0f; }
 void hdr10(ImDrawData* dd) {
-    const float white = (float)std::clamp(opts.hdr_white, 80, 400);
+    const float white = overlay_white();
     for (ImDrawList* list : dd->CmdLists)
         for (ImDrawVert& v : list->VtxBuffer) v.col = hdr10_of(v.col, white);
 }
@@ -339,7 +351,7 @@ void pixels(ImTextureData* tex, int x, int y, int w, int h, unsigned char* dst) 
     for (int row = 0; row < h; row++) {
         const unsigned char* src = (const unsigned char*)tex->GetPixelsAt(x, y + row);
         if (tex->Format == ImTextureFormat_RGBA32 && dev.hdr && tex != ImGui::GetIO().Fonts->TexData) {   // (the logo, as HDR10 shows it)
-            const float white = (float)std::clamp(opts.hdr_white, 80, 400);
+            const float white = overlay_white();
             for (int i = 0; i < w; i++) {
                 ImU32 c;
                 memcpy(&c, src + i * 4, 4);

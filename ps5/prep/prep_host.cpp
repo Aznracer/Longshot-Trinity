@@ -85,6 +85,7 @@ void hos_ps5_klog_now(const char* fmt, ...) {
     va_end(a);
     std::fputc('\n', stderr);
 }
+int platform_is_pro(void) { return -1; }   // (host/ps5/platform.c: the menu asks for its first settings; no menu here)
 void hos_ps5_restart(const char* why) {
     std::fprintf(stderr, "[prep] the title would start again here (%s): the preparation is done\n", why ? why : "");
     std::fflush(stdout);
@@ -128,11 +129,13 @@ int32_t sceKernelAvailableFlexibleMemorySize(size_t* available) { return *availa
 int hos_ps5_commit_now(void*, size_t) { return 1; }
 void hos_ps5_gpu_unpin(void*, size_t) {}
 int hos_ps5_unit_untouched(uintptr_t) { return 0; }   // (every page here has its memory)
+void hos_ps5_fatal_note(const char*) {}   // (replay_fatal has said why on standard error, which is no pipe here)
 int hos_ps5_raise_thread(int) { return 0; }
 void hos_ps5_frame_draws(int) {}
 void hos_ps5_tls_pin(size_t) {}   // (this system finds a thread's variables by itself)
 int hos_ps5_render_core(int, int*) { return 0; }   // (no thread of play here to give a core of its own)
-int hos_ps5_layout(uint64_t, uint64_t, uint64_t, uint64_t, int* refused) {   // (nor threads to deal the cores out to)
+int64_t hos_zstd_busy_ns(void) { return 0; }
+int hos_ps5_layout(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, int* refused) {   // (nor threads to deal the cores out to)
     *refused = 0;
     return 0;
 }
@@ -148,4 +151,6 @@ extern const unsigned char longshot_font_heading[1] = {0};
 extern const unsigned longshot_font_body_size = 0;
 extern const unsigned longshot_font_strong_size = 0;
 extern const unsigned longshot_font_heading_size = 0;
+extern const unsigned char longshot_font_ja[1] = {0}, longshot_font_ko[1] = {0}, longshot_font_zh_hans[1] = {0}, longshot_font_zh_hant[1] = {0};
+extern const unsigned longshot_font_ja_size = 0, longshot_font_ko_size = 0, longshot_font_zh_hans_size = 0, longshot_font_zh_hant_size = 0;
 }

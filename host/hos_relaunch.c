@@ -222,6 +222,12 @@ void hos_window_closed_exit(void) {
     const int again = relaunch_asked != 0;
     hos_log(again ? "display: window closed for a restart (the Insert menu's Restart now)" : "display: window closed, exiting");
     hos_close_finish();
+#ifdef __PROSPERO__
+    if (again) {   /* (Longshot Trinity v1.5.0: through the console's shell. relaunch() looks for /proc, which is not there: the game only closed) */
+        void hos_ps5_restart(const char *why);
+        hos_ps5_restart("the menu's Restart Now");
+    }
+#endif
     if (again) relaunch();
     ExitProcess(0);
 }

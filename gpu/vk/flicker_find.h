@@ -50,4 +50,52 @@ inline Found black(const uint8_t* a, const uint8_t* b, const uint8_t* c, uint32_
     f.before = (uint32_t)(sa / f.cells), f.now = (uint32_t)(sb / f.cells), f.after = (uint32_t)(sc / f.cells);
     return f;
 }
+
+/// (Longshot Trinity v1.5.0) The faint one: the fog in the graveyard, a little lighter or darker for one frame. By the mean brightness of kZw x kZh parts of the picture, in sixteenths of
+/// a level: a part whose frame lies outside the two around it by kFaint or more, those two no further apart than that, nor than eight levels (a cut). Three such parts next to each other, all the same way.
+/// (No further than a third of it at first: as the camera turns, when the player sees it, every part changes from frame to frame, and none was found)
+constexpr uint32_t kZw = 20, kZh = 12;
+constexpr int kFaint = 32;   // (two levels of 255)
+struct Means { int at[kZw * kZh]; };
+inline Means means(const uint8_t* rgba) {
+    Means m;
+    for (uint32_t zy = 0; zy < kZh; zy++)
+        for (uint32_t zx = 0; zx < kZw; zx++) {
+            uint32_t sum = 0, n = 0;
+            for (uint32_t y = zy * kCh / kZh; y < (zy + 1) * kCh / kZh; y++)
+                for (uint32_t x = zx * kCw / kZw; x < (zx + 1) * kCw / kZw; x++) sum += bright(rgba, x, y), n++;
+            m.at[zy * kZw + zx] = (int)(sum * 16 / n);
+        }
+    return m;
+}
+inline Found faint(const Means& a, const Means& b, const Means& c) {
+    int way[kZw * kZh];
+    for (uint32_t i = 0; i < kZw * kZh; i++) {
+        const int low = std::min(a.at[i], c.at[i]), high = std::max(a.at[i], c.at[i]);
+        const int off = b.at[i] > high ? b.at[i] - high : b.at[i] < low ? b.at[i] - low : 0;
+        way[i] = std::abs(off) >= kFaint && high - low <= std::min(std::abs(off), 8 * 16) ? (off > 0 ? 1 : -1) : 0;
+    }
+    Found f;
+    uint32_t x0 = kZw, y0 = kZh, x1 = 0, y1 = 0;
+    int64_t sa = 0, sb = 0, sc = 0;
+    for (uint32_t y = 0; y < kZh; y++)
+        for (uint32_t x = 0; x < kZw; x++) {
+            const uint32_t i = y * kZw + x;
+            if (!way[i]) continue;
+            int n = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    const int px = (int)x + dx, py = (int)y + dy;
+                    n += px >= 0 && py >= 0 && px < (int)kZw && py < (int)kZh && way[py * (int)kZw + px] == way[i];
+                }
+            if (n < 3) continue;
+            f.cells++;
+            x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+            sa += a.at[i], sb += b.at[i], sc += c.at[i];
+        }
+    if (f.cells < 3) return Found{};
+    f.x0 = x0 * 100 / kZw, f.x1 = (x1 + 1) * 100 / kZw, f.y0 = y0 * 100 / kZh, f.y1 = (y1 + 1) * 100 / kZh;
+    f.before = (uint32_t)(sa * 10 / 16 / f.cells), f.now = (uint32_t)(sb * 10 / 16 / f.cells), f.after = (uint32_t)(sc * 10 / 16 / f.cells);   // (tenths of a level)
+    return f;
+}
 }  // namespace flicker_find

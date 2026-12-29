@@ -7,6 +7,7 @@
 #include "menu_module.h"
 
 #include "menu/preset.h"
+#include "menu/preset_ps5.h"   // (Longshot Trinity v1.5.0: the console's presets, in place of the PC's)
 
 #ifndef MENU_LAYOUT_ONLY
 #include "upscaler_rows.h"   // (snap_render: a preset's Render resolution on the upscaler's steps)
@@ -87,10 +88,21 @@ void apply_auto() {
 
 namespace {
 const char* tx_preset(int v) {
+#ifdef __PROSPERO__   // (menu/preset_ps5.h)
+    if (const ps5_preset::Rows* const p = ps5_preset::rows_of(v)) return p->name;
+    return v == kAutoPreset ? "Auto (this console)" : "Custom";
+#endif
     static const char* t[] = {"Custom", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB)", "Ultra (16GB+)",
                               "Auto (this PC)"};
     return t[std::min(std::max(v, 0), 6)];
 }
+#ifdef __PROSPERO__
+const char* hn_preset(int v, int variant) {
+    const ps5_preset::Rows* const p = ps5_preset::rows_of(v);
+    if (variant > 0) return nullptr;
+    return p ? p->hint : v == kAutoPreset ? "Chosen from the console's memory and screen." : "Each row as you set it. Changing most rows yourself comes back to Custom.";
+}
+#else
 MODULE_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself comes back to Custom.",
              "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
              "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
@@ -99,6 +111,7 @@ MODULE_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself 
              "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
              "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's "
              "\"Auto (this PC)\" line says why.")
+#endif
 } // namespace
 
 MENU_MODULE(preset) {

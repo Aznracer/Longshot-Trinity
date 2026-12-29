@@ -18,11 +18,12 @@ def main():
     assert now == (1 if row.group(1) else 0), "%s is %s, and host/test_build.h says %d" % (version, "a test" if row.group(1) else "a release", now)
     for path, what, also in (("gpu/vk/gpu_units.h", 'env_on_or("RX_VK_UNITS_TEST", normal)', " && TRINITY_TEST_UNITS"), ("gpu/vk/vk_gprof.cpp", 'env_on_or("RX_VK_PASS_TIMING_SELF", normal)', " && TRINITY_TEST_LOOKS"),
                              ("host/hos_thread.c", 'env_on_or("HOS_STAND_WATCH", normal)', ""), ("gpu/vk/vk_draw.cpp", 'env_on_or("RX_VK_NETWORK_TRIAL", normal)', " && TRINITY_TEST_NETWORK"),
-                             ("gpu/vk/end_times.h", 'env_on_or("RX_VK_END_TIMES", normal)', " && TRINITY_TEST_ENDS")):
+                             ("gpu/vk/end_times.h", 'env_on_or("RX_VK_END_TIMES", normal)', " && TRINITY_TEST_ENDS"),
+                             ("gpu/vk/vk_flicker.cpp", 'env_on_or("RX_VK_FLICKER_LOG", normal)', " && TRINITY_TEST_FLICKER")):
         text = read(path)
         at = text.index(what)
         assert re.search(r"(?:constexpr|const) int normal = TRINITY_TEST_BUILD%s;\n#else\n\s*(?:constexpr|const) int normal = 0;" % also, text[max(0, at - 400):at]), "%s: %s" % (path, what)
-    for name in ("LOOKS", "SAMPLES", "UNITS", "ENDS", "NETWORK"):
+    for name in ("LOOKS", "SAMPLES", "UNITS", "ENDS", "NETWORK", "FLICKER"):
         assert re.search(r"^#define TRINITY_TEST_%s \d$" % name, read("host/test_build.h"), re.M), name
     assert 'getenv("HOS_PS5_SAMPLE")' in read("host/ps5/win32_ps5.c") and 'e = TRINITY_TEST_BUILD && TRINITY_TEST_SAMPLES ? "self,30,3700" : "";' in read("host/ps5/win32_ps5.c")
     print("PASS: %s is a %s, and measures itself%s" % (version, "test build" if now else "release", "" if now else " not at all"))

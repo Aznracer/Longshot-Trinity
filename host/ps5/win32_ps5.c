@@ -30,6 +30,7 @@
 
 #include "win32_ps5.h"
 #include "zero_first.h"
+#include "touch_ahead.h"   /* (v1.0.5: a first touch right behind the last takes more) */
 
 #undef dlopen
 #undef dlsym
@@ -762,6 +763,12 @@ uintptr_t hos_ps5_exe_base(void) {
    writes into. HOS_PS5_REMOTE=1 or 0 (longshot_env.txt) says so without asking. Asked once, at the start: a session joined or
    left later changes nothing until the next start ---- */
 int sceSystemServiceGetRemoteplayStatus(void *a, void *b);
+int hos_ps5_remote_play_now(void) {   /* (v1.5.0: asked again in play, without a line each time: host/ps5/platform.c haptics_wanted) */
+    const char *e = getenv("HOS_PS5_REMOTE");
+    if (e && *e) return e[0] == '1' || e[0] == 'y' || e[0] == 'Y' || !strcasecmp(e, "on") || !strcasecmp(e, "true");
+    static uint64_t a[8], b[8];
+    return sceSystemServiceGetRemoteplayStatus(a, b) == 0 && (uint32_t)a[0] == 1;
+}
 int hos_ps5_remote_play(void) {
     const char *e = getenv("HOS_PS5_REMOTE");
     if (e && *e) {
@@ -805,12 +812,14 @@ void hos_ps5_restart(const char *why) {
     FILE *m = fopen("/app0/restarted.txt", "w");
     if (m) fputs(why, m), fclose(m);
     static const char *const args[] = {"--restarted", NULL};
+    const int asked = strstr(why, "menu") != NULL;   /* (the menu's Restart Now, host/hos_relaunch.c) */
+    if (asked) notify_player("Your settings are saved. If Longshot Trinity does not come back by itself, start it again.");   /* (first: some consoles only go to the home screen) */
     const int r = sceSystemServiceLoadExec("/app0/eboot.bin", args);
-    if (r == 0)   /* (taken: the shell ends this process and starts the new one, asynchronously) */
-        for (;;) sceKernelUsleep(100000);
+    if (r == 0)   /* (taken: the shell ends this process and starts the new one, asynchronously. v1.5.0: 10 s at most for the menu's, then it closes) */
+        for (int i = 0; !asked || i < 100; i++) sceKernelUsleep(100000);
     unlink("/app0/restarted.txt");
     fprintf(stderr, "[ps5] restart: LoadExec of /app0/eboot.bin answered %#x: closing instead\n", (unsigned)r);
-    notify_player("Longshot is ready. Start it again to play.");
+    if (!asked) notify_player("Longshot is ready. Start it again to play.");
     hos_ps5_exit(0);
 }
 
@@ -1082,8 +1091,8 @@ const char *hos_ps5_nup_on_drive(void) {
         const int found = game_on_drive(&g, "/mnt", path, sizeof path);
         if (!found) path[0] = 0;
         if (found) fprintf(stderr, "[ps5] the game's file is on a drive: %s (found in %.0f ms). Leave the drive in while you play\n", path, now_ms() - from);
-        else if (g.drives) fprintf(stderr, "[ps5] %d USB or extended storage drives, and no .nup of the game on them, two folders deep (looked for %.0f ms)\n", g.drives, now_ms() - from);
-        else fprintf(stderr, "[ps5] no USB or extended storage drive is there for the title (ShadowMountPlus 1.7beta4 and later shows them to its titles)\n");
+        else if (g.drives) fprintf(stderr, "[ps5] %d USB, M.2 or extended storage drives, and no .nup of the game on them, two folders deep (looked for %.0f ms)\n", g.drives, now_ms() - from);
+        else fprintf(stderr, "[ps5] no USB, M.2 or extended storage drive is there for the title (ShadowMountPlus 1.7beta4 and later shows them to its titles)\n");
     }
     return path[0] ? path : NULL;
 }
@@ -1585,6 +1594,36 @@ uint64_t hos_ps5_direct_room(void) {
 /* counted now: before an image that may bring the title near its floor (gpu/vk/room_ahead.h) */
 uint64_t hos_ps5_direct_room_fresh(void) { return room_count(); }
 
+/* ---- (Longshot Trinity v1.0.5) a first touch of the game's memory (mkw_glue.c commit_on_touch): touch_ahead.h ----
+   1: backed, the access is tried again. 0: not ours, or no memory: the caller goes on as before. One unit a touch with under 1.25 GB free, by the renderer's last count of it (none yet, as
+   the game starts: the whole step), or with HOS_PS5_TOUCH_AHEAD=0. *mb, *steps, *ms: every 64 MB that touches took within five seconds, for a line; 0 else */
+static uint8_t touch_steps[GUEST_UNITS];
+int hos_ps5_touch(uintptr_t addr, unsigned *mb, unsigned *steps, unsigned *ms) {
+    static int most = -1;
+    static uint64_t run_units, run_steps;
+    static double run_from, run_last;
+    *mb = *steps = *ms = 0;
+    if (!window_reserved || !in_window(addr, addr + 1)) return 0;
+    window_enter();
+    if (most < 0 && getenv("HOS_PS5_TOUCH_AHEAD")) most = !strcmp(getenv("HOS_PS5_TOUCH_AHEAD"), "0") ? 1 : TOUCH_MOST;
+    const uint64_t u = (addr - HOS_PS5_GUEST_LO) / UNIT, seen = __atomic_load_n(&room_at, __ATOMIC_RELAXED) ? __atomic_load_n(&room_seen, __ATOMIC_RELAXED) : UINT64_MAX;
+    int ok = 1;
+    if (unit_state[u] != U_COMMITTED) {   /* (or another thread touched it just before) */
+        const uint32_t n = touch_ahead(unit_state, touch_steps, u, GUEST_UNITS, seen < (1280ull << 20) ? 1 : most < 0 ? TOUCH_MOST : (uint32_t)most);
+        const uintptr_t at = HOS_PS5_GUEST_LO + u * UNIT;
+        ok = commit_units_wait(at, at + n * UNIT);
+        const double now = now_ms();
+        if (now - run_last > 1000 || now - run_from > 5000) run_from = now, run_units = run_steps = 0;
+        run_last = now, run_units += n, run_steps++;
+        if (run_units * UNIT >= (64ull << 20)) {
+            *mb = (unsigned)(run_units * UNIT >> 20), *steps = (unsigned)run_steps, *ms = (unsigned)(now - run_from);
+            run_from = now, run_units = run_steps = 0;
+        }
+    }
+    pthread_mutex_unlock(&window_lock);
+    return ok;
+}
+
 /* ---- (Longshot Oberon's KU1 and KEPT_PRESSURE, 2026-12-07) the decommitted units' memory, kept, given back under pressure ----
    hos_ps5_decommit and the reclaim keep each unit's direct memory in free_units for the game's next commits, and never gave any
    back: 200-230 MiB of it sat there in long runs (the klog's "the guest window keeps N MiB of decommitted units") while the
@@ -1746,6 +1785,10 @@ static void *memory_floor_watch(void *unused) {
                     (unsigned long long)(floor >> 20), (unsigned long long)(sceKernelGetDirectMemorySize() >> 20),
                     (unsigned long long)(committed_bytes >> 20), (unsigned long long)(heap.mapped_bytes >> 20),
                     (unsigned long long)(__atomic_load_n(&radv_ps5_allocated_bytes, __ATOMIC_RELAXED) >> 20));
+            /* (JorgeHSantana, PS5_Longshot #127: straight to klog too, which the exit does not outrun) */
+            hos_ps5_klog_now("[ps5] memory floor: %llu MiB of direct memory free (largest piece %llu MiB, %llu pieces), under the "
+                             "floor of %llu MiB: the title closes itself", (unsigned long long)(room >> 20),
+                             (unsigned long long)(largest >> 20), (unsigned long long)pieces, (unsigned long long)(floor >> 20));
             hos_ps5_trace("memory floor: %llu MiB of direct memory free (largest piece %llu MiB, %llu pieces), under the floor "
                           "of %llu MiB: the title closes itself (guest pages %llu MiB, heap %llu MiB, the driver's buffers %llu MiB)",
                           (unsigned long long)(room >> 20), (unsigned long long)(largest >> 20), (unsigned long long)pieces,
@@ -1778,6 +1821,32 @@ static void *memory_floor_watch(void *unused) {
 }
 /* (host/hos_main.c: after longshot_env.txt is read, which may set the floor) */
 static void hos_ps5_reclaim_start(void);
+/* (JorgeHSantana, PS5_Longshot #127) The process is about to end on a fatal error: the reason and what memory is left go
+   straight to klog and to the trace file, then standard error's pipe and klog's queue are given time (the driver's own line
+   about a refused submission is written there, and the exit outran it: a session of his ended on VK_ERROR_DEVICE_LOST with
+   neither line in the log) */
+void hos_ps5_fatal_note(const char *why) {
+    int64_t at = 0;
+    size_t largest = 0;
+    sceKernelAvailableDirectMemorySize(0, sceKernelGetDirectMemorySize(), 0x10000, &at, &largest);
+    uint64_t pieces = 0;
+    const uint64_t room = direct_room_now(&pieces), total = sceKernelGetDirectMemorySize();
+    struct ps5_heap_stats heap = {0};
+    ps5_heap_stats(&heap);
+    extern uint64_t radv_ps5_allocated_bytes;
+    if (!why) why = "(no reason given)";
+    hos_ps5_klog_now("[ps5] fatal: %s", why);
+    hos_ps5_klog_now("[ps5] fatal: direct memory %llu MiB taken, %llu free in %llu pieces, the largest %llu MiB; the driver's "
+                     "buffers %llu MiB; heap %llu MiB", (unsigned long long)((total - room) >> 20),
+                     (unsigned long long)(room >> 20), (unsigned long long)pieces, (unsigned long long)(largest >> 20),
+                     (unsigned long long)(__atomic_load_n(&radv_ps5_allocated_bytes, __ATOMIC_RELAXED) >> 20),
+                     (unsigned long long)(heap.mapped_bytes >> 20));
+    hos_ps5_trace("fatal: %s (%llu MiB of direct memory free in %llu pieces, the largest %llu MiB)", why,
+                  (unsigned long long)(room >> 20), (unsigned long long)pieces, (unsigned long long)(largest >> 20));
+    fflush(stderr);
+    hos_ps5_klog_drain(400);
+}
+
 void hos_ps5_memory_floor_start(void) {
     hos_ps5_reclaim_start();   /* (v38: the zero units' reclaim, before the floor's switch: on with the floor off too) */
     hos_ps5_trace_start();   /* (its own switch, HOS_PS5_TRACE; before the floor's: the trace is there with the floor off too) */

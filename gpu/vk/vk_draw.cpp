@@ -133,6 +133,9 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
 #include "host_shaders/cond_eval_comp_spv.h"   // (Longshot Trinity: the render condition on the GPU)
+#ifdef __PROSPERO__
+#include "../../host/ps5/env_menu.h"
+#endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -4392,7 +4395,11 @@ uint32_t anisotropy_row() {
 // for another n; a change of the row moves the samplers' generation (samplers_changed), so sampler_for's tables and the
 // descriptors kept by reuse take the new ones
 uint32_t aniso_override() {
+#ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: a value the row has is the row's, vk_menu.cpp menu_init: changing the row changes it)
+    static const int env = !getenv("RX_VK_ANISO") || env_menu_aniso_row(atoi(getenv("RX_VK_ANISO"))) != ENV_MENU_NO_ROW ? -1 : std::clamp(atoi(getenv("RX_VK_ANISO")), 0, 16);
+#else
     static const int env = getenv("RX_VK_ANISO") ? std::clamp(atoi(getenv("RX_VK_ANISO")), 0, 16) : -1;
+#endif
     return env >= 0 ? (uint32_t)env : anisotropy_row();
 }
 // (longshot) The upscalers' texture LOD bias. OoT draws its 3D at 3/4 of the output and gives its world's materials a LOD bias of
@@ -5074,7 +5081,11 @@ thread_local ReadSpan tl_geometry_span{};
 thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
 float grass_reach() {
     static const char* const env = getenv("RX_VK_GRASS_DISTANCE");
+#ifdef __PROSPERO__   // (as RX_VK_ANISO's)
+    static const float forced = env && *env && env_menu_grass_row(atof(env)) == ENV_MENU_NO_ROW ? std::clamp((float)atof(env), 1.0f, 8.0f) : 0.0f;
+#else
     static const float forced = env && *env ? std::clamp((float)atof(env), 1.0f, 8.0f) : 0.0f;
+#endif
     if (forced > 0.0f) return forced;
     static const float times[] = {1.0f, 2.0f, 3.0f, 4.0f};
     const int v = menu_grass_distance();

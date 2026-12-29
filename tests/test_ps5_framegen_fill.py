@@ -24,8 +24,8 @@ def main():
     checks = [
         ('{"RX_VK_FRAMEGEN_MULT", "2"}' not in host, "the console still sets RX_VK_FRAMEGEN_MULT=2 at every start"),
         (default == ["0"], "Frame generation is not off at first, on the console and elsewhere"),
-        (not re.search(r"^\s*RX_VK_(FRAMEGEN|HDR)", shipped, re.M), "ps5/settings holds the Frame generation or HDR rows: a line there goes over the menu at every start"),
-        (re.search(r"^RX_VK_AUTO_PRESET=0$", shipped, re.M), "a first start with ps5/settings chooses an upscaler and a resolution of its own"),
+        (not re.search(r"^#?\s*RX_VK_(FRAMEGEN|HDR)", shipped, re.M), "ps5/settings holds the Frame generation or HDR rows: a line there goes over the menu at every start"),
+        ('{"RX_VK_AUTO_PRESET", "0"}' in (ROOT / "host" / "ps5" / "pro_settings.h").read_text(encoding="utf-8"), "a PS5 Pro's first start chooses an upscaler and a resolution of its own"),
         ('getenv("RX_VK_FRAMEGEN_MULT")) env_override(&opts.framegen, std::min(std::max(atoi(e), 1), 8))' in menu,
          "RX_VK_FRAMEGEN_MULT=1 is not Auto"),
         (bool(saved) and int(saved.group(1)) >= 7, "save() writes an options_version below 7"),

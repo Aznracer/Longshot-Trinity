@@ -90,12 +90,72 @@ struct Light {
     int64_t since_ms = 0;
     void frame(int64_t draws, int64_t now_ms) { since_ms = draws >= kLightDraws ? 0 : since_ms ? since_ms : now_ms; }
 };
+/// (v1.5.0) A black screen behind which the game makes the next place: kPresents presents in a row of a black screen's few draws, and kMade textures made since it went black (a movie, a
+/// cut and a pause menu make none). The place behind may go then, whatever the free memory says. It went by the memory the load had taken, 96 MB at least, and a load into memory the game
+/// had just given back takes none: two arrivals of v1.0.5's run met the place behind still there, prepared nothing and made 717 MB of textures in their first two frames (173 and 138 ms,
+/// 285 MB free at the lowest)
+struct BlackLoad {
+    static constexpr int64_t kDraws = 40, kPresents = 30, kMade = 64;
+    int64_t presents = 0, made_at = 0;
+    bool on = false;
+    void frame(int64_t draws, int64_t made_total) {
+        if (draws >= kDraws) presents = 0, on = false;
+        else if (presents++ == 0) made_at = made_total;
+        on = on || (presents >= kPresents && made_total - made_at >= kMade);
+    }
+};
 /// Whether a texture made then is one of the load under way (made in the fade before it, too)
 inline bool of_this_load(int64_t made_ms, int64_t light_since_ms) { return light_since_ms && made_ms + 500 >= light_since_ms; }
 /// Room on the console: 1.75 GB free, and no texture being made small for want of it. (v1.0.3: 1.5 GB until then. Three in ten of what was prepared in v1.0.2's run was never drawn,
 /// some 200 MB a load, and an arrival's first second takes up to 1.4 GB)
 constexpr uint64_t kConsoleRoom = 1792ull << 20;
 inline bool console_room(uint64_t free_bytes, bool made_small) { return !made_small && free_bytes >= kConsoleRoom; }
+/// (v1.0.5) And with less free, down to 1.4 GB, a quarter of a gigabyte a load. The two worst arrivals of v1.0.3's run (frames of 193 and 151 ms) had 1.3 to 1.6 GB free and nothing
+/// prepared. What is prepared and drawn takes the memory a second or two sooner, no more of it: only what is never drawn is extra, and those are learnt now (Misses)
+constexpr uint64_t kConsoleTightRoom = 1408ull << 20, kConsoleTightLoad = 256ull << 20;
+inline bool console_room(uint64_t free_bytes, bool made_small, uint64_t prepared_this_load) {
+    return console_room(free_bytes, made_small) || (!made_small && free_bytes >= kConsoleTightRoom && prepared_this_load < kConsoleTightLoad);
+}
+/// (v1.0.5) The textures prepared for nothing: let go with no draw having asked for them, by their signatures. Twice so, and one is not prepared again, until a draw asks for it soon
+/// after the game made it, or one prepared is drawn. The ones known so are kept between runs (kUndrawnFile: a list as the drawn ones')
+class Misses {
+public:
+    static constexpr uint8_t kEnough = 2;
+    static constexpr size_t kMost = 32768;
+    /// A prepared one is let go; true: the list between runs changed
+    bool gone(uint64_t signature, bool drawn) {
+        if (!signature) return false;
+        if (drawn) return wanted(signature);
+        if (n_.size() >= kMost) n_.clear();
+        uint8_t& n = n_[signature];
+        if (n >= kEnough) return false;
+        return ++n == kEnough;
+    }
+    /// A draw asked for it
+    bool wanted(uint64_t signature) {
+        const auto it = n_.find(signature);
+        if (it == n_.end()) return false;
+        const bool was = it->second >= kEnough;
+        n_.erase(it);
+        return was;
+    }
+    bool skip(uint64_t signature) const {
+        const auto it = n_.find(signature);
+        return it != n_.end() && it->second >= kEnough;
+    }
+    std::unordered_set<uint64_t> known() const {
+        std::unordered_set<uint64_t> all;
+        for (const auto& [signature, n] : n_)
+            if (n >= kEnough) all.insert(signature);
+        return all;
+    }
+    void load(const std::unordered_set<uint64_t>& all) {
+        for (const uint64_t s : all) n_[s] = kEnough;
+    }
+
+private:
+    std::unordered_map<uint64_t, uint8_t> n_;
+};
 /// A prepared texture not drawn yet stays through the pass that lets go of the place behind, 20 s at 60 fps: the camera may turn to it
 constexpr uint64_t kConsoleKept = 1200;
 inline bool kept_for_a_turn(uint64_t prepared_at, uint64_t frame) { return prepared_at && frame - prepared_at < kConsoleKept; }

@@ -213,6 +213,7 @@ typedef struct {
     int done, priority;
     int pinned;   /* (SetThreadAffinityMask set its affinity: thread_entry leaves it; under mu) */
     void *live_prev, *live_next;   /* (PS5: the threads running now, hos_ps5_render_core) */
+    int64_t cpu_ns;                /* (PS5: what it has run, as it said last: hos_ps5_cpu_note) */
     DWORD code;
     volatile int refs;
     LPTHREAD_START_ROUTINE fn;
@@ -364,17 +365,20 @@ int hos_ps5_render_core(int core, int *refused) {
     pthread_mutex_unlock(&live_mu);
     return moved;
 }
-/* (Longshot Trinity v1.4.9; gpu/vk/play_cores.h) The same with more to say: which processors the render thread (the caller), the thread that prepares its draws, the recorder and all the
-   others may run on, those that come later too. The first two by their names, whether they were pinned or not. How many threads were placed, -1: nothing changed */
-int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t others, int *refused) {
+/* (Longshot Trinity v1.4.9; gpu/vk/play_cores.h) The same with more to say: which processors the render thread (the caller), the thread that prepares its draws, the recorder, all the
+   others, those that come later too, and (v1.5.0) those that decompress the game's files may run on, while they do. The first two by their names, whether they were pinned or not. How many
+   threads were placed, -1: nothing changed */
+static uint64_t decode_cpus;   /* (0: where the others run) */
+int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t others, uint64_t decoders, int *refused) {
     int32_t scePthreadSetaffinity(pthread_t thread, uint64_t mask);
     HThread *me = thread_self();
     const uint64_t all = (uint64_t)process_affinity;
     int placed = 0;
     *refused = 0;
-    if (me->pinned || !render || !ahead || !recorder || !others || ((render | ahead | recorder | others) & ~all)) return -1;
+    if (me->pinned || !render || !ahead || !recorder || !others || !decoders || ((render | ahead | recorder | others | decoders) & ~all)) return -1;
     pthread_mutex_lock(&live_mu);
     kept_cpus = all & ~others;
+    __atomic_store_n(&decode_cpus, decoders == others ? 0 : decoders, __ATOMIC_RELAXED);
     for (HThread *t = live_first; t; t = (HThread *)t->live_next) {
         const int is_ahead = !strcmp(t->name, "mkw_vk draws ahead"), is_recorder = !strcmp(t->name, "mkw_vk recorder");
         if (t->pinned && !is_ahead) continue;
@@ -383,6 +387,21 @@ int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t 
     }
     pthread_mutex_unlock(&live_mu);
     return placed;
+}
+/* (v1.5.0) A game thread about to decompress, and done with it (host/hos_zstd.c): on the decompressing's core meanwhile, where that has one. Back among the others before it takes one of the
+   game's three cores again: several share the decompressing's, and one that waited its turn there with a core of the game's in hand would hold up everybody */
+int hos_ps5_decode_begin(void) {
+    int32_t scePthreadSetaffinity(pthread_t thread, uint64_t mask);
+    const uint64_t cpus = __atomic_load_n(&decode_cpus, __ATOMIC_RELAXED);
+    HThread *me = cpus ? thread_self() : NULL;
+    return me && !me->pinned && scePthreadSetaffinity(me->th, cpus) == 0;
+}
+void hos_ps5_decode_end(int moved) {
+    int32_t scePthreadSetaffinity(pthread_t thread, uint64_t mask);
+    if (!moved) return;
+    pthread_mutex_lock(&live_mu);   /* (not between a new layout's rule and its look at this thread) */
+    scePthreadSetaffinity(pthread_self(), (uint64_t)process_affinity & ~kept_cpus);
+    pthread_mutex_unlock(&live_mu);
 }
 #endif
 #define PSEUDO_THREAD ((HANDLE)(intptr_t)-2)
@@ -599,13 +618,30 @@ static void filetime_ns(FILETIME *ft, int64_t ns) {
     const uint64_t t = (uint64_t)ns / 100;
     ft->dwLowDateTime = (DWORD)t, ft->dwHighDateTime = (DWORD)(t >> 32);
 }
+#ifdef __PROSPERO__
+/* (Longshot Trinity v1.5.0) The console's pthread_getcpuclockid gives the caller's own clock whatever thread it is asked for, as FreeBSD 9's did: v1.0.5's and v1.5.0's lines said of the
+   game's main thread what the render thread, which asked, had run (22.7 and 23.1 ms, 14.3 and 14.1, 11.7 and 11.6). So a thread that is asked after says itself what it has run, at the ends
+   of its waits (host/hos_thread.c hos_vcore_back), and another thread's time is what it said last */
+void hos_ps5_cpu_note(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) __atomic_store_n(&thread_self()->cpu_ns, (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec, __ATOMIC_RELAXED);
+}
+#endif
 BOOL GetThreadTimes(HANDLE h, FILETIME *create, FILETIME *exit_, FILETIME *kernel, FILETIME *user) {
     HThread *t = thread_of(h);
+    if (!t || t->done) { last_error = ERROR_INVALID_HANDLE; return FALSE; }
+#ifdef __PROSPERO__
+    if (pthread_equal(t->th, pthread_self())) hos_ps5_cpu_note();
+    const int64_t ns = __atomic_load_n(&t->cpu_ns, __ATOMIC_RELAXED);
+    if (!ns) { last_error = ERROR_INVALID_HANDLE; return FALSE; }
+#else
     clockid_t clk;
     struct timespec ts;
-    if (!t || t->done || pthread_getcpuclockid(t->th, &clk) || clock_gettime(clk, &ts)) { last_error = ERROR_INVALID_HANDLE; return FALSE; }
+    if (pthread_getcpuclockid(t->th, &clk) || clock_gettime(clk, &ts)) { last_error = ERROR_INVALID_HANDLE; return FALSE; }
+    const int64_t ns = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+#endif
     filetime_ns(create, 0), filetime_ns(exit_, 0), filetime_ns(kernel, 0);
-    filetime_ns(user, (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec);
+    filetime_ns(user, ns);
     return TRUE;
 }
 /* (no suspending another thread: the samplers that do it find nothing to sample) */

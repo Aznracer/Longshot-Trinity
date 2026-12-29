@@ -60,6 +60,29 @@
 #define ZS_STREAMS 64   /* stream objects decoding on the host at once (the game has a few decode threads) */
 #define ZS_DICTS 64     /* libzstd DDicts kept for the game's */
 
+/* (Longshot Trinity v1.5.0) What the game's threads have spent decompressing here so far, all of them together: a renderer asks once a frame (gpu/vk/play_cores.h, Reading) */
+static int64_t zs_busy_ns;
+int64_t hos_zstd_busy_ns(void) { return __atomic_load_n(&zs_busy_ns, __ATOMIC_RELAXED); }
+
+/* (v1.5.0, PS5) While the game reads the next place in play, its decompressing has a core of its own, away from those the frame's work is on: gpu/vk/play_cores.h. Only with none of the
+   game's three cores in hand (away) */
+static int zs_core_begin(void) {
+#ifdef __PROSPERO__
+    int hos_ps5_decode_begin(void);
+    return hos_ps5_decode_begin();
+#else
+    return 0;
+#endif
+}
+static void zs_core_end(int moved) {
+#ifdef __PROSPERO__
+    void hos_ps5_decode_end(int moved);
+    hos_ps5_decode_end(moved);
+#else
+    (void)moved;
+#endif
+}
+
 /* the game's DDict: +8 its content, +16 the size, +0x18 up to +0x6840 the entropy tables it built (repeat offsets at
    +0x6834), +0x6840 the dictID, +0x6844 whether it has entropy tables */
 #define ZS_TABLES 0x18
@@ -373,8 +396,11 @@ int hos_zstd_stream(Ctx *c) {
     } else if (!(s = zs_take(g, 0, 0, NULL))) {
         return 0;   /* (a stream that started lifted) */
     }
-    const int away = mode == 1 ? hos_vcore_away() : 0;
+    const int away = mode == 1 ? hos_vcore_away() : 0, moved = away && zs_core_begin();
+    const int64_t began = hos_now_ns();
     const int32_t ret = zs_chunk(s->z, g, src, n);
+    __atomic_fetch_add(&zs_busy_ns, hos_now_ns() - began, __ATOMIC_RELAXED);
+    zs_core_end(moved);
     if (away) hos_vcore_back();
     HOS_WRITTEN(GP(g), 56);   /* (after its last write: a mark taken by the GPU mirror's scan in between would miss them) */
     zs_give(s, S_STATE(g) == 3 || S_STATE(g) == 4);
@@ -422,10 +448,14 @@ int hos_zstd_frames(Ctx *c) {
     /* z and d are held exclusively or by reference until the call completes. No guest
        registers or dictionary-table locks are needed while libzstd fills the output. */
     const int away = (room >= ZSTD_BLOCKSIZE_MAX || n >= ZSTD_BLOCKSIZE_MAX) && hos_vcore_away();
+    const int moved = away && zs_core_begin();
     hos_writing(GP(dst), room);
+    const int64_t began = hos_now_ns();
     const size_t r = d ? ZSTD_decompress_usingDDict(z, GP(dst), room, GP(src), n, d->dd)
                        : ZSTD_decompress_usingDict(z, GP(dst), room, GP(src), n, NULL, 0);
+    __atomic_fetch_add(&zs_busy_ns, hos_now_ns() - began, __ATOMIC_RELAXED);
     HOS_WRITTEN(GP(dst), room);   /* (the whole room: libzstd may keep literals in its far end while it decodes) */
+    zs_core_end(moved);
     if (away) hos_vcore_back();
     zs_lock();
     zs_dict_put(d);

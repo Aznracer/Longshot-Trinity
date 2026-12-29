@@ -13,10 +13,11 @@ const char* tx_menu_size(int v) {
 }
 MODULE_HINTS(hn_menu_size, 1, "Smaller, for a desk.", "The usual size.", "Larger, for a TV across the room.")
 const char* tx_menu_theme(int v) {
-    static const char* const t[] = {"Modern dark", "Classic"};
-    return t[std::clamp(v, 0, 1)];
+    static const char* const t[] = {"Modern dark", "Classic", "Trinity"};
+    return t[std::clamp(v, 0, 2)];
 }
-MODULE_HINTS(hn_menu_theme, 0, "Slate greys with a soft blue for the selection.", "The game's own pause menu: tan and gold.")
+MODULE_HINTS(hn_menu_theme, 0, "Slate greys with a soft blue for the selection.", "The game's own pause menu: tan and gold.",
+             "Longshot Trinity's black and red.")
 const char* tx_menu_shortcut(int v) {
     // (F1 is never turned off: the menu is always one key away. Esc as well, as a PC game's pause menu)
     static const char* const names[] = {"Insert or F1", "F1 only", "Insert, F1 or Esc"};
@@ -46,7 +47,7 @@ MENU_MODULE(menu_settings) {
               .label = "Menu theme",
               .help = "How this menu looks: Modern dark, or Classic, the game's own tan and gold.",
               .value = &opts.menu_theme,
-              .lo = 0, .hi = 1,
+              .lo = 0, .hi = 2,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_menu_theme(v)); },
               .hint = hn_menu_theme}, menu::before("bug_report").order(201));

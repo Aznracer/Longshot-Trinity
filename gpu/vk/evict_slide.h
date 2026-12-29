@@ -43,6 +43,18 @@ inline uint64_t keep_presents(uint64_t room, uint64_t lo, uint64_t hi, uint64_t 
     return near_top + (uint64_t)((double)(far_top - near_top) * (double)(room - from) / (double)(far - from));
 }
 
+/// (Longshot Trinity v1.0.4) And between the two: `mid_top` at `from` free, so that the time grows from `hi` on and does not stand at 10 s up to 2 GB. v1.0.3's run had 1.2 to 2 GB free for more than
+/// half of its time, let go of what 10 s had not used all the while, and made 17,000 textures again within a minute of letting them go. 30 s at 2 GB is a third of what v1.0.1's test build
+/// had there, and `falling` (the free memory going down by more than kFalling a second: a warp, an arrival, a quick turn) is 10 s at the most, whatever is free: by the time a load has
+/// taken its gigabyte, only what was looked at lately is held
+constexpr long long kFalling = 256ll << 20;
+inline uint64_t keep_presents(uint64_t room, uint64_t lo, uint64_t hi, uint64_t from, uint64_t far, uint64_t floor, uint64_t top, uint64_t mid_top, uint64_t far_top, bool falling) {
+    if (falling || room <= hi || mid_top <= top || from <= hi) return falling ? keep_presents(room, lo, hi, floor, top) : keep_presents(room, lo, hi, from, far, floor, top, far_top);
+    const uint64_t near_top = std::max(top, floor);
+    if (room < from) return near_top + (uint64_t)((double)(mid_top - near_top) * (double)(room - hi) / (double)(from - hi));
+    return std::max(mid_top, keep_presents(room, lo, hi, from, far, floor, mid_top, far_top));
+}
+
 /// How many presents of this rate make one at 30 fps: 1 to 4 (a rate not yet measured, or under 30: 1)
 inline double rate_scale(double presents_a_second) {
     if (!(presents_a_second > 30.0)) return 1.0;

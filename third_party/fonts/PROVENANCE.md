@@ -5,10 +5,11 @@ renamed; longshot-builder (build-compile's generated/mod.rs, `fonts_cpp`) compil
 - libertinus/: Libertinus 7.051, from https://github.com/alerque/libertinus (release v7.051, Libertinus-7.051.zip, sha256
   4d9be29b5cb380c35af8ba967abcc752ad1e07be1f738a9789c33e0dd7478c92): static/TTF/LibertinusSans-{Regular,Bold}.ttf,
   static/TTF/LibertinusSerif-Semibold.ttf, and OFL.txt.
+- noto-sans-cjk-menu/: the menu's Chinese, Japanese and Korean letters for the PS5, cut from Noto Sans CJK (its own PROVENANCE.md).
 
-sha256 of the files:
+sha256 of Libertinus's files:
 9ebce4e4463c806336ee7ab353c06fe40a6ee8691b5187f32118458726e3ed82  libertinus/LibertinusSans-Bold.ttf
 a488d956f64d88b14df8a01708c5b480815107695e711d45e13561038004f0af  libertinus/LibertinusSans-Regular.ttf
 a51b4c1c5664750f4e5a758b33735863c33b6db577fa68cc236b05002f11f077  libertinus/LibertinusSerif-Semibold.ttf
 
-tree-sha256: 641138dc97e2b5887bd9a21a276075d811e23415586f1a1cabff4a0983da9532
+tree-sha256: 8beecf9318d682adc3c76e80e3a199890a625c6bcb46bbbb4d00d0ce6534f7b0

@@ -66,12 +66,12 @@ def main():
     mask = function(reactive, "bool mask(")
     for part, why in (("if (!wanted()) return false;", "it is made without RX_VK_REACTIVE"),
                       ("s.copied = false;", "a frame's copy is used by the next frame too"),
-                      ("s.scene_gen != texture_destroy_generation()", "a destroyed target may be read"),
+                      ("!texture_still_resolved(s.scene_id, s.scene_gen, texture_destroy_generation())", "a destroyed target may be read"),
                       ("s.width != width || s.height != height", "a copy of another size is read"),
                       ("descriptors_disturbed()", "the program's descriptors are not pushed again after its pass")):
         if part not in mask:
             raise SystemExit("reactive::mask: %s" % why)
-    if mask.index("s.scene_gen != texture_destroy_generation()") > mask.index("scene_view(s.scene"):
+    if mask.index("!texture_still_resolved(s.scene_id, s.scene_gen, texture_destroy_generation())") > mask.index("scene_view(s.scene"):
         raise SystemExit("reactive::mask: the target is read before it is known to be alive")
     # the shader's push constants are the ones vk_reactive.cpp pushes
     shader = (VK / "shaders" / "reactive_mask.comp").read_text(encoding="utf-8")

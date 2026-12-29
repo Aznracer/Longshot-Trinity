@@ -96,11 +96,11 @@ int main(void) {
     CHECK(vibration_say(VIB_RH_XBOX, VIB_PAD_XBOX, 0, 1, A) == VIB_SAY_FOUR);
     CHECK(vibration_say(VIB_MOTORS, VIB_PAD_OTHER, 0, 0, A) == VIB_SAY_MOTORS);
     for (int k = VIB_PAD_OTHER; k <= VIB_PAD_STEAM; k++)
-        for (int s = VIB_SAY_NO_PAD; s <= VIB_SAY_GRIPS; s++) {
+        for (int s = VIB_SAY_NO_PAD; s <= VIB_SAY_PS5; s++) {
             const int st = vibration_status(k, s);
             CHECK(vibration_status_kind(st) == k && vibration_status_say(st) == s);
         }
-    CHECK(VIB_SAY_GRIPS < 16);   /* (the say fits beside the kind) */
+    CHECK(VIB_SAY_PS5 < 16 && vibration_say(VIB_PS5, VIB_PAD_DUALSENSE, -1, 0, A) == VIB_SAY_PS5);   /* (the say fits beside the kind) */
     /* the strength as a gain */
     CHECK(vibration_gain(0) == 0.0f && vibration_gain(-5) == 0.0f && vibration_gain(100) == 1.0f);
     CHECK(vibration_gain(25) == 0.25f && vibration_gain(200) == 2.0f && vibration_gain(999) == 2.0f);

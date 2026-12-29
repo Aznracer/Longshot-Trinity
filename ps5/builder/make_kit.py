@@ -188,11 +188,19 @@ printf '%s\0' "${radv_link_inputs[@]}"
     if b.HAS_MIHAWKGEN:
         copy(b.MIHAWKGEN_NETWORK, os.path.join(kit, "title", "framegen", "network.fgw"))
 
+    # (v1.5.0: what the title's shader lists and button pictures are made from, besides the game: the builder's own sources and these assets. pipeline.py keeps the lists it made
+    # while this and the game file are the same)
+    lists = hashlib.sha1()
+    for rel in tracked("builder", "assets/pipeline_states", "assets/prompt_faces", "third_party/kenney_input", "third_party/kenney_input_keyboard", "ps5/builder/shader_lists.py"):
+        with open(os.path.join(ROOT, rel), "rb") as f:
+            lists.update(rel.encode() + b"\0" + hashlib.sha1(f.read()).digest())
+
     rev = lambda d: subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     title_id = json.load(open(os.path.join(ROOT, "ps5", "sce_sys", "param.json")))["titleId"]
     info = {
         "format": 1,
         "title_id": title_id,
+        "lists_key": lists.hexdigest(),
         "longshot": subprocess.run(["git", "-C", ROOT, "describe", "--tags", "--always", "--dirty"], capture_output=True, text=True).stdout.strip(),
         "revisions": {"PS5_Longshot": rev(ROOT), "PS5_Vulkan": rev(vulkan), "PS5_MihawkGen": rev(b.MIHAWKGEN) if b.HAS_MIHAWKGEN else ""},
         "compiler": subprocess.run([clang, "--version"], capture_output=True, text=True).stdout.splitlines()[0],

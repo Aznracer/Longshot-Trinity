@@ -1,6 +1,9 @@
 /* nn::vi for MKW (TOTKPort's nn_vi.c is bound to its renderer and TOTK's frame pacing): the default display, one
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
+#ifdef __PROSPERO__
+#include "ps5/env_menu.h"
+#endif
 #include "hos.h"
 #include "../game/game.h"   /* (the game's hooks: GAME_PHASE_ACQUIRE at the window acquire, hos_vi_native_acquire; the cheats each present) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_HDR_*, HOS_OPT_CAMERA_SPEED: the Insert menu's HDR and Camera speed, answered by the renderer) */
@@ -208,6 +211,10 @@ static void fps_refresh(void) {
         const char *e = getenv("HOS_FPS_MAX");
         env = e ? fps_of(atoi(e)) : 0;
         start = hos_ini_option("frame_rate_cap", 0);
+#ifdef __PROSPERO__   /* (Longshot Trinity v1.5.0: a cap the row has is the row's start, gpu/vk/vk_menu.cpp, so changing the row changes it) */
+        const int row_of = e ? env_menu_fps_row(atoi(e)) : ENV_MENU_NO_ROW;
+        if (row_of != ENV_MENU_NO_ROW) env = 0, start = row_of;
+#endif
         movie_pace = env_on_or("HOS_MOVIE_PACE", 1);   /* (0: the movie pacing off) */
         /* (longshot, issue 1113: off for a run that records or plays an input recording from its start, whose frames are the
            game clock's at the 60 cap: a movie's wall-clock pacing would leave the Per frame step, and its frames with it) */

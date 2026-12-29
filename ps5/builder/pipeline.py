@@ -299,6 +299,9 @@ def compile_game(kit, info, work, gen, clang, jobs, memory_gb=0):
     base = hashlib.sha1((" ".join(info["target_flags"] + info["game_flags"] + info["ir_flags"] + [info["hot_opt"]]) + version).encode() +
                         heads.digest()).hexdigest()
 
+    # (v1.5.0: an object's key names no folder, so the work folder of an earlier version, moved or used again for the next one, keeps its objects. One made
+    # before, whose key has the folders, is taken too)
+    plain = lambda flags: " ".join(flags).replace(kit, "{kit}").replace(gen, "{gen}")
     # (each job: (name, its file, its flags, its need))
     jobs_list = [(u[:-3], os.path.join(gen, u), hot_flags if u.startswith("lifted_hot_") else ir_flags,
                   mem_need(os.path.join(gen, u))) for u in units]
@@ -319,14 +322,24 @@ def compile_game(kit, info, work, gen, clang, jobs, memory_gb=0):
     def one(job):
         name, path, flags, need = job
         obj = os.path.join(obj_dir, COMPILED % name)
-        h = hashlib.sha1(base.encode())
-        h.update(" ".join(flags).encode())
+        h, before = hashlib.sha1(base.encode()), hashlib.sha1(base.encode())
+        h.update(plain(flags).encode())
+        before.update(" ".join(flags).encode())
         with open(path, "rb") as f:
             for block in iter(lambda: f.read(1 << 20), b""):
                 h.update(block)
+                before.update(block)
         key, stamp = h.hexdigest(), obj + ".key"
-        if os.path.exists(obj) and os.path.exists(stamp) and open(stamp).read() == key:
-            return obj, None
+        if os.path.exists(obj) and os.path.exists(stamp):
+            with open(stamp) as f:
+                was = f.read()
+            if was == key:
+                return obj, None
+            if was == before.hexdigest():
+                with open(stamp, "w") as f:
+                    f.write(key)
+                return obj, None
+        built.append(name)
         lease = gate.enter(need)
         try:
             p = subprocess.Popen([clang] + flags + ["-c", path, "-o", obj], stdout=subprocess.PIPE,
@@ -342,6 +355,7 @@ def compile_game(kit, info, work, gen, clang, jobs, memory_gb=0):
 
     jobs_list.sort(key=lambda j: -j[3])   # (the largest first, so none is left alone at the end)
     objects, failed, done, t0 = [], [], 0, time.time()
+    built = []
     say("@@progress 0 %d" % len(jobs_list))
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         for future in concurrent.futures.as_completed([pool.submit(one, j) for j in jobs_list]):
@@ -356,7 +370,7 @@ def compile_game(kit, info, work, gen, clang, jobs, memory_gb=0):
         hint = (" A compiler stopped by the system (exit -9 or 137) wants less memory: set Memory to use lower (--memory)."
                 if any("exit -9" in e or "exit 137" in e for e in failed) else "")
         raise Stop("%d of %d files did not compile.%s" % (len(failed), len(jobs_list), hint))
-    say("compiled in %.0f s" % (time.time() - t0))
+    say("compiled in %.0f s: %d of %d files, the others as they were" % (time.time() - t0, len(built), len(jobs_list)))
     return objects
 
 
@@ -521,13 +535,47 @@ def check(a):
     say("@@done check")
 
 
+LISTS = ("longshot_shaders.bin", "longshot_pipeline_states_shipped.bin", "prompts")   # (what shader_lists.py makes)
+
+
+def clone(src, dst):
+    """A copy that shares its bytes with the first where the disk can (a Mac's APFS), a plain one elsewhere"""
+    if sys.platform == "darwin" and subprocess.run(["/bin/cp", "-c", "-p", src, dst], capture_output=True).returncode == 0:
+        return dst
+    return shutil.copy2(src, dst)
+
+
 def shader_lists(kit, work, game, app, builder, jobs):
     """(ps5/builder/shader_lists.py) the game's shader list and the pipeline state list in the title folder: the console's first
     start builds the pipelines before play, in a launch of its own, so play does not compile them (each compile leaves memory
     the base console runs out of, issues #4 and #24)"""
     step(6)
+    # (v1.5.0: made once for a game file, and again only when what they are made from changed: kit.json's lists_key)
+    with open(os.path.join(kit, "kit.json")) as f:
+        made_from = json.load(f).get("lists_key")
+    kept, mark = os.path.join(work, "lists"), os.path.join(work, "lists.from")
+    one_file = os.path.isfile(game)
+    stamp = "%s %d %d %s" % (os.path.abspath(game), os.path.getsize(game), int(os.path.getmtime(game)), made_from) if one_file and made_from else ""
+    if stamp and os.path.isdir(kept) and os.path.exists(mark) and open(mark).read() == stamp:
+        shutil.copytree(kept, app, dirs_exist_ok=True, copy_function=clone)
+        say("shader lists: as they were, nothing they are made from changed")
+        return
     run([sys.executable, "-I", "-u", os.path.join(HERE, "shader_lists.py"), "--builder", builder, "--src", os.path.join(kit, "src"),
          "--game", game, "--work", work, "--out", app, "--jobs", str(jobs)], env=builder_env(), what="listing the game's shaders")
+    if not stamp:
+        return
+    if os.path.exists(mark):
+        os.remove(mark)
+    shutil.rmtree(kept, ignore_errors=True)
+    os.makedirs(kept)
+    for n in LISTS:
+        there = os.path.join(app, n)
+        if os.path.isdir(there):
+            shutil.copytree(there, os.path.join(kept, n), copy_function=clone)
+        elif os.path.exists(there):
+            clone(there, os.path.join(kept, n))
+    with open(mark, "w") as f:
+        f.write(stamp)
 
 
 def prep_package(kit):
