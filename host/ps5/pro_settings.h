@@ -18,7 +18,7 @@ static const char *const pro_settings[][2] = {
     {"RX_VK_TEX_MAX_DIM", "4096"}, {"RX_VK_TEX_SKIP_MB", "64"}, {"RX_VK_ASTC_BC_ALL", "1"},
     /* memory */
     {"HOS_PS5_RENDER_MB", "2560"}, {"HOS_PS5_RESERVE_MB", "1536"}, {"HOS_PS5_TEX_RESERVE_MB", "1000"}, {"RX_VK_TEX_GOV", "1"}, {"RX_VK_TEX_GOV_LOW_MB", "500"},
-    {"RX_VK_TEX_GOV_HIGH_MB", "800"}, {"RX_VK_TEX_RESTORE_FALL_MB", "48"}, {"RX_VK_EVICT_MIN_UNUSED", "60"}, {"RX_VK_PIPE_AREAS", "3"},
+    {"RX_VK_TEX_GOV_HIGH_MB", "800"}, {"RX_VK_TEX_RESTORE_FALL_MB", "48"}, {"RX_VK_EVICT_MIN_UNUSED", "60"}, {"RX_VK_PIPE_AREAS", "12"},
     /* the rest */
     {"HOS_PS5_ZERO_FIRST", "1"}, {"RX_VK_COMPILE_SHADERS", "most"}, {"RX_VK_PIPE_WAIT_MS", "3"}, {"RX_VK_EXACT_STALE", "1"}, {"RX_VK_IMPORT_CHUNK_MB", "4"}, {"RX_VK_IMPORT_SPAN_MB", "16"},
     {"RX_VK_WB_MAX_KB", "1024"}, {"RX_VK_COMPUTE_AT_ONCE", "2"}, {"RX_VK_RENDER_CORE", "6"},

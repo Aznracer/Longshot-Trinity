@@ -1,6 +1,6 @@
 # v2.0.1
 
-Saves from your own Switch 2, 5.1 sound, VRR, songs, native 4K over Remote Play, and the sounds from the controller.
+Saves from your own Switch 2, 5.1 sound, VRR, shorter stops on coming back to a place and after the map, songs, native 4K over Remote Play, and the sounds from the controller.
 
 **From v2.0.0 the shaders stay as they are**: copy `eboot.bin` and `sce_sys/param.json`, and register the game again for VRR (Upgrading below).
 
@@ -10,14 +10,18 @@ Saves from your own Switch 2, 5.1 sound, VRR, songs, native 4K over Remote Play,
 - When a save you sent can't be read, the screen says so
 
 **5.1 sound**
-- **Speaker layout** on the menu's Audio tab plays real 5.1 now: choose **5.1** and start the game again. In v2.0.0 that setting left out the center speaker, and with it the voices. **Auto** is stereo on the PS5, which does not tell the game what speakers you have (the console's 5.1 output is from Longshot Oberon, by mtp-24). I have no 5.1 system to hear it on, so please tell me how it sounds
+- **Speaker layout** on the menu's Audio tab plays real 5.1 now: choose **5.1** and start the game again. In v2.0.0 that setting left out the center speaker, and with it the voices. **Auto** is stereo on the PS5, which does not tell the game what speakers you have (the console's 5.1 output is from Longshot Oberon, by mtp-24). I have tried it on my own PS5 Pro. Tell me how it sounds on yours
 
 **VRR (variable refresh rate)**
 - On a TV with VRR and 120 Hz the TV shows each frame when it is done, so a drop under 60, as while a song plays, looks smoother
 - For it: VRR on in the PS5's Settings > Screen and Video > Video Output, and in the TV's own settings; **Frame generation** Off, as it comes. With Frame generation on, and over Remote Play, the TV stays at its fixed refresh rate as before
-- When you open the PS5's own menu with the PS button, the TV goes back to its fixed refresh rate. VRR returns by itself about three seconds after you close it
+- When you open the PS5's own menu with the PS button, the TV can go back to its fixed refresh rate. VRR then returns by itself about three seconds after you close it
 - **VRR** on the menu's Graphics tab turns it off or on at once. The line under it says whether the TV does it, and if not, why
 - Until now the PS5 refused it from Trinity: one of the title's flags told it not to
+
+**Coming back to a place**
+- The way back to a place you left a while ago stops the picture for less time: 0.41 seconds in all in Hyrule Field, 0.79 before. Trinity let go of what a place was drawn with after three areas, to save memory, and v2.0.0 made the picture wait while it was made again: some 600 pieces, 0.4 of 0.8 seconds, in Hyrule Field. v1.5.0 left those objects out for a moment instead, which is why it felt smoother. A PS5 Pro keeps them for 12 areas now, and lets them go early only while memory is short
+- **The map and the pause menu** no longer cost you the place behind them. Trinity took the map for a loading screen and let go of the place's textures. Opened and closed a few times in Kokiri Forest, that ended in a stop of a whole second. It no longer does
 
 **Songs**
 - While the ocarina plays, the frame rate should fall less (made for it, not measured over a long run yet). The game's main thread runs late there, and the frame it lets go stood behind work for the next one and reached the graphics chip as one piece
@@ -40,6 +44,9 @@ Saves from your own Switch 2, 5.1 sound, VRR, songs, native 4K over Remote Play,
 - `longshot_trace.txt`, in the title's folder, now says why the game closed, and how it runs: the frame rate, how many stops there were and what they waited for, a line after the first minute and then every five. Send that file with a report
 
 **Known**
+- If native 4K stutters for you, choose **PS5 Pro 1440p, 120 FPS** under **Quality preset**. A player whose picture stuttered in Hyrule Field on v2.0.0 finds it a lot better
+- Riding fast and turning the camera all the way round in Hyrule Field can still make a hiccup
+- At the border of Lake Hylia and Hyrule Field the game itself stops for 0.08 seconds, each time: it waits for one piece of its own work
 - Arriving somewhere still stops the picture for a moment: a tenth of a second for most, a quarter at the first start
 - While a song plays in a busy view, the frame rate can still fall to 54 to 57 for a few seconds
 - Settings are for the PS5 Pro. On a base PS5, pick the **PS5** Quality preset: a player with a launch PS5 had 60 fps with a few hiccups on it in v1.5.0, and around 53 on the Pro's

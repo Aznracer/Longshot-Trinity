@@ -3890,7 +3890,8 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     pcache_init();
     PipeEntry* e = pipelines.emplace(key, std::make_unique<PipeEntry>()).first->second.get();
     e->area.store(pr_area.load(std::memory_order_relaxed), std::memory_order_relaxed);   // (grapnel, PR1)
-    if (!pr_gone.empty() && pr_gone.erase(key)) pr_again++;   // (grapnel, PR1: one let go, drawn again)
+    const bool again = !pr_gone.empty() && pr_gone.erase(key);   // (grapnel, PR1: one let go, drawn again)
+    pr_again += again;
     if (kept_ready_n.load(std::memory_order_acquire)) {   // (made at its program's create call: ready, as one the precompile built)
         VkPipeline kept = VK_NULL_HANDLE;
         bool deferred = false;
@@ -3955,11 +3956,11 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         Targets at;
         VkPrimitiveTopology topo;
         uint64_t cold[2];
-        bool predicted;
+        bool predicted, again;
     };
     auto job = std::make_shared<Job>();
     job->e = e, job->p = &p, job->s = s, job->at = at, job->topo = topo, job->cold[0] = cold[0], job->cold[1] = cold[1];
-    job->predicted = predicted;
+    job->predicted = predicted, job->again = again;
     e->job_open.store(true, std::memory_order_release);   // (grapnel, PR1: not let go while its build is queued or running)
     jobs_push([job] {
         // (over a linked one or a quick one, which are left alone: draws recorded with them may still be on their way. Neither is
@@ -3976,10 +3977,15 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             return;
         }
         use_counters.made_how = 0;
-        VkPipeline full;
+        VkPipeline full = VK_NULL_HANDLE;
         {   // (RX_VK_TEST_SLOW_MS: held inside the driver-fault gate, build_graphics)
             const quick_pipe::Raise slow(slow_full_build);
-            full = build_graphics(*job->p, job->s, job->at, job->topo);
+            if (job->again && dev.vk13.pipelineCreationCacheControl) {   // (v2.0.1: its shaders are in the start's cache, in memory; the generation, asked first, sends the driver to its files)
+                bool none = false;
+                const quick_pipe::Raise asking(ask_start_first);
+                full = build_graphics(*job->p, job->s, job->at, job->topo, -1, &none);
+            }
+            if (!full) full = build_graphics(*job->p, job->s, job->at, job->topo);
         }
         if (full) {
             job->e->pipeline = full;
@@ -16114,7 +16120,11 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
 /// far. Under note_mu: the precompile's workers put entries in the table under it (off on the PS5, but not left to chance)
 void pipeline_sweep() {
     pr_sweep_req.store(false, std::memory_order_relaxed);
+#ifdef __PROSPERO__
+    const int keep = pipe_areas::keep_now(pr_keep(), hos_ps5_direct_room() >> 20);
+#else
     const int keep = pr_keep();
+#endif
     const uint32_t g = pr_area.load(std::memory_order_relaxed);
     if (!keep || g < (uint32_t)keep) return;   // (Plus has no parallel replay: one replay thread looks pipelines up)
     const uint64_t after = vk_retirement_value();
@@ -16162,7 +16172,8 @@ uint64_t area_arriving_from() { return area_arriving_at.load(std::memory_order_a
 void pipeline_area_present() {
     if (!pr_keep()) return;
     static pipe_areas::AreaDetector areas;
-    const bool entered = areas.present(st_draws, (int64_t)texture_made());
+    const bool entered = areas.present(st_draws, (int64_t)texture_made(),
+                                       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     {   // (v0.8.65: where the quiet run began, for vk_texture.cpp's release before a load takes its memory)
         const uint64_t now = texture_frame_no();
         area_quiet_at.store(areas.quiet > 0 && now >= (uint64_t)areas.quiet ? now - (uint64_t)areas.quiet + 1 : 0,

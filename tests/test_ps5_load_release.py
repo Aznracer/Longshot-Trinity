@@ -39,9 +39,9 @@ int main() {
     int64_t draws = 0, made = 0;
     for (uint64_t now = 1; now <= 74; now++) {
         const bool quiet = (now >= 21 && now <= 32) || (now >= 63 && now <= 64);
-        draws += quiet ? 40 : 2000;
+        draws += quiet ? 39 : 2000;
         made += now >= 34 && now <= 40 ? 6 : 0;   // (the area's textures, from its second present on: 32 of them by the 39th)
-        areas.present(draws, made);
+        areas.present(draws, made, (int64_t)now * 70);   // (12 quiet ones: 0.8 s, a load's black screen)
         const bool come = areas.arriving(made), want_come = now >= 39 && now <= 62 && now < 33 + 60;
         if (come != want_come) printf("present %llu: an area arriving %d, want %d\n", (unsigned long long)now, come, want_come), bad++;
         const uint64_t got = FORMULA;

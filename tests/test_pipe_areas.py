@@ -26,10 +26,11 @@ using namespace pipe_areas;
 
 // presents: n frames of `draws` draws each, `tex` new textures a frame; true if an area was told in them
 static bool run(AreaDetector& a, int64_t& draws, int64_t& made, int n, int64_t per_frame, int64_t tex) {
+    static int64_t us = 0;   // (a steady clock, 60 presents a second)
     bool told = false;
     for (int i = 0; i < n; i++) {
-        draws += per_frame, made += tex;
-        told |= a.present(draws, made);
+        draws += per_frame, made += tex, us += 16667;
+        told |= a.present(draws, made, us / 1000);
     }
     return told;
 }
@@ -40,12 +41,16 @@ int main() {
     CHECK(keep_of("0", 3) == 0 && keep_of("1", 0) == 2 && keep_of("4", 0) == 4 && keep_of("-2", 3) == 0);
     CHECK(keep_of("", 3) == 3 && keep_of("x", 3) == 0);
 
+    // (v2.0.1) kept for long, and as short as before where memory is; off stays off, and a player's own low number is his
+    CHECK(keep_now(12, 4000) == 12 && keep_now(12, 600) == 12 && keep_now(12, 599) == 3 && keep_now(12, 0) == 3);
+    CHECK(keep_now(0, 0) == 0 && keep_now(2, 0) == 2 && keep_now(3, 100) == 3);
+
     // an area: a load's quiet frames, then gameplay making textures
     {
         AreaDetector a;
         int64_t draws = 0, made = 0;
         CHECK(!run(a, draws, made, 200, 1500, 0));    // (play)
-        CHECK(!run(a, draws, made, 30, 9, 0));        // (a load: black frames)
+        CHECK(!run(a, draws, made, 72, 9, 0));        // (a load: black frames; 1.2 s, the shortest of 165)
         CHECK(run(a, draws, made, 60, 1500, 2));      // (the new area: 120 textures in 60 presents)
         CHECK(!run(a, draws, made, 300, 1500, 1));    // (once only)
     }
@@ -67,8 +72,22 @@ int main() {
         AreaDetector a;
         int64_t draws = 0, made = 0;
         run(a, draws, made, 100, 1500, 0);
-        CHECK(!run(a, draws, made, 20, 50, 2));       // (40 made while loading)
+        CHECK(!run(a, draws, made, 6, 200, 0));       // (the fade)
+        CHECK(!run(a, draws, made, 60, 9, 1));        // (60 made while loading)
+        CHECK(!run(a, draws, made, 10, 200, 0));      // (and still little of the place)
         CHECK(run(a, draws, made, 60, 1500, 0));
+    }
+    {   // (v2.0.1) the map, opened and closed seven times: little is drawn and textures are made, on opening it and after, but the screen is never black for long
+        AreaDetector a;
+        int64_t draws = 0, made = 0;
+        run(a, draws, made, 100, 2500, 0);
+        for (int k = 0; k < 7; k++) {
+            CHECK(!run(a, draws, made, 40, 9, 1));    // (black for 0.65 s at most)
+            CHECK(!run(a, draws, made, 100, 120, 1) && !a.black);
+            for (int i = 0; i < 90; i++) CHECK(!run(a, draws, made, 1, 2500, 2) && !a.arriving(made));
+        }
+        CHECK(!run(a, draws, made, 300, 9, 0) && a.black && run(a, draws, made, 60, 2500, 2));   // (and a load after it is one)
+        CHECK(!run(a, draws, made, 100, 120, 1) && !a.black && !run(a, draws, made, 60, 2500, 2));   // (the map after a load: its black screen is not the map's)
     }
 
     // which pipelines leave, keep 3, at area 5: those drawn last in area 2 or before
@@ -105,6 +124,15 @@ def check_sources():
     keep = between(draw, "int pr_keep() {", "\n}\n")
     assert "#if defined(__PROSPERO__)" in keep and "platform_default = 3;" in keep and "platform_default = 0;" in keep
     assert 'pipe_areas::keep_of(getenv("RX_VK_PIPE_AREAS"), platform_default)' in keep
+
+    # (v2.0.1: a PS5 Pro keeps them for 12 areas, a base one for the code's 3, and the sweep asks how much memory is free)
+    pro = (ROOT / "host/ps5/pro_settings.h").read_text(encoding="utf-8")
+    assert '{"RX_VK_PIPE_AREAS", "12"}' in pro and "#RX_VK_PIPE_AREAS=12\n" in (ROOT / "ps5/settings/longshot_env.txt").read_text(encoding="utf-8")
+    sweep = between(draw, "void pipeline_sweep() {", "\n}\n")
+    assert "const int keep = pipe_areas::keep_now(pr_keep(), hos_ps5_direct_room() >> 20);" in sweep
+    # (one let go and drawn again: its shaders asked of the cache that has them in memory first, on the worker, and made as any other where it has not)
+    again = between(draw, "        VkPipeline full = VK_NULL_HANDLE;", "        if (full) {")
+    assert again.index("job->again") < again.index("asking(ask_start_first)") < again.index("-1, &none)") < again.index("if (!full) full = build_graphics(*job->p, job->s, job->at, job->topo);")
 
     # (the lookup: the sweep and the epoch first, before any table of this thread is read)
     look = between(draw, "PipeEntry* graphics_pipeline(const Program& p, const NvnState& s,", "\n}\n")
@@ -149,7 +177,7 @@ def check_sources():
 
     # (each present: an area told, and only what the GPU is past destroyed)
     present = between(draw, "void pipeline_area_present() {", "\n}\n")
-    assert "areas.present(st_draws, (int64_t)texture_made())" in present
+    assert "areas.present(st_draws, (int64_t)texture_made()," in present and "std::chrono::steady_clock::now()" in present
     assert "if (x.after > completed) return false;" in present and "vk_timeline_completed()" in present
     assert present.index("vk_timeline_completed()") < present.index("vkDestroyPipeline")
     stats = between(replay, "void log_frame_stats() {", "\n}\n")
