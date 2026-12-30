@@ -14142,6 +14142,7 @@ std::vector<NoteRef> start_note_refs(bool take) {
 /// was never prepared)
 #ifdef __PROSPERO__
 extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
+extern "C" void hos_ps5_trace(const char* fmt, ...);   // (host/ps5/trace_ps5.c: longshot_trace.txt)
 #endif
 /// (PS5) The first start's pipelines in launches of their own, as many as the console's memory holds each time. Each pipeline the
 /// driver compiles leaves ~1-2 MiB of the title heap in use (measured: 4.6 to 10.3 GB over 3,188 pipelines on a base console, with
@@ -14628,6 +14629,9 @@ bool notes_lost_by_driver() {
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
          lost ? ": it lost them (a driver update, or evicted): they are built again before the title"
               : "");
+#ifdef __PROSPERO__
+    hos_ps5_trace("shaders: %zu of %zu asked for are in radv-shader-cache%s", asked - cold_n, asked, lost ? ": they are made again now, on the console" : "");
+#endif
     return lost;
 }
 

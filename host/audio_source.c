@@ -25,13 +25,19 @@ uint8_t *hos_zs_read_romfs_named(const char *rel, size_t *n, size_t limit, const
 
 enum { AS_MAX_FILE = 64 << 20 };   /* (an archive's size, packed or not: the largest wanted one is about 1 MB) */
 
+#ifdef __PROSPERO__
+#include "test_build.h"
+#if TRINITY_TEST_BUILD
+static char as_weapons[768];   /* (which archives the two newest classes' sounds are in) */
+#endif
+#endif
 static AudioSourceTable as_table;
 static volatile LONG as_ready;   /* (set last: the table is only read after it) */
 
 const char *hos_audio_source_name(int cls) {
     static const char *const names[AUDIO_SOURCE_CLASSES] = {"none", "Navi's voice", "Navi's sounds", "targeting", "ocarina", "pick-ups",
                                                             "items", "fairies", "interface", "Stone of Agony", "low health",
-                                                            "fishing", "bottles"};
+                                                            "fishing", "bottles", "swords", "shields"};
     return cls >= 0 && cls < AUDIO_SOURCE_CLASSES ? names[cls] : "?";
 }
 
@@ -51,6 +57,18 @@ static void as_archive(void *arg, const char *name, int is_dir, uint64_t size) {
     a->names = grown;
     if ((a->names[a->n] = _strdup(name))) a->n++;
 }
+
+#if defined(__PROSPERO__) && TRINITY_TEST_BUILD
+static void as_weapons_of(const char *archive) {   /* (the archive just read: how many swords' and shields' sounds it added) */
+    static int had[2];
+    int now[2] = {0};
+    for (int i = 0; i < AUDIO_SOURCE_SLOTS; i++) now[0] += as_table.cls[i] == AUDIO_SOURCE_SWORD, now[1] += as_table.cls[i] == AUDIO_SOURCE_SHIELD;
+    const size_t at = strlen(as_weapons);
+    if (now[0] != had[0] || now[1] != had[1])
+        snprintf(as_weapons + at, sizeof as_weapons - at, "%s%s %d+%d", at ? ", " : "", archive, now[0] - had[0], now[1] - had[1]);
+    had[0] = now[0], had[1] = now[1];
+}
+#endif
 
 static int as_on(void) {
     static int on = -1;
@@ -79,6 +97,9 @@ void hos_audio_source_load(void) {
                                       bars ? "its table" : "not unpacked");
         } else {
             files++;
+#if defined(__PROSPERO__) && TRINITY_TEST_BUILD
+            as_weapons_of(archive);
+#endif
         }
         free(bars);
         free(found.names[k]);
@@ -95,6 +116,9 @@ void hos_audio_source_load(void) {
     hos_log("audio: %d sounds classed from %d archives (%s)%s", as_table.count, files, line,
             as_table.full ? "; the table is full, some are left out" : "");
     /* (what a run shows of the archives' dictionary: none read, no class found) */
+#if defined(__PROSPERO__) && TRINITY_TEST_BUILD
+    if (as_weapons[0]) hos_log("audio: swords and shields: %s", as_weapons);
+#endif
     hos_log("audio: %d of %d sound classes found, %d of %d sound archives read", classes, AUDIO_SOURCE_CLASSES - 1, files, found.n);
     InterlockedExchange(&as_ready, 1);
 }

@@ -34,6 +34,9 @@ What Longshot Trinity added
     Three-Dola (GPL-3.0-or-later), by way of PC Longshot; the effects are the console's own
   - the controller's speaker (host/ps5/hos_sdl_ps5.c pad_speaker_*): what plays there is PC Longshot's (host/pad_speaker.c, host/audio_source.c); that the console's
     port for it is sceAudioOut's type 4 is after chulinx's work for Longshot Oberon 4.6.0 (GPL-3.0)
+  - VRR on the PS5 (ps5/mesa-patches/0010-vrr.patch, ps5/sdk-patches/0002-vrr-calls.patch, gpu/vk/vrr_ps5.h): the console's two calls, what their answers mean and
+    the flips at once are after ProsperoLight by BlackBearRevived (its patches to PS5_Mesa) and punktfunk's client-ps5; the 120 Hz mode kept on an idle VRR display
+    is after PS5_Mesa's pull request 5 by bizkut (MIT, as Mesa)
   - where a new depth picture begins (gpu/vk/new_depth.h): after Longshot Oberon's sky fix by rimidalv333 (GPL-3.0)
   - the lock of the sounds' stop queue (game/oot_sites.c, host/nn_os_sync.c), a recording's copy kept while it is read (host/nvn_native.c), and the note controls with the frogs and the
     red-hatted scarecrow: after PC Longshot's #3474, #4051, #4280 and #4749 by llun

@@ -76,6 +76,7 @@
 #include "cxx_escape.h"   // (the replay's threads: their exceptions said, a start that fails at the commit limit stops as out of memory)
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "vrr_ps5.h"          // (v2.0.1: VRR on the console)
 #include "early_start.h"      // (v0.9.0: a frame's recording begun before the game's signal)
 #include "keep_trial.h"
 #include "play_cores.h"
@@ -93,6 +94,8 @@
 #include "end_times.h"
 #ifdef __PROSPERO__
 extern "C" void hos_ps5_frame_draws(int draws);   // (host/ps5/win32_ps5.c)
+extern "C" void hos_ps5_trace(const char* fmt, ...);   // (host/ps5/trace_ps5.c: longshot_trace.txt)
+extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
 extern "C" int hos_ps5_raise_thread(int steps);
 extern "C" void hos_ps5_tls_pin(size_t below);   // (host/ps5/tls_fast.c)
 #endif
@@ -6566,6 +6569,23 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
     const int64_t rounds = tex_move::line_capture.n;
     since_round = rounds != l_rounds ? 0 : since_round + 1, lates.rounds += rounds - l_rounds, l_rounds = rounds;
     if (lates.frame(took_ns, draws) && since_round <= frame_notes::Lates::kNear) lates.near_round++;
+#ifdef __PROSPERO__
+    {   // (v2.0.1: the session in longshot_trace.txt, for a player's report of a stutter)
+        static frame_notes::Session session;
+        static int64_t compiled = 0;
+        const auto of = [&](int phase) { return prof[phase] - l_prof[phase]; };
+        if (session.frame(took_ns, draws, of(PROF_PROGRAM) + of(PROF_PIPE), of(PROF_UPLOAD) + (import_ns - l_import_ns), wait - l_wait)) {
+            using S = frame_notes::Session;
+            const int64_t made = census.play_compiled.load(std::memory_order_relaxed);
+            hos_ps5_trace("%.0f min of play: %.1f pictures a second; %lld stops of 33 ms or more, the longest %.0f ms (%lld for shaders, %lld for textures, %lld for the graphics chip, %lld the game's own); "
+                          "%lld shaders were in no cache; %llu MiB free; output setting %d, upscaler %d, resolution %d, frame generation %d, HDR %d, cap %d%s",
+                          session.ns / 60e9, session.frames * 1e9 / (double)session.ns, (long long)session.longs(), session.longest / 1e6, (long long)session.by[S::kShaders],
+                          (long long)session.by[S::kTextures], (long long)session.by[S::kGpu], (long long)session.by[S::kGame], (long long)(made - compiled),
+                          (unsigned long long)(hos_ps5_direct_room() >> 20), opts.output_res, opts.dlss, opts.resolution, opts.framegen, opts.hdr, opts.fps_cap, vrr::remote.load(std::memory_order_relaxed) ? ", Remote Play" : "");
+            compiled = made, session.next();
+        }
+    }
+#endif
     static int64_t since = 0;
     if (lates.frame(took_ns, draws) && lates.n <= frame_notes::Lates::kPlaces) lates.at[lates.n - 1] = (int)(presents % 600);   // (v1.0.1: what is done every so many presents shows by its place)
     if (++since >= 600) {
@@ -7111,6 +7131,44 @@ static bool present_not_shown(const nvn_tex* t, uint64_t native_generation) {
              hold ? "not shown, the one before it stays" : "shown as it is", (unsigned long long)rule.broken);
     return hold || output_trial_skip_present(t, native_generation);
 }
+#ifdef __PROSPERO__
+/// (Longshot Trinity v2.0.1) VRR, once a game's present: asks the driver for it as the menu's rows and Remote Play say (vrr_ps5.h), and tells the log how the frames went
+void vrr_tick() {
+    if (!wsi_videoout_set_vrr || !wsi_videoout_vrr_state) return;
+    static vrr::Why last = vrr::kUnknown;
+    static int64_t look_at = 0, log_at = 0;
+    static int looks = 0, said = -9;
+    static uint64_t sum[4] = {};
+    const int64_t now = host->now_ns();
+    const bool look = now >= look_at;
+    if (look) {
+        look_at = now + 1000000000;
+        if (looks++ % 4 == 0 && hos_ps5_remote_play_now) vrr::remote.store(hos_ps5_remote_play_now() != 0, std::memory_order_relaxed);
+    }
+    const vrr::Why why = vrr::why(opts.vrr, opts.framegen, menu_fps_cap(), vrr::remote.load(std::memory_order_relaxed));
+    if (why != last) {
+        wsi_videoout_set_vrr(why == vrr::kAsked);
+        logf("vk: VRR: %s", vrr::told(why));
+        last = why;
+    }
+    if (!look) return;
+    uint64_t c[4] = {};
+    const int state = wsi_videoout_vrr_state(c);
+    vrr::state.store(state, std::memory_order_relaxed);
+    for (int i = 0; i < 4; i++) sum[i] += c[i];
+    if (state != said) {
+        logf("vk: VRR: %s", state == 1 ? "on: the frames set the TV's refresh" : state == 0 ? "the TV is held at its fixed rate" : state == 2 ? "asked for, and the TV keeps a fixed rate"
+                          : state == -2 ? "not on this output" : "not settled yet");
+        said = state, log_at = now + 60000000000;
+    }
+    if (now >= log_at && sum[0] + sum[1] + sum[2]) {
+        logf("vk: VRR: frames shown at once %llu, behind a refresh %llu, at the TV's own 48 Hz %llu; more than 20.8 ms after the one before %llu",
+             (unsigned long long)sum[0], (unsigned long long)sum[1], (unsigned long long)sum[2], (unsigned long long)sum[3]);
+        std::fill(std::begin(sum), std::end(sum), 0), log_at = now + 60000000000;
+    }
+}
+#endif
+
 void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {
     OutputTrialSource trial;
     trial.native_generation = native_generation;
@@ -7229,6 +7287,9 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         // before it submits its next frame, and the interpolation's GPU work (~1 ms) held it back. The display
         // thread's present follows it on the one queue. RX_VK_SHOT_MADE shots need it in this recording.)
         static const bool fg_inline = env_on("RX_VK_SHOT_MADE");
+#ifdef __PROSPERO__
+        vrr_tick();
+#endif
         framegen_memory_tick();   // (PS5: by the memory left, and off's images let go; here and not in framegen_on, which the display thread asks)
         const bool preview = trial.native_generation &&
                              trial.native_generation != output_kept_generation.load(std::memory_order_acquire);
@@ -9638,7 +9699,7 @@ enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEAS
                JOB_EVENT_SIGNAL, JOB_TEXELS_WRITTEN };
 /// (longshot, RX_VK_TEX_MOVES) Job::moves: a sampler's job that is one of the moves' instead (sampler_job). Not kinds of their own:
 /// the shape of replay_thread_main is the play profile's (v0.8.77)
-enum MoveKind { NO_MOVE, JOB_MOVES_LINE, JOB_TEXTURE_MOVED };
+enum MoveKind { NO_MOVE, JOB_MOVES_LINE, JOB_TEXTURE_MOVED, JOB_DONE_BEFORE };   // (v2.0.1, JOB_DONE_BEFORE: the place of a signal taken before its turn, early_start_jobs)
 struct Job {
     JobKind kind;
     std::vector<uint64_t> handles;
@@ -9671,6 +9732,7 @@ std::deque<Job> q_jobs;
 int q_presents = 0;
 bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
+int q_wanted = 0;                    // (v2.0.1: threads that wait for q_done now: q_mu)
 std::atomic<uint64_t> q_handed_at{0};   // (q_handed once the job is in the queue: looked at between two draws, early_start_op)
 // (longshot, the render thread) Whole frames, a test: RX_VK_FRAME_GATE=1. The render thread then starts a frame's jobs
 // when the frame's present has been handed over, not before, and the present is handed over after the main thread's
@@ -10030,6 +10092,7 @@ void sampler_job(const Job& j) {
         return;
     }
     case JOB_TEXTURE_MOVED: return do_texture_moved(&j.tex, j.move_from, j.move_watch);
+    case JOB_DONE_BEFORE: return;
     }
 }
 #ifdef __PROSPERO__
@@ -10070,8 +10133,21 @@ struct {
     // (the log's)
     int64_t frames = 0, lead_ns = 0, lead_works = 0, late = 0, lost = 0, wrong = 0, settle_ns = 0, waited_ns = 0;
     int64_t tails = 0, tail_ns = 0, tails_missed = 0;
+    int stop = -1;                    // (the kind of the job in the signal's way at the last look, -1: none)
+    int64_t passed = 0, stops[JOB_TEXELS_WRITTEN + 1] = {}, wanted = 0;
     EarlySettled sum{};
 } early;
+/// Whether the signal may be taken from behind a job between two draws. A registration changes no draw of the frame in hand, whichever comes first: the game's
+/// frame uses the slots it registered before its submits. (The moves' jobs take a capture of their own, as a submit does)
+early_start::Stands early_start_stands(const Job& j) {
+    using S = early_start::Stands;
+    switch (j.kind) {
+    case JOB_EVENT_SIGNAL: return j.ev_gpu == early.ev ? S::kSignal : S::kStops;
+    case JOB_REGISTER_SAMPLER: return j.moves == NO_MOVE || j.moves == JOB_DONE_BEFORE ? S::kLets : S::kStops;
+    case JOB_REGISTER_TEXTURE: case JOB_PRESENT: case JOB_TEXTURE_RELEASED: case JOB_PROGRAM_RELEASED: return S::kLets;
+    default: return S::kStops;
+    }
+}
 
 /// Whether the frame in hand may begin now
 bool early_start_due() {
@@ -10133,14 +10209,26 @@ void early_start_settle(bool signalled) {
 void early_start_jobs(bool recording) {
     while (g_early_on.load(std::memory_order_relaxed)) {
         Job j;
+        bool turn = true;   // (the first in the queue; the signal alone may be taken before its turn)
         {
             std::lock_guard lk(q_mu);
-            early.seen = q_handed;
+            early.seen = q_handed, early.stop = -1;
             if (q_jobs.empty()) return;
             const Job& f = q_jobs.front();
-            const bool ours = f.kind == JOB_EVENT_SIGNAL && f.ev_gpu == early.ev;
-            if (recording && !ours && f.kind != JOB_TEXTURE_RELEASED && f.kind != JOB_PROGRAM_RELEASED && f.kind != JOB_PRESENT) return;
-            j = std::move(q_jobs.front()), q_jobs.pop_front();
+            if (recording && f.kind != JOB_TEXTURE_RELEASED && f.kind != JOB_PROGRAM_RELEASED && f.kind != JOB_PRESENT) {
+                int stop;
+                const int at = early_start::signal_ahead(q_jobs, early_start_stands, stop);
+                if (stop >= 0) early.stop = q_jobs[(size_t)stop].kind;
+                if (at < 0) return;
+                if (at > 0) {   // (its place stays, and is counted as done in its turn: wait_queue_empty)
+                    turn = false, early.passed++;
+                    j = std::move(q_jobs[(size_t)at]);
+                    Job place{JOB_REGISTER_SAMPLER};
+                    place.moves = JOB_DONE_BEFORE, place.queued = j.queued;
+                    q_jobs[(size_t)at] = std::move(place);
+                }
+            }
+            if (turn) j = std::move(q_jobs.front()), q_jobs.pop_front();
         }
         std::unique_lock<decltype(replay_mu)> replaying(replay_mu, std::defer_lock);
         switch (j.kind) {
@@ -10194,6 +10282,7 @@ void early_start_jobs(bool recording) {
         }
         }
         if (replaying.owns_lock()) replaying.unlock();
+        if (!turn) continue;
         {
             std::lock_guard lk(q_mu);
             q_done++;
@@ -10207,7 +10296,7 @@ void early_start_op(uint32_t op) {
     if (q_handed_at.load(std::memory_order_acquire) != early.seen) early_start_jobs(true);
 }
 /// (v2.0.0, early_start.h TailWait) The frame's tail comes next (replay_mu held): what is recorded waits for the signal here, so that it can go to the graphics chip as a part of its own and the
-/// game's next frame waits for that one alone. As between two draws, a job that has to wait for the frame's last one ends it: the signal may be behind it
+/// game's next frame waits for that one alone. As between two draws, a job the signal may not be taken from behind ends it, and so does a thread that waits for the jobs in the queue
 void early_start_tail() {
     static const bool on = env_on_or("RX_VK_EARLY_TAIL", true);
     if (!on || !early.tail.due(bh_now())) return;
@@ -10218,12 +10307,14 @@ void early_start_tail() {
         const int64_t left = early_start::TailWait::kMostNs - (bh_now() - t0);
         std::unique_lock lk(q_mu);
         if (q_handed != early.seen) continue;   // (one more since that look)
-        const bool other = !q_jobs.empty();     // (what early_start_jobs leaves at the front)
+        const bool other = early.stop >= 0 || q_wanted > 0;
         if (!other && left > 0) {
             FpsRtWait rt_idle(fps_stats::kRtIdle);
-            q_cv.wait_for(lk, std::chrono::nanoseconds(left), [] { return !q_jobs.empty(); });
+            q_cv.wait_for(lk, std::chrono::nanoseconds(left), [] { return q_handed != early.seen || q_wanted > 0; });
             continue;
         }
+        if (early.stop >= 0) early.stops[early.stop]++;
+        else if (other) early.wanted++;
         lk.unlock();
         early.tails_missed++;
         if (const int64_t rest = other ? 0 : early.tail.missed(bh_now())) {
@@ -10295,8 +10386,13 @@ void early_start_log(double presents) {
          (double)s.left / f, (long long)s.waits, (double)s.wait_ns / 1e6 / (double)std::max<int64_t>(1, s.waits));
     if (early.tails) logf("vk: an early start, the frame's tail (RX_VK_EARLY_TAIL): %lld frames stopped where it begins until the signal, %.2f ms each; %lld of them for nothing", (long long)early.tails,
                           (double)early.tail_ns / 1e6 / (double)early.tails, (long long)early.tails_missed);
+    if (early.passed || early.tails_missed)
+        logf("vk: an early start: the signal taken from behind registrations in %lld frames; at a tail it was not looked for behind a submit %lld times, a texture's texels %lld, a move %lld, "
+             "another signal %lld; a thread waited for the queue there %lld times", (long long)early.passed, (long long)early.stops[JOB_SUBMIT], (long long)early.stops[JOB_TEXELS_WRITTEN],
+             (long long)early.stops[JOB_REGISTER_SAMPLER], (long long)early.stops[JOB_EVENT_SIGNAL], (long long)early.wanted);
     early.frames = early.lead_ns = early.lead_works = early.late = early.lost = early.wrong = early.settle_ns = early.waited_ns = 0;
-    early.tails = early.tail_ns = early.tails_missed = 0;
+    early.tails = early.tail_ns = early.tails_missed = early.passed = early.wanted = 0;
+    std::fill(std::begin(early.stops), std::end(early.stops), 0);
     early.sum = {};
     (void)presents;
 }
@@ -10629,7 +10725,9 @@ void wait_queue_empty() {
     if (q_done >= upto) return;
     if (gate_on() && upto > gate_upto) gate_upto = upto, gate_st.demands++, q_cv.notify_all();   // (on without their present)
     const int64_t t0 = bh_now();
+    q_wanted++, q_cv.notify_all();   // (a frame that waits at its tail goes on: early_start_tail)
     q_idle.wait(lk, [upto] { return q_done >= upto; });
+    q_wanted--;
     bh_st.catchup_ns += bh_now() - t0, bh_st.catchup_n++;
 }
 /// (work handed to the replay thread and not yet recorded)
@@ -11263,8 +11361,10 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME) return opts.pad_speaker_headphone_volume;
         if (id >= HOS_OPT_PAD_SPEAKER_CLASS && id < HOS_OPT_PAD_SPEAKER_CLASS + 9)   // (HOS_OPT_PAD_SPEAKER_OF: 141 to 149, then 150 to 152)
             return opts.pad_speaker[id - HOS_OPT_PAD_SPEAKER_CLASS];
-        if (id >= HOS_OPT_PAD_SPEAKER_CLASS2 && id < HOS_OPT_PAD_SPEAKER_CLASS2 + HOS_PAD_SPEAKER_CLASS_OPTIONS - 9)
+        if (id >= HOS_OPT_PAD_SPEAKER_CLASS2 && id < HOS_OPT_PAD_SPEAKER_CLASS2 + 3)
             return opts.pad_speaker[9 + id - HOS_OPT_PAD_SPEAKER_CLASS2];
+        if (id >= HOS_OPT_PAD_SPEAKER_CLASS3 && id < HOS_OPT_PAD_SPEAKER_CLASS3 + HOS_PAD_SPEAKER_CLASS_OPTIONS - 12)
+            return opts.pad_speaker[12 + id - HOS_OPT_PAD_SPEAKER_CLASS3];
         if (id == HOS_OPT_RENDER_THREAD) return async_on();   // (host/nvn_native.c: the present poll answered at once)
         if (id == HOS_OPT_NATIVE_ZSTD) return native_zstd_default.load(std::memory_order_acquire);   // (host/hos_zstd.c)
         /* (longshot) Vibration (host/vibration.h), and what plays the controller used last as the host wrote it back */

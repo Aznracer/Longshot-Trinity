@@ -24,6 +24,7 @@ enum {
     PAD_TRIGGER_CATCH = 2,      /* data: from (2 to 7), to (up to 8), how strong: a trigger's click */
     PAD_TRIGGER_SHAKE = 3,      /* data: from which place, how strong, frequency */
     PAD_TRIGGER_PULL_EACH = 4,  /* data: ten strengths, one a place */
+    PAD_TRIGGER_SLOPE = 5,      /* data: from (0 to 8), to (up to 9), how strong there and there (1 to 8) */
 };
 typedef struct { uint32_t mode; uint8_t zero[4], data[48]; } PadTrigger;
 typedef struct { uint8_t which, zero[7]; PadTrigger side[2]; } PadTriggers;   /* (which: 1 L2, 2 R2, 3 both; side: L2, R2) */
@@ -100,8 +101,22 @@ static inline void pad_feel_triggers(PadFeel *f, const PadFeelGame *g, float rum
     case PAD_ITEM_ROD: out[1] = rumble >= PAD_RUMBLE ? pad_trigger(PAD_TRIGGER_SHAKE, 0, pad_strength(rumble, 3), 12) : pad_trigger(PAD_TRIGGER_PULL, 2, 3, 0); break;
     }
 }
-/* The bow's pull as the plainer effect, for a console that does not take a strength for each place */
-static inline PadTrigger pad_trigger_plainer(PadTrigger t) { return t.mode == PAD_TRIGGER_PULL_EACH ? pad_trigger(PAD_TRIGGER_PULL, 2, 5, 0) : t; }
+/* The bow's pull for a console that does not take a strength for each place (0x80920001 on a PS5 Pro, 13.60). plainer 1: the one that grows from a place to another. 2: that one not taken either: the
+   plain pull, as strong as R2 is far down now (place, pad_pull_place), sent again as that changes */
+static inline PadTrigger pad_trigger_plainer(PadTrigger t, int plainer, int place) {
+    if (t.mode != PAD_TRIGGER_PULL_EACH || !plainer) return t;
+    if (plainer == 1) {
+        t = pad_trigger(PAD_TRIGGER_SLOPE, 1, 8, 2);
+        t.data[3] = 8;
+        return t;
+    }
+    return pad_trigger(PAD_TRIGGER_PULL, 1, place < 1 ? 2 : place > 6 ? 8 : place + 2, 0);
+}
+/* How far R2 is down, 0 to 9, from its 0 to 255. Held at the edge of a place it stays in the one it was in */
+static inline int pad_pull_place(int was, int r2) {
+    const int now = r2 * 10 / 256;
+    return now > was || r2 < was * 256 / 10 - 8 ? now : was;
+}
 
 /* The light bar's colour for the menu's row: 0 when there is none to show yet (no Link seen) */
 static inline int pad_feel_light(PadFeel *f, const PadFeelGame *g, int row, int64_t now, uint8_t rgb[3]) {

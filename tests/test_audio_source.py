@@ -70,7 +70,10 @@ int main(void) {
     assert(audio_source_class("DropItem", "SE_Obj_DropStart00") == AUDIO_SOURCE_PICKUP);
     assert(audio_source_class("Item_Bomb", "SE_Item_Bomb_Explosion_Water01") == AUDIO_SOURCE_ITEM);
     assert(audio_source_class("Weapon_Range_SlingShot", "SE_Weapon_Range_SlingShot_Release_00") == AUDIO_SOURCE_ITEM);
-    assert(audio_source_class("Weapon_Sword_Master", "x") == AUDIO_SOURCE_NONE);
+    assert(audio_source_class("Weapon_Sword_Master", "x") == AUDIO_SOURCE_SWORD && audio_source_class("Weapon_Hammer", "x") == AUDIO_SOURCE_SWORD);
+    assert(audio_source_class("Weapon_Shield_Deku", "x") == AUDIO_SOURCE_SHIELD && audio_source_class("Weapon_Bow", "x") == AUDIO_SOURCE_NONE);
+    assert(audio_source_class("Player_Adult", "SE_Player_SwordSwing00") == AUDIO_SOURCE_SWORD && audio_source_class("Player", "SE_Player_Shield_On") == AUDIO_SOURCE_SHIELD);
+    assert(audio_source_class("Enemy_Stalfos", "SE_Enemy_Stalfos_SwordSwing") == AUDIO_SOURCE_NONE);   /* (Link's alone) */
     assert(audio_source_class("UI_Static.Product.111", "SE_UI_PickUp_Rupee00") == AUDIO_SOURCE_PICKUP);
     assert(audio_source_class("UI_Static.Product.111", "SE_Sys_KeySmallGet_00") == AUDIO_SOURCE_PICKUP);
     assert(audio_source_class("UI_Static.Product.111", "8wRASE_Sys_PeaceOfHeart_5") == AUDIO_SOURCE_PICKUP);   /* metadata before the name */
@@ -91,9 +94,9 @@ int main(void) {
     assert(audio_source_class("Obj_Bottle_Letter", "x") == AUDIO_SOURCE_NONE);
     static const char *const archives[] = {"NV_USen_Custom_Navi", "Npc_Navi", "Dm_Npc_Navi", "Ocarina", "Armor_Child_AgonyStone", "Fairy",
         "RevivalFairy", "Obj_Rupee_Green", "Obj_Heart_Piece", "DropItem", "Item_Bomb", "Weapon_Range_Hookshot", "UI_Static.Product.111",
-        "Player", "Obj_Token_Gold", "Obj_MagicJar_Large", "Weapon_FishingRod", "Weapon_Lure", "Animal_Fish_Bass", "Weapon_Bottle_Poe"};
+        "Player", "Player_Adult", "Player_Child", "Weapon_Sword_Kokiri", "Weapon_Shield_Hylian", "Weapon_Hammer", "Weapon_DekuStick", "Obj_Token_Gold", "Obj_MagicJar_Large", "Weapon_FishingRod", "Weapon_Lure", "Animal_Fish_Bass", "Weapon_Bottle_Poe"};
     for (size_t i = 0; i < sizeof archives / sizeof *archives; i++) assert(audio_source_wants(archives[i]));
-    assert(!audio_source_wants("Player_Adult") && !audio_source_wants("NV_USen_Custom_Zelda") && !audio_source_wants("BGM_Static"));
+    assert(!audio_source_wants("Enemy_Stalfos") && !audio_source_wants("NV_USen_Custom_Zelda") && !audio_source_wants("BGM_Static"));
 
     /* ---- an archive: four assets, one with no wave, as the game's are laid out */
     enum { N = 0x20000 };

@@ -36,8 +36,9 @@ inline const char* help(const char* key) {
         {"camera_speed", "How fast the right stick turns the camera, in percent of the game's own speed. The game's own camera speed setting still applies."},
         {"vibration", "How the controller vibrates. Auto plays the game's HD rumble on the DualSense's voice coils (over Remote Play, as plain vibration, unless the row below says so). Basic is plain "
                       "vibration. Off stops it."},
-        {"@Controller speaker", "Navi, pick-ups, the ocarina and other game sounds on the DualSense's own speaker: which ones, and how loud. Headphones in the controller take them too."},
+        {"@Controller speaker", "Which sounds play from the DualSense's own speaker: Navi, pick-ups, the ocarina, items, swords and more, each off or on. Headphones in the controller take them too."},
         {"pad_speaker_volume", "How loud the controller's speaker plays, over the console's own volume for it. A short tone plays on it when you change this."},
+        {"pad_speaker_sync", "Lines up the sounds set to On + TV. If the controller plays later than the TV, go below 0: the TV waits. If the TV plays later, go above 0: the controller waits."},
         {"motion_controls", "Aims and looks with the DualSense's gyroscope where the game uses motion, as on the Switch."},
         {"sprint", "With Sprint On, click the left stick while moving: Link runs without rolling, talking or picking things up, and moves as before once you click it again. The Controls "
                    "page changes the button, and its Sprint Toggle cell whether you hold it."},
@@ -45,7 +46,7 @@ inline const char* help(const char* key) {
     for (const auto& r : t)
         if (key && !std::strcmp(r.key, key)) return r.help;
     if (key && !std::strncmp(key, "pad_speaker_", 12) && std::strcmp(key, "pad_speaker_sync"))
-        return "Where this kind of sound plays. Off: with the rest of the game's sound. Controller only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.";
+        return "Off: this sound plays on the TV, with the rest of the game. On: from the controller, and no longer on the TV. On + TV: from both.";
     return nullptr;
 }
 /// A row for what only a PC has: a window, a mouse, a keyboard, more than one graphics card or screen, RenHDrum's and the USB sound card's ways to a DualSense

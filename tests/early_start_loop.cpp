@@ -80,6 +80,7 @@ static int captures = 0, memory_works = 0;
 @JOB@
 static std::deque<Job> q_jobs;
 static uint64_t q_handed = 0, q_done = 0;
+static int q_wanted = 0;
 static std::atomic<uint64_t> q_handed_at{0};
 @QUEUE@
 static std::map<uint64_t, QueueRun> qruns;
@@ -96,7 +97,8 @@ static EarlySettled memory_early_settle() {
     g_early_on = false, settled_early++;
     return {};
 }
-static void memory_check_expect_capture(uint64_t) {}
+static uint64_t captures_taken = 0;
+static void memory_check_expect_capture(uint64_t seq) { CHECK(seq == ++captures_taken); }   // (in the order they were made: a submit's, a signal's)
 static void memory_co_window() {}
 static void memory_take_capture(uint64_t, uint64_t) { captures++; }
 static void submit_memory_work(uint64_t) { memory_works++; }
@@ -104,7 +106,7 @@ static void occ_visible_ahead(const uint64_t*, int, int, const uint8_t*) {}
 static int registered = 0, texels = 0, released = 0;
 static void register_texture_copy(int, const nvn_tex&, const nvn_view*) { registered++; }
 static void texture_texels_written(const nvn_tex*) { texels++; }
-static void sampler_job(const Job&) { registered++; }
+static void sampler_job(const Job& j) { registered += j.moves != JOB_DONE_BEFORE; }
 static bool burst_open = false;
 static std::vector<int> part;
 static void part_out() {
@@ -227,6 +229,7 @@ static void render_thread() {
         switch (j.kind) {
         case JOB_SUBMIT: {
             early.guard.submit();
+            memory_check_expect_capture(j.cap_seq);
             QueueRun& q = qruns[j.queue];
             if (q.blocked()) { submit_memory_work(j.value), q.later.push_back({std::move(j.handles), j.value}); break; }
             burst_begin(j.value);
@@ -241,11 +244,12 @@ static void render_thread() {
             break;
         case JOB_TEXTURE_RELEASED: if (blocked_n) held_tex_releases.push_back(j.tex); else released++; break;
         case JOB_PROGRAM_RELEASED: if (blocked_n) held_prog_releases.push_back(j.prog); else released++; break;
-        case JOB_REGISTER_TEXTURE: case JOB_REGISTER_SAMPLER: registered++; break;
+        case JOB_REGISTER_TEXTURE: registered++; break;
+        case JOB_REGISTER_SAMPLER: sampler_job(j); break;
         case JOB_TEXELS_WRITTEN: texels++; break;
         case JOB_EVENT_SIGNAL:
             { std::lock_guard ek(ev_cpu_mu); cpu_events.insert(j.ev_gpu); }
-            memory_take_capture(0, 0), early.guard.signal();
+            memory_check_expect_capture(j.cap_seq), memory_take_capture(0, 0), early.guard.signal();
             ev_values[j.ev_gpu] = j.ev_value;
             burst_begin(0), schedule(), burst_end();
             break;
@@ -257,9 +261,10 @@ static void render_thread() {
     }
 }
 static void enqueue(Job&& j) {
-    static uint64_t value = 0;
+    static uint64_t value = 0, caps = 0;
     std::lock_guard lk(q_mu);
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++value;
+    if (j.kind == JOB_SUBMIT || j.kind == JOB_EVENT_SIGNAL) j.cap_seq = ++caps;
     q_handed++;
     q_jobs.push_back(std::move(j));
     q_handed_at.store(q_handed, std::memory_order_release);
@@ -316,11 +321,20 @@ int main(int argc, char** argv) {
         other();
         if (f > 1) {   // (step 1 of the console's order: the frame before is recorded, and the GPU all but done with it)
             std::unique_lock lk(q_mu);
-            CHECK(q_idle.wait_for(lk, std::chrono::seconds(20), [&] { return q_done >= before; }));
+            if (q_done < before) {   // (as wait_queue_empty)
+                q_wanted++, q_cv.notify_all();
+                CHECK(q_idle.wait_for(lk, std::chrono::seconds(20), [&] { return q_done >= before; }));
+                q_wanted--;
+            }
+            CHECK(q_done <= q_handed);
         }
         std::this_thread::sleep_for(std::chrono::microseconds(R(5) ? 300 + R(900) : 6000));
         other();
-        const bool early_present = R(6) == 0;
+        for (int i = R(3) ? 0 : 1 + R(12); i > 0; i--) {   // (already at the next frame's render targets when it signals)
+            Job j{R(4) ? JOB_REGISTER_TEXTURE : JOB_REGISTER_SAMPLER};
+            regs++, enqueue(std::move(j));
+        }
+        const bool early_present = R(6) == 0 && f > 1;   // (the first frame's: nothing says yet that the event is one the CPU signals)
         Job p{JOB_PRESENT};
         p.output_generation = (uint64_t)f;
         if (early_present) enqueue(Job(p));
@@ -338,6 +352,7 @@ int main(int argc, char** argv) {
     over = true, q_cv.notify_all(), render.join();
     printf("mode %d: %lld frames of %d began early, %lld draws before the signal, %lld recorded whole before it, %lld without it, %lld waits forced\n", mode, (long long)starts, frames,
            (long long)early.lead_works, (long long)early.late, (long long)early.lost, (long long)lost);
+    printf("  %lld frames had their signal taken from behind registrations\n", (long long)early.passed);
     printf("  %lld frames waited at their tail, %.2f ms each, %lld for nothing; %lld went out in two, %lld whole\n", (long long)early.tails, (double)early.tail_ns / 1e6 / (double)std::max<int64_t>(1, early.tails),
            (long long)early.tails_missed, (long long)tails_apart, (long long)tails_whole);
     CHECK(!early.tails || early.tail_ns / early.tails < early_start::TailWait::kMostNs + 20000000);
@@ -352,6 +367,6 @@ int main(int argc, char** argv) {
     if (!mode) {
         for (int f = 0; f < frames; f++) CHECK(shown[(size_t)f].second == want_shown[(size_t)f]);   // (a frame's draws all sent before it is shown, and none of the next's)
     }
-    if (starts <= frames / 3 || early.lead_works <= 200 || !early.late || (mode && !early.lost) || tails_apart < 20) return puts("too little of it"), 3;   // (a busy machine: run again)
+    if (starts <= frames / 3 || early.lead_works <= 200 || !early.late || (mode && !early.lost) || tails_apart < 20 || early.passed < 10) return puts("too little of it"), 3;   // (a busy machine: run again)
     puts("OK");
 }

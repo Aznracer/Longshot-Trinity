@@ -31,10 +31,24 @@ enum {
     AUDIO_SOURCE_LOW_HEALTH,   /* the alarm while the hearts run low: Player's SE_Sys_HeartAlert */
     AUDIO_SOURCE_FISHING,      /* the rod's reel, the lures, and a fish biting or hooked */
     AUDIO_SOURCE_BOTTLE,       /* a bottle in use: a bug, a fish, a Poe caught; a potion */
+    AUDIO_SOURCE_SWORD,        /* (Longshot Trinity v2.0.1) swords, the Megaton Hammer and the Deku Stick */
+    AUDIO_SOURCE_SHIELD,       /* (likewise) shields */
     AUDIO_SOURCE_CLASSES
 };
 
 static inline int audio_source_starts(const char *s, const char *prefix) { return strncmp(s, prefix, strlen(prefix)) == 0; }
+
+/* (Longshot Trinity v2.0.1) Link's own archives, which may hold a weapon's sounds beside its actor's: only those of them are classed */
+static inline int audio_source_links(const char *archive) {
+    return !strcmp(archive, "Player") || !strcmp(archive, "Player_Adult") || !strcmp(archive, "Player_Child");
+}
+static inline int audio_source_weapon(const char *archive, const char *asset) {
+    if (audio_source_starts(archive, "Weapon_Sword_") || !strcmp(archive, "Weapon_Hammer") || !strcmp(archive, "Weapon_DekuStick")) return AUDIO_SOURCE_SWORD;
+    if (audio_source_starts(archive, "Weapon_Shield_")) return AUDIO_SOURCE_SHIELD;
+    if (!audio_source_links(archive)) return AUDIO_SOURCE_NONE;
+    if (strstr(asset, "Sword") || strstr(asset, "Hammer") || strstr(asset, "DekuStick")) return AUDIO_SOURCE_SWORD;
+    return strstr(asset, "Shield") ? AUDIO_SOURCE_SHIELD : AUDIO_SOURCE_NONE;
+}
 
 /* The class of an asset, by its archive's name (the file's, without ".bars.zs") and its own. An asset's name may carry
    bytes of its metadata before it (it is found as the last name-like run in it), so it is matched by what it contains. */
@@ -50,7 +64,9 @@ static inline int audio_source_class(const char *archive, const char *asset) {
     if (audio_source_starts(archive, "Obj_Rupee") || audio_source_starts(archive, "Obj_Heart") || !strcmp(archive, "DropItem") ||
         !strcmp(archive, "Obj_Token_Gold") || audio_source_starts(archive, "Obj_MagicJar_"))
         return AUDIO_SOURCE_PICKUP;
-    if (!strcmp(archive, "Player")) return strstr(asset, "SE_Sys_HeartAlert") ? AUDIO_SOURCE_LOW_HEALTH : AUDIO_SOURCE_NONE;
+    if (!strcmp(archive, "Player") && strstr(asset, "SE_Sys_HeartAlert")) return AUDIO_SOURCE_LOW_HEALTH;
+    const int weapon = audio_source_weapon(archive, asset);
+    if (weapon != AUDIO_SOURCE_NONE) return weapon;
     if (!strcmp(archive, "Weapon_FishingRod") || !strcmp(archive, "Weapon_Lure") || !strcmp(archive, "Weapon_SinkingLure"))
         return AUDIO_SOURCE_FISHING;
     if (audio_source_starts(archive, "Animal_Fish_"))   /* (a fish's bite and the hook taking it; not its splashes) */
@@ -74,7 +90,8 @@ static inline int audio_source_wants(const char *archive) {
            !strcmp(archive, "Fairy") || !strcmp(archive, "RevivalFairy") || audio_source_starts(archive, "Obj_Rupee") ||
            audio_source_starts(archive, "Obj_Heart") || !strcmp(archive, "DropItem") || audio_source_starts(archive, "Item_") ||
            audio_source_starts(archive, "Weapon_Range_") || audio_source_starts(archive, "UI_Static") ||
-           !strcmp(archive, "Obj_Token_Gold") || audio_source_starts(archive, "Obj_MagicJar_") || !strcmp(archive, "Player") ||
+           !strcmp(archive, "Obj_Token_Gold") || audio_source_starts(archive, "Obj_MagicJar_") || audio_source_links(archive) ||
+           audio_source_weapon(archive, "") != AUDIO_SOURCE_NONE ||
            !strcmp(archive, "Weapon_FishingRod") || !strcmp(archive, "Weapon_Lure") || !strcmp(archive, "Weapon_SinkingLure") ||
            audio_source_starts(archive, "Animal_Fish_") || audio_source_starts(archive, "Weapon_Bottle_");
 }

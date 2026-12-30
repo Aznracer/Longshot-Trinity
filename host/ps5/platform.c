@@ -467,6 +467,13 @@ pad_trigger_effects(const void *effects)
 }
 
 int
+pad_r2(void)
+{
+   const struct pad_player_state *state = pad_state(0);
+   return state == NULL ? 0 : state->last.r2;
+}
+
+int
 pad_opening(void)
 {
    return pad_state(0) == NULL ? 0 : pad_openings;
@@ -492,6 +499,10 @@ pad_light_bar(uint8_t r, uint8_t g, uint8_t b)
  * 2048, in steps of 256 (the sizes the port takes). v0.8.74: 256 unless set, as v0.8.66 */
 static int audio_grain = 256;
 #define AUDIO_ALREADY_INITIALISED ((int)0x8026000e)
+
+/* sceAudioOutOpen's formats: 16-bit stereo, and 16-bit with eight channels (v2.0.1, as Longshot Oberon's @mtp-24 found it plays 5.1) */
+#define AUDIO_S16_STEREO 1
+#define AUDIO_S16_8CH 2
 
 static int32_t audio_port = -1;
 static pthread_t audio_thread;
@@ -530,7 +541,7 @@ static void *
 audio_main(void *unused)
 {
    (void)unused;
-   static int16_t grain[AUDIO_GRAIN_MAX * 2] __attribute__((aligned(64)));
+   static int16_t grain[AUDIO_GRAIN_MAX * 8] __attribute__((aligned(64)));
    unsigned errors = 0;
    platform_raise_sound_thread("output");
    double taken = 0.0; /* (when the last grain was taken) */
@@ -558,8 +569,9 @@ audio_main(void *unused)
 }
 
 bool
-audio_start(audio_fill_fn fill, void *user)
+audio_start(audio_fill_fn fill, void *user, int channels)
 {
+   const uint32_t format = channels == 8 ? AUDIO_S16_8CH : AUDIO_S16_STEREO;
    if (audio_port >= 0 || fill == NULL)
       return false;
    const int init = sceAudioOutInit();
@@ -573,15 +585,15 @@ audio_start(audio_fill_fn fill, void *user)
       audio_grain = 256;
    if (audio_grain > AUDIO_GRAIN_MAX)
       audio_grain = AUDIO_GRAIN_MAX;
-   /* The system user's main port: 48 kHz, 16-bit stereo. */
-   audio_port = sceAudioOutOpen(0xff, 0, 0, (uint32_t)audio_grain, 48000, 1);
+   /* The system user's main port: 48 kHz, 16-bit. */
+   audio_port = sceAudioOutOpen(0xff, 0, 0, (uint32_t)audio_grain, 48000, format);
    if (audio_port < 0 && audio_grain != 256) { /* (the size every build before took) */
       say("audio: a grain of %d frames not taken (0x%08x): 256", audio_grain, (unsigned)audio_port);
       audio_grain = 256;
-      audio_port = sceAudioOutOpen(0xff, 0, 0, (uint32_t)audio_grain, 48000, 1);
+      audio_port = sceAudioOutOpen(0xff, 0, 0, (uint32_t)audio_grain, 48000, format);
    }
    if (audio_port < 0) {
-      say("audio: sceAudioOutOpen 0x%08x", (unsigned)audio_port);
+      say("audio: sceAudioOutOpen 0x%08x (%d channels)", (unsigned)audio_port, channels);
       audio_port = -1;
       return false;
    }
@@ -595,7 +607,7 @@ audio_start(audio_fill_fn fill, void *user)
       audio_port = -1;
       return false;
    }
-   say("audio: 48 kHz stereo on port %d, %d frames at a time (HOS_PS5_AUDIO_GRAIN)", (int)audio_port, audio_grain);
+   say("audio: 48 kHz %s on port %d, %d frames at a time (HOS_PS5_AUDIO_GRAIN)", channels == 8 ? "5.1 (eight channels)" : "stereo", (int)audio_port, audio_grain);
    return true;
 }
 

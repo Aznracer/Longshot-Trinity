@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """A save put in import-save (Longshot Trinity v0.8.88, host/ps5/import_save.c), with made-up saves in a temp folder: found
-from any emulator's layout, checked, the old one kept, taken once; and whole after a start cut at any of its moves."""
+from any emulator's layout, checked, the old one kept, taken once; and whole after a start cut at any of its moves.
+As root (the console's title is not: these cases run it as another user, and are left out where the test can't) saves another program put there by hand: made the
+game's own at the start, nothing deleted (v2.0.1)."""
 import datetime
 import os
 import shutil
@@ -50,7 +52,12 @@ static FILE *test_fopen(const char *a, const char *how) { FILE *r; if (*how != '
 #define fopen test_fopen
 #include "ps5/import_save.c"
 void hos_ps5_notify(const char *text) { printf("%s\n", text); }
-int main(void) { hos_ps5_import_save(); return 0; }
+int main(void) {
+    const char *as = getenv("AS");   /* (the title's user, which is not the one the files were copied by) */
+    if (as && (setgid((gid_t)atoi(as)) || setuid((uid_t)atoi(as)))) return 3;
+    hos_ps5_import_save();
+    return 0;
+}
 """
 bad = []
 
@@ -108,6 +115,108 @@ class Console:
 
     def leftovers(self):
         return [p.name for p in (self.app / "user").glob("save-incoming*")]
+
+
+GAME = 65534
+
+
+def owned(path, user, folders=0o755, files=0o644):
+    for p in [path] + list(path.rglob("*")):
+        os.chown(p, user, user)
+        os.chmod(p, folders if p.is_dir() else files)
+
+
+def by_hand(tmp, exe, new, want):
+    """Files of another program's, as the game's own user finds them"""
+    at = Path(tmp)
+    while at != at.parent:   # (the test's folder, open to that user)
+        if at.stat().st_uid == os.geteuid():
+            at.chmod(at.stat().st_mode | 0o055)
+        at = at.parent
+
+    def console(own=True):
+        c = Console(tmp, exe, own)
+        for p in (c.root, c.data, c.app):
+            p.chmod(0o777)
+        if own:
+            owned(c.app / "user", GAME)
+        return c
+
+    def writable(c, name):
+        r = subprocess.run([sys.executable, "-I", "-c", "import os, sys\nos.setgid(%d), os.setuid(%d)\n"
+                            "for d, _, fs in os.walk(sys.argv[1]):\n    open(os.path.join(d, 'x'), 'wb').close(), os.unlink(os.path.join(d, 'x'))\n"
+                            "    for f in fs: open(os.path.join(d, f), 'rb+').close()" % (GAME, GAME), str(c.app / "user" / "save")], capture_output=True, text=True)
+        check(r.returncode == 0, name + ": the game writes it: " + r.stderr[-200:])
+
+    asides = lambda c: [tree(p) for p in sorted(c.app.rglob("*.before-*"))]   # noqa: E731
+    hand = {"the save's folder": lambda c: owned(c.save, 0), "user/save": lambda c: owned(c.app / "user" / "save", 0), "the user folder": lambda c: owned(c.app / "user", 0),
+            "one file": lambda c: os.chown(c.save / "slot_00" / "progress.sav", 0, 0), "one slot": lambda c: owned(c.save / "slot_01", 0)}
+    for name, make_hand in hand.items():
+        c = console()
+        make_hand(c)
+        said = c.start(AS=str(GAME))
+        check(tree(c.save) == c.own and "the game's own now" in said, "%s by hand: the save is as it was: %s" % (name, said))
+        check(len(asides(c)) == 1 and any(k.endswith("option.sav") for k in asides(c)[0]), "%s by hand: what was copied in is kept" % name)
+        writable(c, name + " by hand")
+        check(not c.leftovers() and c.start(AS=str(GAME)) == "" and len(asides(c)) == 1, "%s by hand: once" % name)
+        # an import over it, at the same start
+        c = console()
+        make_hand(c)
+        shutil.copytree(new, c.drop), owned(c.drop, 0)
+        said = c.start(AS=str(GAME))
+        check(tree(c.save) == want and "Save imported: 2 slots" in said, "%s by hand, and a save sent: %s" % (name, said))
+        writable(c, name + " by hand, and a save sent")
+        check("mported" not in c.start(AS=str(GAME)), "%s by hand, and a save sent: once" % name)
+    # what was taken before stays known in the new user folder
+    c = console()
+    shutil.copytree(new, c.drop)
+    c.start(STAY="1")
+    (c.save / "slot_00" / "progress.sav").write_bytes(b"played on")
+    owned(c.app / "user", 0)
+    c.start(AS=str(GAME), STAY="1")
+    check(c.drop.exists() and (c.save / "slot_00" / "progress.sav").read_bytes() == b"played on", "the user folder by hand: a save taken before is not taken again")
+    # one the game may not even read; its own is never touched
+    c = console()
+    owned(c.save, 0, 0o700, 0o600)
+    said = c.start(AS=str(GAME))
+    check("can't be read" in said and not c.save.exists() and len(asides(c)) == 1, "a save not to be read: put aside, and said: " + said)
+    writable(c, "a save not to be read")
+    c = console()
+    shutil.copytree(new, c.drop), owned(c.drop, 0, 0o700, 0o600)
+    said = c.start(AS=str(GAME))
+    check("can't be read" in said and tree(c.save) == c.own and not asides(c), "a sent save not to be read: said: " + said)
+    shutil.rmtree(c.drop), shutil.copytree(new, c.drop), owned(c.drop, 0, 0o755, 0o600)
+    said = c.start(AS=str(GAME))
+    check("another program's" in said and tree(c.save) == c.own, "a sent save's files not to be read: said: " + said)
+    # the working copy of another build's; the title folder itself closed
+    c = console()
+    make(c.app / "user" / "save-work" / UID, b"WORK"), owned(c.app / "user" / "save-work", 0)
+    c.start(AS=str(GAME))
+    check(tree(c.save) == c.own and not (c.app / "user" / "save-work").exists(), "a working copy by hand: put aside")
+    c = console()
+    owned(c.app / "user", 0), c.app.chmod(0o755)
+    said = c.start(AS=str(GAME))
+    check("full rights (777)" in said and tree(c.save) == c.own, "nothing can be moved: said, nothing changed: " + said)
+    # a start cut at any step
+    cuts = 0
+    for name in ("the save's folder", "the user folder"):
+        for sign in (1, -1):
+            n = 0
+            while True:
+                n += 1
+                c = console()
+                hand[name](c)
+                c.start(CUT=str(sign * n), AS=str(GAME))
+                if not c.cut:
+                    break
+                cuts += 1
+                c.start(AS=str(GAME))
+                at = "%s by hand, cut at %d" % (name, sign * n)
+                check(tree(c.save) == c.own or c.own in [tree(p) for p in c.app.rglob(UID)], at + ": the save is whole somewhere")
+                check(tree(c.save) == c.own, at + ": and in its place")
+                writable(c, at)
+                shutil.rmtree(c.root)
+    check(cuts > 30, "cuts tried by hand: %d" % cuts)
 
 
 def main():
@@ -219,6 +328,10 @@ def main():
                     check((c.save / "slot_00" / "progress.sav").read_bytes() == b"played on", name + ": play goes on")
                     shutil.rmtree(c.root)
         check(cuts > 200, "cuts tried: %d" % cuts)
+        if os.name == "posix" and os.geteuid() == 0:
+            by_hand(tmp, exe, new, want)
+        else:
+            print("(not root: saves another program put there are not tried)")
     main_c = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
     order = [main_c.index(s) for s in ("    hos_ps5_migrate_old_id();", "    hos_ps5_import_save();", "before anything writes there, --prepare-shaders too")]
     check(order == sorted(order), "before anything opens the saves, after an old title's are brought over")

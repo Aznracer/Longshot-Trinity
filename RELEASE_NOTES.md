@@ -1,68 +1,57 @@
-# v2.0.0
+# v2.0.1
 
-Native 4K at 60 fps on a PS5 Pro, the whole DualSense, Hyrule at Christmas, songs that hold their frame rate, and more free memory in long sessions.
+Saves from your own Switch 2, 5.1 sound, VRR, songs, native 4K over Remote Play, and the sounds from the controller.
 
-**The shaders changed in this version**: see Upgrading below.
+**From v2.0.0 the shaders stay as they are**: copy `eboot.bin` and `sce_sys/param.json`, and register the game again for VRR (Upgrading below).
 
-**Native 4K**
-- A PS5 Pro starts at **3840x2160 with nothing scaled**: no upscaler, 60 fps, HDR and frame generation off. It is the sharpest picture, with rougher edges, and ran at 59.8 fps on average over 23 minutes and six places, at 55 or more for 99% of the time
-- **Quality preset**, on the menu's Graphics tab, has the other way to play a Pro beside it: **PS5 Pro 1440p, 120 FPS**, with the game's own upscaler and frame generation. The presets for a base PS5 and for a 1080p display are as they were, and **Custom** is each row as you set it
-- If you played with what v1.5.0 came with, you go on in native 4K. With HDR or frame generation on, or a preset or settings of your own, everything stays as you had it
-- Over Remote Play it plays at 1440p with the game's own upscaler, as before
+**Saves**
+- **A save from a real console no longer closes the game.** Such a save is linked to a Nintendo Account, and the game then asked the system for something Trinity did not answer: it closed about 22 seconds into every start. Import your save again. Nothing goes online (the fix is PC Longshot's, by MarkT93)
+- A save, or the whole `user` folder, copied into the title folder by hand can belong to the program that copied it. The game could then not write its saves, or not start, and **Import a save** failed over it. Now the game makes its own copy at the start. The folder you copied in is kept beside it, with `.before-` and the time in its name
+- When a save you sent can't be read, the screen says so
 
-**Frame rate**
-- **Songs:** the frame rate fell for two seconds as the ocarina played, and in a few busy fights. The game waited for the graphics chip's whole frame there. The end of the frame is handed over at its own time now
-- **Turning the camera and arriving:** textures that come back are put in order by three helper threads, where the thread that draws did it alone. 100 MB of them take 10 ms of an arrival's frame now, where they took 16
-- **Textures behind you** stay 5 seconds longer while there is memory to spare, so a look over the shoulder brings far fewer of them back
-- **Stops now and then:** after a warp a frame could stand still for up to a tenth of a second, as old copies of the textures' memory were cleared away at once. They go a few at a time now
-- What the console compiles as you play is kept on its drive for the next time. It never was, though it tried
-- Lossless Scaling takes less of the graphics chip at 4K: the part that finds how things move is no larger there than at 1440p
+**5.1 sound**
+- **Speaker layout** on the menu's Audio tab plays real 5.1 now: choose **5.1** and start the game again. In v2.0.0 that setting left out the center speaker, and with it the voices. **Auto** is stereo on the PS5, which does not tell the game what speakers you have (the console's 5.1 output is from Longshot Oberon, by mtp-24). I have no 5.1 system to hear it on, so please tell me how it sounds
 
-**Memory**
-- After many warps, half a gigabyte lay unused in small pieces while textures were made small for want of room. The game's program uses those pieces now
-- A shader's code is let go once its program is made (JorgeHSantana's work, PS5_Longshot)
-- The graphics driver kept some 400 MB more than it used after twenty minutes of play. Finished shaders stay in their file until they are asked for, and are in memory once, not twice
-- 4 to 5 MB more were held for each minute of play, for locks the game had finished with. They are given back (from Grapnel Shot Next, by hypnotiqphil)
+**VRR (variable refresh rate)**
+- On a TV with VRR and 120 Hz the TV shows each frame when it is done, so a drop under 60, as while a song plays, looks smoother
+- For it: VRR on in the PS5's Settings > Screen and Video > Video Output, and in the TV's own settings; **Frame generation** Off, as it comes. With Frame generation on, and over Remote Play, the TV stays at its fixed refresh rate as before
+- When you open the PS5's own menu with the PS button, the TV goes back to its fixed refresh rate. VRR returns by itself about three seconds after you close it
+- **VRR** on the menu's Graphics tab turns it off or on at once. The line under it says whether the TV does it, and if not, why
+- Until now the PS5 refused it from Trinity: one of the title's flags told it not to
 
-**New shaders**
-- The first run after the shaders are made is as smooth as the ones after it. Until now it had a short stop wherever something was drawn for the first time
+**Songs**
+- While the ocarina plays, the frame rate should fall less (made for it, not measured over a long run yet). The game's main thread runs late there, and the frame it lets go stood behind work for the next one and reached the graphics chip as one piece
+- Two waits in the graphics driver never slept: they went round on a processor core for as long as they lasted
 
-**Controller**
-- **HD rumble** is twice as strong at the same **Vibration strength**. If it is still too soft or too strong for you, that row goes from 25% to 200%
-- **Adaptive triggers:** R2 feels like what Link holds on it. A bow's string pulls back, and is slack with no arrows; the Hookshot has a catch; the Megaton Hammer is heavy, and the ground shakes after a blow; the rod shakes with a fish on the line. L2 shakes when he is hit
-- **Light bar:** green, red or blue as Link's tunic is, or green to red as he loses his hearts. It flashes red when he is hit and glows orange at his last heart
-- **Controller sounds:** Navi, pick-ups, the ocarina, menus and more from the controller's own speaker. Which ones, and how loud, is on the Audio tab under **Controller speaker**. Not over Remote Play, which has no way for them
-- Each of the three can be turned off in the menu. How strong the triggers and how loud the speaker are is in the PS5's own settings too
-- **HD rumble over Remote Play** works, with a DualSense: a new row on the Controls tab, off at first. Turn it on and press **Test vibration**. If your app or controller plays nothing, turn it off again for plain vibration
+**Remote Play**
+- It draws native 4K now, as on the TV. v2.0.0 went down to 1440p with the game's upscaler there. Remote Play still sends 1080p at most, so the picture is made smaller for it: each pixel is made of the 4K ones under it, which shows finer detail than 1440p did
+- Not fast enough for you? Choose **PS5 Pro 1440p, 120 FPS** under **Quality preset**, with **Frame generation** off if you do not want it
 
-**Picture**
-- Random flashes, and a crash long into a session: the graphics driver could lose count of how far the graphics chip was, and used memory again too early. It counts right now (found by rimidalv333, Longshot Oberon)
-- Objects that flashed for a moment as you came into a place: a frame now waits up to 3 ms for their shaders
-- Phantom Ganon's paintings no longer have dark spots and black strokes (from PC Longshot, by llun)
-- The thin red line on the street of the child's Market is gone (from PC Longshot, by DanGM)
-- Far trees no longer blink from the top of Death Mountain (from PC Longshot, by llun)
-- **Grass distance** at 2x, 3x and 4x no longer makes the grass flicker (from PC Longshot, by llun), and keeps the grass of the fields full farther out, where it moved the forest's short blades alone
-- The textures that give surfaces their relief have finer steps, at the same size (from PC Longshot, by HumanBean)
-- Less banding in smooth surfaces, such as a sky or a wall in the shade (after rimidalv333's encoder, Longshot Oberon and PS5_Mariachii)
-- Frame generation by MihawkGen, the one that needs no `Lossless.dll`, no longer empties the graphics chip's cache at each of its steps. Its frames are the same (after rimidalv333's work on PS5_Mariachii). And **Frame generation by** can be set to it again: the row skipped it
-- The performance overlay names Longshot Trinity / Aznracer, so a picture of it says which port it is
-- **Output resolution** has two sizes between 1440p and 1800p, 2816x1584 and 2944x1656, between the two presets for a Pro
-- The performance overlay's VRAM line (Dev) says what the renderer holds and what is free. It was red at "3.2 of 2.5 GB" in ordinary play, which meant nothing
+**Controller sounds**
+- **Controller sounds**, on the menu's Audio tab, turns the DualSense's speaker off or on, and **Controller volume** under it sets how loud it is, from 0 to 200%
+- **Choose controller sounds** has 14 kinds of sounds: Navi's voice, Navi's flight, Z-targeting, the ocarina, pick-ups, items, fairies, the menus, the Stone of Agony, the low health alarm, fishing, bottles, swords and shields. Each is **Off** (it plays on the TV), **On** (from the controller alone) or **On + TV**. **All sounds** turns every one of them off or on at once
+- Swords and shields are new, and off until you turn them on
+- What you chose in v2.0.0 stays
 
-**Christmas event**
-- Hyrule in winter, from PC Longshot's Christmas mod by omgitsgela: snow on the ground, the roofs and the trees, storms that come and go, strings of lights, decorated trees, snowmen, presents, and hats on the Tektites of Kokiri Forest and the child's Death Mountain Trail
-- On the Gameplay tab, **Christmas event** has it on December 24 and 25, always, or never. **Snow on the ground**, **Falling snow** and **Lights and decorations** under it can each be turned off
-- The first time you visit a place with it on, the ground's snow settles over some seconds: the console makes the shaders for it, once
+**Adaptive triggers**
+- The bow's string pulls back harder the farther R2 is down. A PS5 Pro does not take the effect made for it, so the string pulled the same all the way
+
+**When something goes wrong**
+- `longshot_trace.txt`, in the title's folder, now says why the game closed, and how it runs: the frame rate, how many stops there were and what they waited for, a line after the first minute and then every five. Send that file with a report
 
 **Known**
 - Arriving somewhere still stops the picture for a moment: a tenth of a second for most, a quarter at the first start
 - While a song plays in a busy view, the frame rate can still fall to 54 to 57 for a few seconds
 - Settings are for the PS5 Pro. On a base PS5, pick the **PS5** Quality preset: a player with a launch PS5 had 60 fps with a few hiccups on it in v1.5.0, and around 53 on the Pro's
 
-**Upgrading from v0.8.84 or later**
+**Upgrading from v2.0.0**
+- Build with this version's builder. Close the game, then copy `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one. The shaders on the PS5 are right already
+- For VRR, copy `sce_sys/param.json` to `/data/homebrew/PPSA99198/sce_sys/` too. The PS5 keeps what it read when the game was registered, so register it again: open `http://<your PS5's address>:10101` (ShadowMountPlus), Library, Longshot Trinity, **Uninstall**, and wait until the game is back on the home screen. Not **Delete source**, which deletes the folder. Without this step the game runs as before, without VRR
+
+**Upgrading from v0.8.84 to v1.5.0**
 - Build with this version's builder. Close the game, then copy only `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one
-- The shaders changed. Either tick **Prepare shaders on this computer** before you build (PS5 Pro), then copy `cache/` and `radv-shader-cache/` to `/data/homebrew/PPSA99198/` too, in place of the old ones (a Mac with an M1 Max made them in 9 minutes); or copy nothing more, and the PS5 makes them at its next start, up to an hour
-- Your saves (`user/`), buttons, sound, HDR and frame generation stay as they are. If you never changed the picture, it is native 4K now. To go back, choose **PS5 Pro 1440p, 120 FPS** under **Quality preset**, and turn **Frame generation** off if you do not want it
+- The shaders changed in v2.0.0. Either tick **Prepare shaders on this computer** before you build (PS5 Pro), then copy `cache/` and `radv-shader-cache/` to `/data/homebrew/PPSA99198/` too, in place of the old ones (a Mac with an M1 Max made them in 9 minutes); or copy nothing more, and the PS5 makes them at its next start, up to an hour
+- Your saves (`user/`), buttons, sound, HDR and frame generation stay as they are. If you never changed the picture, it is native 4K since v2.0.0. To go back, choose **PS5 Pro 1440p, 120 FPS** under **Quality preset**, and turn **Frame generation** off if you do not want it
 - You can also copy `longshot_env.txt` and `longshot_env_remote.txt` from the new folder. Every line in them has a `#` now, as the game has these settings itself. Take the `#` away to try a line. With your old files the game works too: what you change in the menu goes over them
 
 **First time, or from Longshot Plus**

@@ -171,26 +171,33 @@ int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms) {
 }
 
 /* ---- sound: the platform's thread asks for AUDIO_GRAIN_MAX frames at most at a time; the game's stream is pulled in its own format and
-   brought to 48 kHz stereo 16-bit (the first two channels; the game is asked for stereo: hos_sdl_audio_channels) ---- */
+   brought to 48 kHz 16-bit. Auto asks the game for stereo (hos_sdl_audio_channels: the console does not say what the TV or receiver
+   takes). (v2.0.1) The menu's Speaker layout 5.1 (or HOS_AUDIO_CHANNELS=6) has the game mix six channels, which go to the console's
+   eight-channel port as they are, after Longshot Oberon 3.1.0 (@mtp-24, GPL-3.0). Before, the first two of the six were played and the
+   rest thrown away: the centre, which has the voices, was silent (a player's 5.1 system, v2.0.0) ---- */
 static void (*audio_pull)(void *user, uint8_t *out, int len);
 static void *audio_user;
 static int audio_channels, audio_s16;
+/* one frame's part of the game's stream, for the console: stereo as it is (one channel on both sides); six channels in the order they
+   have (front left, front right, centre, low, back left, back right: the port's own), the last two silent */
+static inline int16_t audio_part(const uint8_t *buf, int at) {
+    if (audio_s16) return ((const int16_t *)buf)[at];
+    const float v = ((const float *)buf)[at] * 32767.0f;
+    return (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);
+}
 static void audio_fill(int16_t *frames, int count, void *user) {
     (void)user;
     static uint8_t buf[AUDIO_GRAIN_MAX * 8 * 4];
     const int frame_bytes = audio_channels * (audio_s16 ? 2 : 4);
     if (count > AUDIO_GRAIN_MAX) count = AUDIO_GRAIN_MAX;
     audio_pull(audio_user, buf, count * frame_bytes);
+    if (audio_channels > 2) {
+        for (int i = 0; i < count; i++)
+            for (int c = 0; c < 8; c++) frames[i * 8 + c] = c < audio_channels ? audio_part(buf, i * audio_channels + c) : 0;
+        return;
+    }
     for (int i = 0; i < count; i++)
-        for (int c = 0; c < 2; c++) {
-            const int from = c < audio_channels ? c : 0;
-            if (audio_s16) {
-                frames[i * 2 + c] = ((const int16_t *)buf)[i * audio_channels + from];
-            } else {
-                float v = ((const float *)buf)[i * audio_channels + from] * 32767.0f;
-                frames[i * 2 + c] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);
-            }
-        }
+        for (int c = 0; c < 2; c++) frames[i * 2 + c] = audio_part(buf, i * audio_channels + (c < audio_channels ? c : 0));
 }
 /* (one output, the console's: no device to choose, and its token is the stream's handle) */
 static int audio_token;
@@ -282,9 +289,10 @@ void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int f
     (void)frames;   /* (the block's size is the console's audio port's) */
     if (device == PAD_SPEAKER_DEVICE) return freq == 48000 && channels == 4 && !s16 ? pad_speaker_open(pull, user) : NULL;
     if (freq != 48000) hos_log("ps5: the game's sound is %d Hz, played as 48000", freq);
-    if (channels < 1 || channels > 8) return NULL;
+    if (channels != 1 && channels != 2 && channels != 6 && channels != 8) return NULL;
     audio_pull = pull, audio_user = user, audio_channels = channels, audio_s16 = s16;
-    return audio_start(audio_fill, NULL) ? &audio_token : NULL;
+    /* (the eight channels refused: no output, and host/nn_audio.c opens stereo and mixes the six down itself, the centre on both sides) */
+    return audio_start(audio_fill, NULL, channels > 2 ? 8 : 2) ? &audio_token : NULL;
 }
 void hos_sdl_audio_close(void *audio) {
     if (audio == &pad_speaker) pad_speaker_close();
@@ -453,21 +461,23 @@ int hos_sdl_pad_effect(void *pad, const void *data, int size) { (void)pad, (void
 void hos_oot_pad_feel_now(PadFeelGame *g);   /* (game/oot_pad_feel.c) */
 static PadFeel feel;
 static PadTrigger feel_sent[2];
-static int feel_opening, feel_lit, feel_plainer, feel_told;
+static int feel_opening, feel_lit, feel_plainer, feel_place, feel_told;   /* (feel_plainer: 1 the console took no strength for each place, 2 nor the one that grows) */
 static uint8_t feel_rgb[3];
-static void pad_feel_send(const PadTrigger want[2], int which) {
+/* bow: what R2 is wanted to be before pad_trigger_plainer. What was sent for R2 in the end */
+static PadTrigger pad_feel_send(const PadTrigger want[2], int which, PadTrigger bow) {
     PadTriggers all;
     memset(&all, 0, sizeof all);
     all.which = (uint8_t)which;
     memcpy(all.side, want, sizeof all.side);
     int r = pad_trigger_effects(&all);
-    if (r < 0 && want[1].mode == PAD_TRIGGER_PULL_EACH && !feel_plainer) {
-        feel_plainer = 1;
-        hos_log("pad: the console does not take a strength for each place of a trigger (0x%08x): the bow's pull is even", (unsigned)r);
-        all.side[1] = pad_trigger_plainer(want[1]);
+    while (r < 0 && (which & 2) && bow.mode == PAD_TRIGGER_PULL_EACH && feel_plainer < 2) {
+        feel_plainer++;
+        hos_log("pad: the console does not take trigger effect %u (0x%08x): the bow's pull %s", all.side[1].mode, (unsigned)r, feel_plainer == 1 ? "as one that grows from a place to another" : "grows as R2 goes down");
+        all.side[1] = pad_trigger_plainer(bow, feel_plainer, feel_place);
         r = pad_trigger_effects(&all);
     }
-    if ((r < 0 && feel_told < 6) || !feel_told) feel_told++, hos_log("pad: trigger effects L2 %u, R2 %u: the console answered 0x%x", want[0].mode, want[1].mode, (unsigned)r);
+    if ((r < 0 && feel_told < 6) || !feel_told) feel_told++, hos_log("pad: trigger effects L2 %u, R2 %u: the console answered 0x%x", all.side[0].mode, all.side[1].mode, (unsigned)r);
+    return all.side[1];
 }
 void hos_ps5_pad_feel_tick(int triggers, int light, float rumble) {
     static int64_t next, next_light;
@@ -487,10 +497,12 @@ void hos_ps5_pad_feel_tick(int triggers, int light, float rumble) {
     PadTrigger want[2];
     memset(want, 0, sizeof want);
     if (triggers) pad_feel_triggers(&feel, &g, rumble, now, want);
-    if (feel_plainer) want[1] = pad_trigger_plainer(want[1]);
+    const PadTrigger bow = want[1];
+    feel_place = pad_pull_place(feel_place, pad_r2());
+    want[1] = pad_trigger_plainer(bow, feel_plainer, feel_place);
     const int which = (memcmp(&want[0], &feel_sent[0], sizeof want[0]) ? 1 : 0) | (memcmp(&want[1], &feel_sent[1], sizeof want[1]) ? 2 : 0);
     if (which) {
-        pad_feel_send(want, which);
+        want[1] = pad_feel_send(want, which, bow);
         memcpy(feel_sent, want, sizeof want);
     }
     if (now < next_light) return;
@@ -505,7 +517,7 @@ void hos_ps5_pad_feel_tick(int triggers, int light, float rumble) {
 /* The game closes or starts again: both triggers let go, the console's own colour */
 void hos_ps5_pad_feel_end(void) {
     static const PadTrigger none[2];
-    if (feel_sent[0].mode || feel_sent[1].mode) pad_feel_send(none, 3);
+    if (feel_sent[0].mode || feel_sent[1].mode) pad_feel_send(none, 3, none[1]);
     memset(feel_sent, 0, sizeof feel_sent);
     if (feel_lit) pad_light_bar_own(), feel_lit = 0;
 }

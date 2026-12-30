@@ -273,4 +273,24 @@ private:
     int64_t weight_ = 0, rest_ = kRestNs, rest_until_ = 0;
 };
 
+/// (Longshot Trinity v2.0.1) The signal waited for, where it stands in the queue behind jobs that wait for the frame's last draw.
+//
+// The game registers its render targets' slots anew in each frame, some 12 a frame. Where its main thread is late, as through a warp song, it is already at the next frame's when it makes the
+// signal: that stood behind them, unseen until the frame's last draw, and the wait at the tail ended at once for the same reason (197 of 200 frames in Kokiri Forest, December 29, 2026). The
+// frame went out whole, and the next word waited for all of it. The registrations stay where they are, done after the frame's last draw as before; the signal alone is taken.
+enum class Stands { kSignal, kLets, kStops };   // (the one waited for; a job it may be taken from behind; one it may not: a submit, whose capture comes before the signal's)
+/// The signal's place, or -1. stop: the place of the job that stands in its way, or -1. stands(job)
+template <class Queue, class F>
+int signal_ahead(const Queue& queue, F&& stands, int& stop) {
+    stop = -1;
+    int at = 0;
+    for (const auto& job : queue) {
+        const Stands s = stands(job);
+        if (s == Stands::kSignal) return at;
+        if (s == Stands::kStops) return stop = at, -1;
+        at++;
+    }
+    return -1;
+}
+
 }  // namespace mkwvk::early_start

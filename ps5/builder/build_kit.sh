@@ -208,6 +208,10 @@ else
     done
     rm -f -- "$sdk/.ps5-sdk-revision"   # (setup-sdk.sh leaves an SDK of the same revision as it is)
     run sdk bash "$tree/platform/tools/setup-sdk.sh" "$sdk" "$SDK_REV" "$deps/downloads"
+    # (the release's import stubs come built: libSceVideoOut's is made again from the source 0002 adds two names to)
+    PS5_PAYLOAD_SDK="$sdk" run sdk-videoout sh "$vulkan/tooling/prospero-clang18" -std=gnu11 -O2 -fPIC -c "$tree/sce_stubs/libSceVideoOut.c" -o "$tree/videoout.o"
+    run sdk-videoout "$sdk/bin/prospero-lld" --shared -soname libSceVideoOut.sprx -o "$tree/libSceVideoOut.so" "$tree/videoout.o"
+    install -m 0755 "$tree/libSceVideoOut.so" "$sdk/target/lib/libSceVideoOut.so"
     printf '%s\n' "$sdk_stamp" > "$sdk/.trinity-patches"
     rm -rf -- "$tree"
 fi

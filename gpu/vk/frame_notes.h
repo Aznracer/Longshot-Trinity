@@ -67,4 +67,30 @@ struct Lates {
     bool frame(int64_t took_ns, int64_t draws) { return took_ns >= kLateNs && took_ns < kLongNs && draws >= kMany; }
 };
 
+/// (v2.0.1) How a session runs, in a line now and then, for longshot_trace.txt on the console: the one file a player sends in, which said nothing of "it stutters".
+/// Frames of a place alone count (a load's and a menu's do not); each stop of 33 ms or more is the one thing's that took the most of it
+struct Session {
+    enum Cause { kShaders, kTextures, kGpu, kGame, kCauses };
+    static constexpr int64_t kFirstNs = 60'000'000'000, kEachNs = 300'000'000'000;   // (a line after the first minute of play, then every five)
+    int64_t ns = 0, frames = 0, longest = 0, lines = 0;
+    int64_t by[kCauses] = {};
+    static Cause cause(int64_t took, int64_t shaders, int64_t textures, int64_t gpu) {
+        const int64_t most = std::max({shaders, textures, gpu});
+        return most * 4 < took ? kGame : most == shaders ? kShaders : most == textures ? kTextures : kGpu;
+    }
+    int64_t longs() const { return by[kShaders] + by[kTextures] + by[kGpu] + by[kGame]; }
+    /// true: a line is due (what it says is there until next())
+    bool frame(int64_t took, int64_t draws, int64_t shaders, int64_t textures, int64_t gpu) {
+        if (draws < kMany) return false;
+        ns += took, frames++;
+        if (took >= kLongNs) by[cause(took, shaders, textures, gpu)]++, longest = std::max(longest, took);
+        return ns >= (lines ? kEachNs : kFirstNs);
+    }
+    void next() {
+        const int64_t said = lines + 1;
+        *this = {};
+        lines = said;
+    }
+};
+
 }  // namespace mkwvk::frame_notes

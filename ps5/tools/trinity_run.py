@@ -9,8 +9,9 @@
     python3 trinity_run.py --sum ~/klog_v147.txt   only the summary of a log there is
     python3 trinity_run.py --shaders v2.0.0        makes a build's shaders on this computer (some ten minutes; the PS5 takes an hour)
         and copies them to the console. Made already, they are only copied
-    python3 trinity_run.py --fresh <patch>         builds and installs it, then plays once with the settings a new player gets: yours are
-        kept on this computer and put back after the run (buttons, debug tools and autosave stay as you have them)
+    python3 trinity_run.py --fresh <patch>         builds and installs it, then plays once as a new player: with the settings and the list of shaders one
+        gets, not those your console learned. Yours are kept and put back after the run (buttons, debug tools and autosave stay as you have them).
+        --fresh v2.0.1 does it with a build that is installed already
     python3 trinity_run.py --mine                  puts your own settings back, had such a run ended early
     python3 trinity_run.py --profile <patch>       records a new play profile first: a build that counts what the renderer
         does (slower to play), 10 to 15 minutes of play, the profile made from it, then the build made with it, as above
@@ -53,18 +54,22 @@ def place_name(at):
 
 def pro_check(kit):
     """ls_build.py looks for a PS5 Pro's settings among the lines of the longshot_env.txt the builder wrote. Since v1.5.0 the game has them itself and every line is behind a #:
-    it is told to look for none, the old file kept beside it"""
+    it is told to look for none, the old file kept beside it. And it looks for the Pro's attribute3, which is another since v2.0.1 (VRR): either is right, as an older version can be built too"""
     path = os.path.join(kit, "ls_build.py")
     with open(path, encoding="utf-8") as f:
         was = f.read()
     now = re.sub(r"^PRO_ENV = \{[^}\n]*\}.*$", "PRO_ENV = {}   # (Longshot Trinity v1.5.0: the game's own, host/ps5/pro_settings.h)", was, flags=re.M)
     now = re.sub(r", \d+/\d+ MiB, \d+ textures\)", ")", now)
+    settings_too = now != was
+    now = re.sub(r"^PRO_ATTRIBUTE3 = 0x8540040\b", "PRO_ATTRIBUTE3 = 0x8440040", now, flags=re.M)
+    now = now.replace('param.get("attribute3") != PRO_ATTRIBUTE3', 'param.get("attribute3") not in (PRO_ATTRIBUTE3, 0x8540040)')
     if now != was:
-        with open(path + ".before-v106", "w", encoding="utf-8") as f:
+        kept = path + (".before-v201" if os.path.exists(path + ".before-v106") else ".before-v106")
+        with open(kept, "w", encoding="utf-8") as f:
             f.write(was)
         with open(path, "w", encoding="utf-8") as f:
             f.write(now)
-        print("ls_build.py no longer looks for the PS5 Pro's settings in the file: the game has them (the one before: ls_build.py.before-v106)")
+        print("ls_build.py %s (the one before: %s)" % ("no longer looks for the PS5 Pro's settings in the file: the game has them" if settings_too else "knows v2.0.1's title flags, for VRR", os.path.basename(kept)))
 
 
 WORK = os.path.join(HOME, "Trinity-work")   # (one for every version: what a build makes of the game, ~8 GB)
@@ -184,6 +189,34 @@ def install(out):
     if r.returncode:
         stop("The console did not take it (curl %d): is its FTP server on?" % r.returncode)
     print("Installed (%d MB)" % (os.path.getsize(path) >> 20))
+    title_flags(os.path.dirname(path))
+
+
+def attribute3(text):
+    try:
+        return json.loads(text.decode("utf-8-sig") if isinstance(text, bytes) else text).get("attribute3")
+    except (ValueError, AttributeError):
+        return None
+
+
+def title_flags(title):
+    """sce_sys/param.json, where the build asks the console for something else than the title folder there does (v2.0.1: VRR). The console keeps what it read when the
+    title was registered, so it is registered again: ShadowMountPlus's own Uninstall leaves the folder, and its next scan puts the title back"""
+    name = "sce_sys/param.json"
+    path = os.path.join(title, name)
+    if not os.path.isfile(path):
+        return
+    with open(path, "rb") as f:
+        new = f.read()
+    was = attribute3(fetch(name))
+    if was == attribute3(new):
+        return
+    send(name, new)
+    print("\nThis build asks the PS5 for something new (VRR), so it has to register the game once more. Your saves and shaders stay:\n"
+          "  1. On your phone or Mac open http://%s:10101 (ShadowMountPlus)\n"
+          "  2. Library, Longshot Trinity, Uninstall. NOT \"Delete source\": that one deletes the folder\n"
+          "  3. Wait half a minute, or press Rescan, until the game is on the home screen again" % PS5)
+    input("Then press Enter... ")
 
 
 SHADERS = ("cache", "radv-shader-cache")
@@ -295,9 +328,55 @@ def fresh_on(out):
             mine_back()
             sys.exit(1)
     print("The console has a new player's settings now; yours are kept in %s" % KEPT)
+    fresh_list()
+
+
+# (v2.0.1) What the console learned of its shaders by being played on: a new player's has the whole prepared list instead, and nothing had shown how the game runs with that
+LEARNED = ("cache/longshot_pipelines.bin", "cache/longshot_pipelines.bin.built")
+LIST_KEPT = KEPT + ".list"
+
+
+def there(*commands):
+    """FTP commands to the console, one after the other; a * before one: it may fail. Whether they all went through"""
+    r = subprocess.run(["/usr/bin/curl", "-sS", "-o", os.devnull] + [x for c in commands for x in ("-Q", c)] + ["ftp://%s:2121/" % PS5], capture_output=True)
+    return r.returncode == 0
+
+
+def fresh_list():
+    lists = [p for p in glob.glob(os.path.join(HOME, "Desktop", "Trinity-*", "PPSA99198", LEARNED[0])) if os.path.getsize(p) > 1 << 20]
+    if not lists:
+        print("(The prepared shader list is not on this computer, so this run keeps the one your console learned)")
+        return
+    with open(LIST_KEPT, "w") as f:   # (before anything changes there: --mine puts it back from any point on)
+        f.write("the console's own shader list is beside the other as *.mine\n")
+    own, built = (FOLDER + n for n in LEARNED)
+    if not there("*DELE %s.mine" % own, "RNFR " + own, "RNTO %s.mine" % own):
+        os.remove(LIST_KEPT)
+        print("(The console's own shader list could not be set aside: this run keeps it)")
+        return
+    there("*DELE %s.mine" % built, "*RNFR " + built, "*RNTO %s.mine" % built)
+    newest = max(lists, key=os.path.getmtime)
+    if subprocess.run(["/usr/bin/curl", "-sS", "-T", newest, "ftp://%s:2121%s" % (PS5, own)]).returncode:
+        list_back()
+        print("(The console did not take the prepared shader list: this run keeps its own)")
+        return
+    print("The console has a new player's shader list now (%d MB). Its first start goes through it once, about half a minute" % (os.path.getsize(newest) >> 20))
+
+
+def list_back():
+    if not os.path.exists(LIST_KEPT):
+        return
+    own, built = (FOLDER + n for n in LEARNED)
+    while not there("RNFR %s.mine" % own, "*DELE " + own, "RNFR %s.mine" % own, "RNTO " + own):   # (asked for first: nothing goes if it is not there)
+        if input("The console did not take its shader list back. Turn its FTP server on, then press Enter (or type q to stop) ").strip().lower() == "q":
+            stop("It is still beside the other, as longshot_pipelines.bin.mine: python3 %s --mine puts it back." % sys.argv[0])
+    there("*DELE " + built, "*RNFR %s.mine" % built, "*RNTO " + built)
+    os.remove(LIST_KEPT)
+    print("The shader list your console learned is back")
 
 
 def mine_back():
+    list_back()
     if not os.path.isdir(KEPT):
         stop("There are no settings of yours kept here: the console has them.")
     left = sorted(os.listdir(KEPT))
@@ -582,12 +661,26 @@ def holders(what, looks, version):
 
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"keep": {}, "kept": "", "texels": None, "tails": None, "rests": [], "entries": "", "event": [], "snow": [], "met": [], "left": [], "left_by": {}, "event_on": False, "slim": "", "idle": [], "handed": "", "phases": [], "heap": [], "who": {}, "words": [], "version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "small": 0, "back_when": [], "haptics": [], "whose": [], "flicker": [], "pictures": [], "seen": {}, "cores": "", "reading": "", "common": "", "copies": "", "hidden": 0, "shown": [0, 0, 0], "loaded": -99.0, "undrawn": None, "targets": None, "compactions": 0, "touched": [], "long": [], "said": {}, "native": [], "steps": [], "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "late_tidy": [0, 0], "back": [], "ahead": 0, "late_at": []}
+    windows, at, now, out = [], "?", None, {"keep": {}, "kept": "", "texels": None, "tails": None, "passed": None, "vrr": {"counts": [0, 0, 0, 0], "said": [], "console": ""}, "rests": [], "entries": "", "event": [], "snow": [], "met": [], "left": [], "left_by": {}, "event_on": False, "slim": "", "idle": [], "handed": "", "phases": [], "heap": [], "who": {}, "words": [], "version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "small": 0, "back_when": [], "haptics": [], "whose": [], "flicker": [], "pictures": [], "seen": {}, "cores": "", "reading": "", "common": "", "copies": "", "hidden": 0, "shown": [0, 0, 0], "loaded": -99.0, "undrawn": None, "targets": None, "compactions": 0, "touched": [], "long": [], "said": {}, "native": [], "steps": [], "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "late_tidy": [0, 0], "back": [], "ahead": 0, "late_at": []}
     seconds, timed, block, left = 0.0, False, None, 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
+            if "[AvControl" in s:   # (v2.0.1: whether the console takes VRR from the title, by its own word)
+                m = re.search(r"unknown vrr parameter\((0x[0-9a-f]+)\)", s)
+                if m and m.group(1) in ("0x8540040", "0x140040"):
+                    out["vrr"]["console"] = "refused: the game is still registered with its old param.json (%s)" % m.group(1)
+                elif re.search(r"\(GAME RUNNING\).*VRR:Type", s):
+                    out["vrr"]["console"] = "taken"
+                continue
             if "[Longshot]" not in s and "[ps5]" not in s:
                 continue
+            m = re.search(r"vk: VRR: frames shown at once (\d+), behind a refresh (\d+), at the TV's own 48 Hz (\d+); more than 20.8 ms after the one before (\d+)", s)
+            if m:
+                out["vrr"]["counts"] = [a + int(b) for a, b in zip(out["vrr"]["counts"], m.groups())]
+                continue
+            m = re.search(r"vk: VRR: (.*)|wsi/videoout: ((?:119.88 Hz|variable refresh|the output held).*)", s)
+            if m:
+                out["vrr"]["said"].append((m.group(1) or m.group(2)).strip())
             m = re.search(r"longshot (v[\d.]+)", s)
             if m and out["version"] == "?":
                 out["version"] = m.group(1)
@@ -727,6 +820,9 @@ def read(path):
             if m and out["tails"]:
                 n = int(m.group(1))
                 out["tails"] = [a + b for a, b in zip(out["tails"], (0, n, n * float(m.group(2)), int(m.group(3))))]
+            m = re.search(r"vk: an early start: the signal taken from behind registrations in (\d+) frames; .*? a submit (\d+) times, a texture's texels (\d+), a move (\d+), another signal (\d+); .*? (\d+) times", s)
+            if m:   # (v2.0.1)
+                out["passed"] = [a + int(b) for a, b in zip(out["passed"] or [0] * 6, m.groups())]
             m = re.search(r"the signal did not come where frames waited for it at their tails: none waits there for (\d+) s", s)
             if m:
                 out["rests"].append(int(m.group(1)))
@@ -1024,8 +1120,14 @@ def summary(path, version=None):
         L.append("textures laid out beside the render thread: %d pieces, %d MB; %.0f ms by the helpers, %.0f by itself, %.0f waited; at most %d MB before one send, %.1f ms there" % tuple(log["texels"]))
     if log["tails"]:
         L.append("frames begun before the game's signal: %d; %d of them waited at their tail, %.1f ms each, %d for nothing" % (log["tails"][0], log["tails"][1], log["tails"][2] / max(log["tails"][1], 1), log["tails"][3]))
+        if log["passed"]:
+            L.append("    the signal was taken from behind registrations in %d; at a tail a submit stood before it %d times, a texture's texels %d, a move %d, another signal %d, a thread that waited %d" % tuple(log["passed"]))
         if log["rests"]:
             L.append("    none waited for a while after three of those, %d times: %s s" % (len(log["rests"]), ", ".join(map(str, log["rests"][:12]))))
+    v = log["vrr"]
+    if v["said"]:
+        L.append("VRR: the console: %s; frames shown at once %d, behind a refresh %d, at the TV's own 48 Hz %d; more than 20.8 ms after the one before %d" % ((v["console"] or "no word",) + tuple(v["counts"])))
+        L += ["    " + l for l in list(dict.fromkeys(v["said"]))[:12]]
     if log["left_by"]:
         L.append("objects missing from a picture, their pipeline not there yet, a frame (and ms waited for pipelines): " + ", ".join(
             "%s %.2f (%.2f)" % (place_name(k), v[1] / v[0], v[2] / v[0]) for k, v in sorted(log["left_by"].items(), key=lambda i: -i[1][1])))
@@ -1116,8 +1218,13 @@ def main():
         input("Close the game on the PS5, then press Enter... ")
         return mine_back()
     elif a[0] == "--fresh" and len(a) == 2:
-        out, version = build(a[1])
-        install(out)
+        if os.path.exists(os.path.expanduser(a[1])):
+            out, version = build(a[1])
+            install(out)
+        else:   # (a version: installed already)
+            version = a[1] if a[1].startswith("v") else "v" + a[1]
+            out = os.path.join(HOME, "Desktop", "Trinity-" + short(version))
+            input("Close the game on the PS5 and turn its FTP server on, then press Enter... ")
         fresh_on(out)
         try:
             summary(record(version + "fresh"), version + "fresh")

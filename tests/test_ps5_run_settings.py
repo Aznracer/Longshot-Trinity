@@ -31,6 +31,20 @@ def main():
         run.pro_check(td)
         now = kit.read_text(encoding="utf-8")
         assert "\nPRO_ENV = {}" in now and '"(attribute3 %#x)"' in now and "4096" in (Path(td) / "ls_build.py.before-v106").read_text(encoding="utf-8")
+    # (the Pro's attribute3 in ls_build.py's last look: this version's and the one before are both right, once, and any other is not)
+    with tempfile.TemporaryDirectory() as td:
+        kit = Path(td) / "ls_build.py"
+        look = 'PRO_ATTRIBUTE3 = 0x8540040\nPRO_ENV = {}\ndef bad(param):\n    return param.get("attribute3") != PRO_ATTRIBUTE3\n'
+        kit.write_text(look, encoding="utf-8")
+        (Path(td) / "ls_build.py.before-v106").write_text("the oldest", encoding="utf-8")
+        run.pro_check(td)
+        run.pro_check(td)
+        said = {}
+        exec(kit.read_text(encoding="utf-8"), said)
+        import json
+        ours = json.loads((ROOT / "ps5/sce_sys/param.json").read_text(encoding="utf-8"))["attribute3"]
+        assert not said["bad"]({"attribute3": ours}) and not said["bad"]({"attribute3": 0x8540040}) and said["bad"]({"attribute3": 0x40040}) and said["bad"]({})
+        assert (Path(td) / "ls_build.py.before-v106").read_text(encoding="utf-8") == "the oldest" and (Path(td) / "ls_build.py.before-v201").read_text(encoding="utf-8") == look
     print("test_ps5_run_settings: OK")
 
 

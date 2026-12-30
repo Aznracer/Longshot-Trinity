@@ -1,0 +1,188 @@
+Two waits that never slept (Longshot Trinity v2.0.1).
+
+An acquire with every image still waiting for its frame, and a wait for a signal nobody has submitted yet, sleep until something
+changes or some time has passed (20 ms and 1 ms). Their end was given by the monotonic clock to a condition that goes by the
+real-time one, for which it was decades ago: they came back at once, took the lock again and went round for as long as the wait
+lasted, on a core of the game's (2779 times in 50 ms on a PC, 46 now). Both conditions go by the monotonic clock now.
+
+Compiled shaders: the same.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0010, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_sync.c b/src/amd/vulkan/winsys/ps5/radv_ps5_sync.c
+index a01b3bcc055..6f80fd7a46c 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_sync.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_sync.c
+@@ -62,7 +62,7 @@ radv_ps5_sync_set(struct radv_ps5_sync *sync, bool pending, uint64_t seq)
+    sync->pending = pending;
+    sync->seq = seq;
+    if (pending)
+-      cnd_broadcast(&queue->sync_cond);
++      u_cnd_monotonic_broadcast(&queue->sync_cond);
+    mtx_unlock(&queue->sync_lock);
+ }
+ 
+@@ -95,7 +95,7 @@ radv_ps5_sync_move(struct vk_device *device, struct vk_sync *dst, struct vk_sync
+    s->pending = false;
+    s->seq = 0;
+    if (d->pending)
+-      cnd_broadcast(&queue->sync_cond);
++      u_cnd_monotonic_broadcast(&queue->sync_cond);
+    mtx_unlock(&queue->sync_lock);
+    return VK_SUCCESS;
+ }
+@@ -162,7 +162,7 @@ radv_ps5_sync_wait_many(struct vk_device *device, uint32_t wait_count, const str
+       const uint64_t wake = MIN2(abs_timeout_ns, now + 1000000);
+       until.tv_sec = wake / 1000000000;
+       until.tv_nsec = wake % 1000000000;
+-      cnd_timedwait(&queue->sync_cond, &queue->sync_lock, &until);
++      u_cnd_monotonic_timedwait(&queue->sync_cond, &queue->sync_lock, &until);
+    }
+ }
+ 
+@@ -208,7 +208,7 @@ radv_ps5_sync_signal_seq(uint32_t signal_count, const struct vk_sync_signal *sig
+       sync->pending = true;
+       sync->seq = seq;
+    }
+-   cnd_broadcast(&queue->sync_cond);
++   u_cnd_monotonic_broadcast(&queue->sync_cond);
+    mtx_unlock(&queue->sync_lock);
+ }
+ 
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+index 3aca468ac07..2aa7590c31c 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+@@ -45,7 +45,7 @@ radv_ps5_queue_create(void)
+    radv_ps5_cpu_flush((const void *)queue->marker, sizeof(*queue->marker));
+    simple_mtx_init(&queue->submit_lock, mtx_plain);
+    mtx_init(&queue->sync_lock, mtx_plain);
+-   cnd_init(&queue->sync_cond);
++   u_cnd_monotonic_init(&queue->sync_cond);
+    radv_ps5_queue_instance = queue;
+ }
+ 
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+index 3b228e02331..7592e343293 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+@@ -11,6 +11,7 @@
+ #include "radv_ps5_winsys_public.h"
+ 
+ #include "c11/threads.h"
++#include "util/cnd_monotonic.h"
+ #include "util/simple_mtx.h"
+ #include "util/u_dynarray.h"
+ 
+@@ -65,7 +66,8 @@ struct radv_ps5_queue {
+ 
+    /* Waiters for a sync object to be submitted for signalling. */
+    mtx_t sync_lock;
+-   cnd_t sync_cond;
++   /* (its waits end by os_time_get_nano, the monotonic clock) */
++   struct u_cnd_monotonic sync_cond;
+ };
+ 
+ /* The process's queue, created by the first winsys; NULL if it cannot be. */
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index 9f4c5b73aa5..69e5f469df8 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -47,6 +47,7 @@
+ #include <string.h>
+ 
+ #include "c11/threads.h"
++#include "util/cnd_monotonic.h"
+ #include "util/macros.h"
+ #include "util/os_time.h"
+ #include "util/u_math.h"
+@@ -443,7 +444,8 @@ struct wsi_videoout_present {
+ /* VideoOut, its framebuffers and what each holds, under lock. */
+ struct wsi_videoout_output {
+    mtx_t lock;
+-   cnd_t changed;
++   /* (its waits end by os_time_get_nano, the monotonic clock) */
++   struct u_cnd_monotonic changed;
+    bool opened;
+    int handle;
+    bool high_frame_rate;
+@@ -511,7 +513,7 @@ static void
+ videoout_output_init_once(void)
+ {
+    mtx_init(&videoout_output.lock, mtx_plain);
+-   cnd_init(&videoout_output.changed);
++   u_cnd_monotonic_init(&videoout_output.changed);
+ }
+ 
+ struct wsi_videoout_swapchain {
+@@ -941,7 +943,7 @@ videoout_flip_thread(void *data)
+    mtx_lock(&out->lock);
+    for (;;) {
+       while (out->queue_count == 0)
+-         cnd_wait(&out->changed, &out->lock);
++         u_cnd_monotonic_wait(&out->changed, &out->lock);
+       const struct wsi_videoout_present present = out->queue[out->queue_head];
+       mtx_unlock(&out->lock);
+ 
+@@ -963,7 +965,7 @@ videoout_flip_thread(void *data)
+       out->queue_head = (out->queue_head + 1) % ARRAY_SIZE(out->queue);
+       out->queue_count--;
+       chain->in_flight--;
+-      cnd_broadcast(&out->changed);
++      u_cnd_monotonic_broadcast(&out->changed);
+    }
+    return 0;
+ }
+@@ -1463,7 +1465,7 @@ videoout_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain, const VkA
+          const uint64_t wake = MIN2(deadline, os_time_get_nano() + UINT64_C(20000000));
+          until.tv_sec = wake / 1000000000;
+          until.tv_nsec = wake % 1000000000;
+-         cnd_timedwait(&out->changed, &out->lock, &until);
++         u_cnd_monotonic_timedwait(&out->changed, &out->lock, &until);
+       }
+    }
+ }
+@@ -1476,7 +1478,7 @@ videoout_swapchain_release_images(struct wsi_swapchain *wsi_chain, uint32_t coun
+    mtx_lock(&out->lock);
+    for (uint32_t i = 0; i < count; i++)
+       out->buffer[chain->first + indices[i]].held = false;
+-   cnd_broadcast(&out->changed);
++   u_cnd_monotonic_broadcast(&out->changed);
+    mtx_unlock(&out->lock);
+    return VK_SUCCESS;
+ }
+@@ -1492,7 +1494,7 @@ videoout_swapchain_queue_present(struct wsi_swapchain *wsi_chain, uint32_t image
+    mtx_lock(&out->lock);
+    out->buffer[buffer].held = false;
+    if (chain->retired) {
+-      cnd_broadcast(&out->changed);
++      u_cnd_monotonic_broadcast(&out->changed);
+       mtx_unlock(&out->lock);
+       return VK_ERROR_OUT_OF_DATE_KHR;
+    }
+@@ -1512,7 +1514,7 @@ videoout_swapchain_queue_present(struct wsi_swapchain *wsi_chain, uint32_t image
+    out->queue_count++;
+    out->buffer[buffer].pending = true;
+    chain->in_flight++;
+-   cnd_broadcast(&out->changed);
++   u_cnd_monotonic_broadcast(&out->changed);
+    mtx_unlock(&out->lock);
+    return VK_SUCCESS;
+ }
+@@ -1532,13 +1534,13 @@ videoout_swapchain_destroy(struct wsi_swapchain *wsi_chain, const VkAllocationCa
+    /* Its flips use its fences: they go first. */
+    mtx_lock(&out->lock);
+    while (chain->in_flight)
+-      cnd_wait(&out->changed, &out->lock);
++      u_cnd_monotonic_wait(&out->changed, &out->lock);
+    for (uint32_t i = 0; i < chain->base.image_count; i++)
+       if (chain->images[i].acquired)
+          out->buffer[chain->first + i].held = false;
+    if (out->current == chain)
+       out->current = NULL;
+-   cnd_broadcast(&out->changed);
++   u_cnd_monotonic_broadcast(&out->changed);
+    mtx_unlock(&out->lock);
+ 
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {

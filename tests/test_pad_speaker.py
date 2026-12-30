@@ -53,22 +53,22 @@ def main():
     module = (ROOT / "gpu/vk/menu/controller_speaker.cpp").read_text(encoding="utf-8")
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     switches = re.findall(r'"HOS_(PAD_SPEAKER_[A-Z_]+)"', speaker[speaker.index("class_env["):speaker.index("};", speaker.index("class_env["))])
-    assert len(switches) == 12
+    assert len(switches) == 14
     keys = re.findall(r'\.key = "(pad_speaker_[a-z_]+)"', module)
     assert keys == ["pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume"] + \
         [name.lower() for name in switches], keys
     kinds = re.findall(r'\.value = &opts\.pad_speaker\[(\d+)\],', module)
-    assert [int(n) for n in kinds] == list(range(12)), kinds   # (each kind's row on its class, in the classes' order)
+    assert [int(n) for n in kinds] == list(range(14)), kinds   # (each kind's row on its class, in the classes' order)
     assert re.search(r'\.key = "pad_speaker_sync",.*?\.lo = -100, \.hi = 150, \.step = 10,', module, re.S)
     assert '.opens = "controller_speaker"' in module and 'menu::page("controller_speaker"' in module
     names = {"ONLY": "1", "BOTH": "2", "OFF": "0"}
     table = speaker[speaker.index("class_default["):]
     host_defaults = [names[n] for n in re.findall(r"HOS_PAD_SPEAKER_(ONLY|BOTH|OFF)", table[:table.index("};")])]
-    menu_defaults = re.search(r"int pad_speaker\[12\] = \{([^}]*)\};", header).group(1).replace(" ", "").split(",")
+    menu_defaults = re.search(r"int pad_speaker\[14\] = \{([^}]*)\};", header).group(1).replace(" ", "").split(",")
     assert host_defaults == menu_defaults, (host_defaults, menu_defaults)
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     assert "return opts.pad_speaker[id - HOS_OPT_PAD_SPEAKER_CLASS];" in replay and \
-        "return opts.pad_speaker[9 + id - HOS_OPT_PAD_SPEAKER_CLASS2];" in replay and "return opts.pad_speaker_volume;" in replay
+        "return opts.pad_speaker[9 + id - HOS_OPT_PAD_SPEAKER_CLASS2];" in replay and "return opts.pad_speaker[12 + id - HOS_OPT_PAD_SPEAKER_CLASS3];" in replay and "return opts.pad_speaker_volume;" in replay
     for row in ("SYNC) return opts.pad_speaker_sync;", "HEADPHONES) return opts.pad_speaker_headphones;",
                 "HEADPHONE_VOLUME) return opts.pad_speaker_headphone_volume;"):
         assert "if (id == HOS_OPT_PAD_SPEAKER_" + row in replay, row

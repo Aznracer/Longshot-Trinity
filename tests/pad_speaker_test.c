@@ -13,12 +13,12 @@ int64_t hos_now_ns(void) { return now_ns; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 
 /* the menu's Controller speaker page: its rows' values, or -1 where the renderer has none yet */
-static int menu_volume = -1, menu_sync = -1000, menu_class[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+static int menu_volume = -1, menu_sync = -1000, menu_class[14] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static int menu_headphones = -1, menu_headphone_volume = -1;
 int rx_option(int id, int otherwise) {
-    /* (gpu/vk/vk_api.h's numbers: the volume 140, the classes 141 to 152, the sync 153, the headphones 154 and 155) */
+    /* (gpu/vk/vk_api.h's numbers: the volume 140, the classes 141 to 152, 194 and 195, the sync 153, the headphones 154 and 155) */
     if (id == 153) return menu_sync == -1000 ? otherwise : menu_sync;   /* (the sync goes below 0: -1000 is "no renderer yet") */
-    const int v = id == 140 ? menu_volume : id >= 141 && id < 153 ? menu_class[id - 141]
+    const int v = id == 140 ? menu_volume : id >= 141 && id < 153 ? menu_class[id - 141] : id == 194 || id == 195 ? menu_class[id - 182]
                 : id == 154 ? menu_headphones : id == 155 ? menu_headphone_volume : -2;
     CHECK(v != -2);
     return v < 0 ? otherwise : v;
@@ -131,6 +131,11 @@ int main(int argc, char **argv) {
         CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_FAIRY) == HOS_PAD_SPEAKER_BOTH);
         CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_UI) == HOS_PAD_SPEAKER_OFF);   /* the switch, over the menu's */
         CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_LOW_HEALTH) == HOS_PAD_SPEAKER_ONLY);   /* (the later classes: their own rows) */
+        CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_SWORD) == HOS_PAD_SPEAKER_OFF && hos_pad_speaker_mode(AUDIO_SOURCE_SHIELD) == HOS_PAD_SPEAKER_OFF);   /* (off until asked for) */
+        menu_class[AUDIO_SOURCE_SWORD - 1] = 1, menu_class[AUDIO_SOURCE_SHIELD - 1] = 2;
+        hos_pad_speaker_pad(NULL, 0);
+        CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_SWORD) == HOS_PAD_SPEAKER_ONLY && hos_pad_speaker_mode(AUDIO_SOURCE_SHIELD) == HOS_PAD_SPEAKER_BOTH);
+        CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_BOTTLE) == HOS_PAD_SPEAKER_ONLY);   /* (its neighbour as it was) */
         menu_class[AUDIO_SOURCE_BOTTLE - 1] = 2, menu_class[AUDIO_SOURCE_FISHING - 1] = 0;
         hos_pad_speaker_pad(NULL, 0);
         CHECK(hos_pad_speaker_mode(AUDIO_SOURCE_BOTTLE) == HOS_PAD_SPEAKER_BOTH && hos_pad_speaker_mode(AUDIO_SOURCE_FISHING) == HOS_PAD_SPEAKER_OFF);

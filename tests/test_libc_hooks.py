@@ -34,6 +34,8 @@ from srccut import block  # noqa: E402
 
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 HOOKS = {"memcpy": 0, "memmove": 0, "memset": 8, "memcmp": 16, "strlen": 0, "strcmp": 0}   # (with their size gates)
+# (every ENTRY_HOOK_SYM of host/ and game/, not the libc ones alone: nn::crypto's is tests/test_crypto_random.py's)
+OTHERS = {"_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm": 0}
 CC = "gcc"
 
 HOOK_RE = re.compile(r"^ENTRY_HOOK_SYM(?:\((\w+)\)|_FROM\((\w+),\s*(\d+)\))", re.M)
@@ -58,7 +60,7 @@ def line(sym, least=0):
 
 class Host(unittest.TestCase):
     def test_the_hooks_host_defines(self):
-        self.assertEqual(hooks(), HOOKS)
+        self.assertEqual(hooks(), HOOKS | OTHERS)
 
     def test_pieces_below_the_non_temporal_size(self):
         """Windows' memmove stores past the cache from about 1.75 MB (measured): a copy goes in pieces well below it"""

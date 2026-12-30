@@ -19,7 +19,7 @@
 
    HOS_PAD_SPEAKER=0: never opened. HOS_PAD_SPEAKER=1: opened even with every class Off (testing).
    HOS_PAD_SPEAKER_<CLASS>=<0-2>: that class's mode for the run, over the menu's (NAVI_VOICE, NAVI_SOUND, TARGET, OCARINA,
-   PICKUP, ITEM, FAIRY, UI, AGONY, LOW_HEALTH, FISHING, BOTTLE). HOS_PAD_SPEAKER_VOLUME=<0-200>: the volume in percent, over the menu's. HOS_PAD_SPEAKER_GAIN=<0-7>: its preamp gain
+   PICKUP, ITEM, FAIRY, UI, AGONY, LOW_HEALTH, FISHING, BOTTLE, SWORD, SHIELD). HOS_PAD_SPEAKER_VOLUME=<0-200>: the volume in percent, over the menu's. HOS_PAD_SPEAKER_GAIN=<0-7>: its preamp gain
    (default 4). HOS_PAD_SPEAKER_BUFFER_MS=<5-100>: the ring's target before the sync (default 20).
    Each of the crackle and delay fixes can be turned back for a run: HOS_PAD_SPEAKER_HPF=0 (the bass kept),
    HOS_PAD_SPEAKER_LIMITER=0 (the earlier sample-by-sample curve), HOS_PAD_SPEAKER_LOW_LATENCY=0 (the earlier 40 ms ring). HOS_PAD_SPEAKER_PATH=<0-3>: the pad's output path (default 3: the speaker alone; 2: speaker and jack).
@@ -80,17 +80,19 @@ static int env_int(const char *name, int otherwise, int low, int high) {
 /* ---- the classes' modes ---- */
 static const char *const class_env[AUDIO_SOURCE_CLASSES] = {NULL, "HOS_PAD_SPEAKER_NAVI_VOICE", "HOS_PAD_SPEAKER_NAVI_SOUND",
     "HOS_PAD_SPEAKER_TARGET", "HOS_PAD_SPEAKER_OCARINA", "HOS_PAD_SPEAKER_PICKUP", "HOS_PAD_SPEAKER_ITEM", "HOS_PAD_SPEAKER_FAIRY",
-    "HOS_PAD_SPEAKER_UI", "HOS_PAD_SPEAKER_AGONY", "HOS_PAD_SPEAKER_LOW_HEALTH", "HOS_PAD_SPEAKER_FISHING", "HOS_PAD_SPEAKER_BOTTLE"};
+    "HOS_PAD_SPEAKER_UI", "HOS_PAD_SPEAKER_AGONY", "HOS_PAD_SPEAKER_LOW_HEALTH", "HOS_PAD_SPEAKER_FISHING", "HOS_PAD_SPEAKER_BOTTLE",
+    "HOS_PAD_SPEAKER_SWORD", "HOS_PAD_SPEAKER_SHIELD"};
 /* without a choice: Navi, targeting, pick-ups, the interface and the Stone of Agony from the pad alone (they are
    "near" sounds), and the low-health alarm, fishing and bottles too (in Link's hands); her flight, the ocarina, items
-   and fairies from both (they belong to the world too) */
+   and fairies from both (they belong to the world too). Swords and shields (Longshot Trinity v2.0.1): off, for whoever wants them */
 static const signed char class_default[AUDIO_SOURCE_CLASSES] = {0, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_BOTH, HOS_PAD_SPEAKER_ONLY,
     HOS_PAD_SPEAKER_BOTH, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_BOTH, HOS_PAD_SPEAKER_BOTH, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY,
-    HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY};
+    HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_ONLY, HOS_PAD_SPEAKER_OFF, HOS_PAD_SPEAKER_OFF};
 
 /* The player's choices: the menu's Controller speaker page (rx_option; the rows' defaults until the renderer is up), a
    switch over each for the run. Read at the pads' poll, once a second. */
 _Static_assert(AUDIO_SOURCE_CLASSES - 1 == HOS_PAD_SPEAKER_CLASS_OPTIONS, "a menu row for each class");
+_Static_assert(2 * (AUDIO_SOURCE_CLASSES - 1) <= 32, "two bits for each class: modes");
 static volatile LONG modes;             /* two bits per class, published together */
 static volatile LONG route_state;       /* 0 off, 1 classed sounds, 2 all sound */
 static LONG atomic_read(volatile LONG *p) { return InterlockedCompareExchange(p, 0, 0); }
@@ -115,11 +117,11 @@ int hos_pad_speaker_frames(void) { return low_latency() ? 256 : 0; }
 static void settings(void) {
     int rx_option(int id, int otherwise);   /* host/rx_backend.c */
     int any = 0;
-    LONG packed = 0;
+    uint32_t packed = 0;
     for (int i = 1; i < AUDIO_SOURCE_CLASSES; i++) {
         const int menu = rx_option(HOS_OPT_PAD_SPEAKER_OF(i - 1), class_default[i]);
         const int value = env_int(class_env[i], menu < 0 ? 0 : menu > 2 ? 2 : menu, 0, 2);
-        packed |= (LONG)value << (2 * (i - 1));
+        packed |= (uint32_t)value << (2 * (i - 1));
         any |= value != HOS_PAD_SPEAKER_OFF;
     }
     const int v = rx_option(HOS_OPT_PAD_SPEAKER_VOLUME, 100);
@@ -134,12 +136,12 @@ static void settings(void) {
     const int hv = rx_option(HOS_OPT_PAD_SPEAKER_HEADPHONE_VOLUME, 80);
     InterlockedExchange(&hp_volume, hv < 0 ? 0 : hv > 100 ? 100 : hv);
     InterlockedExchange(&any_class, any);
-    InterlockedExchange(&modes, packed);
+    InterlockedExchange(&modes, (LONG)packed);
 }
 
 int hos_pad_speaker_mode(int cls) {
     if (cls <= AUDIO_SOURCE_NONE || cls >= AUDIO_SOURCE_CLASSES) return HOS_PAD_SPEAKER_OFF;
-    return (atomic_read(&modes) >> (2 * (cls - 1))) & 3;
+    return (int)((uint32_t)atomic_read(&modes) >> (2 * (cls - 1)) & 3);
 }
 
 /* what the pad's first two channels play now: the speaker, the headphones with the classed sounds, or the headphones

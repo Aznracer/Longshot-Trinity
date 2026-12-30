@@ -75,7 +75,7 @@ def main():
         subprocess.run([str(exe), str(Path(td) / "options.ini")], check=True)
     # (the host's size and the menu's rows go by the same rule, and the file says which list its number is of)
     applet, menu = ((ROOT / f).read_text(encoding="utf-8") for f in ("host/nn_applet.c", "gpu/vk/vk_menu.cpp"))
-    assert "!preset_start_rows(&start, env_menu_has_rows(env_text), &start_w, &start_h)" in applet and "output_w = 2560, output_h = 1440;" in applet
+    assert "!preset_start_rows(&start, env_menu_has_rows(env_text), &start_w, &start_h)" in applet and "shipped_at_1440" not in applet + menu
     assert menu.count("preset_start_rows(&start,") == 2 and 'fprintf(f, "ps5_presets=%d\\n", (int)PRESET_LIST);' in menu
     print("test_ps5_preset_start: OK")
 

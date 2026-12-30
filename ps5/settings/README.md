@@ -2,7 +2,7 @@
 
 Since v1.5.0 the game has its settings itself, and its menu is where you change them. Since v2.0.0 they are native 4K with no upscaler, textures up to 4096, at most 60 fps, HDR and frame
 generation off. **Quality preset** at the top of the Graphics tab goes back to them (**PS5 Pro 4K (as shipped)**), or to 1440p with frame generation to 120, or to one for a base PS5, a
-1080p display, or a 4K TV with smoother edges. Over Remote Play the picture is 1440p with the game's own upscaler, for a 1080p display.
+1080p display, or a 4K TV with smoother edges. Over Remote Play they are the same, the picture made smaller for its 1080p display.
 
 These two files are for trying other values. Every line in them starts with a `#` and does nothing until you take it off:
 

@@ -48,6 +48,19 @@ int main() {
     CHECK(!g.frame(33 * ms, 900) && g.all == 4 && g.said == 3);
     Lates t;
     CHECK(!t.frame(20 * ms, 900) && t.frame(21 * ms, 900) && t.frame(32 * ms, 900) && !t.frame(33 * ms, 900) && !t.frame(25 * ms, 7));   // (late by a refresh; the long ones have lines of their own)
+    Session s;
+    for (int i = 0; i < 1000; i++) CHECK(!s.frame(700 * ms, 7, 0, 0, 0));                    // (loads and menus: no play)
+    CHECK(s.frames == 0 && s.ns == 0);
+    CHECK(!s.frame(100 * ms, 900, 60 * ms, 20 * ms, 0) && !s.frame(200 * ms, 900, 10 * ms, 120 * ms, 0) && !s.frame(40 * ms, 900, 1 * ms, 2 * ms, 30 * ms));
+    CHECK(!s.frame(50 * ms, 900, 5 * ms, 5 * ms, 5 * ms) && !s.frame(17 * ms, 900, 17 * ms, 0, 0));
+    CHECK(s.by[Session::kShaders] == 1 && s.by[Session::kTextures] == 1 && s.by[Session::kGpu] == 1 && s.by[Session::kGame] == 1 && s.longs() == 4 && s.longest == 200 * ms && s.frames == 5);
+    int64_t n = 5;
+    while (!s.frame(20 * ms, 900, 0, 0, 0)) n++;
+    CHECK(s.ns >= 60000 * ms && s.ns < 60021 * ms && s.frames == n + 1);
+    s.next();
+    CHECK(s.frames == 0 && s.longs() == 0 && s.longest == 0 && s.lines == 1);
+    for (n = 1; !s.frame(20 * ms, 900, 0, 0, 0); n++) {}
+    CHECK(n == 15000);                                                                       // (then every five minutes)
     puts("OK");
 }
 """

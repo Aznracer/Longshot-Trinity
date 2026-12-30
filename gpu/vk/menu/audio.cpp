@@ -232,9 +232,15 @@ void mic_test_tick(bool focused) {
 int speaker_restart_value(int v) { return v == 3 ? 1 : v; }
 
 namespace {
+#ifndef __PROSPERO__
 MODULE_HINTS(hn_audio_output, 0, "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo.",
              "Stereo, whatever the device has.", "5.1, whatever the device has. Mixed down on stereo speakers.",
              "The stereo average in both ears. Changes live on stereo output; restart from 5.1.")
+#else   // (the console does not say what the TV or the receiver has: hos_sdl_ps5.c hos_sdl_audio_channels)
+MODULE_HINTS(hn_audio_output, 0, "Stereo on the console. With a 5.1 or 7.1 system choose 5.1, then start the game again.",
+             "Stereo, whatever the speakers are.", "5.1 for a surround system: the voices from the center speaker. Start the game again after choosing it.",
+             "The stereo average in both ears. Changes live on stereo output; restart from 5.1.")
+#endif
 #ifndef MENU_LAYOUT_ONLY
 /// Test microphone's button: what a press does now
 const char* tx_mic_test(int) {

@@ -32,7 +32,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXE = ".exe" if os.name == "nt" else ""
 # The console the title is made for. attribute3 (sce_sys/param.json) is read by the console's kernel at each start: the Pro's
-# value asks for its High CPU Frequency mode and its larger memory (13,232 MiB of direct memory); the base value starts the
+# value asks for its High CPU Frequency mode and its larger memory (13,232 MiB of direct memory), both for VRR (0x40000, v2.0.1:
+# without the 0x100000 beside it that the console refused it with); the base value starts the
 # title as a base-generation process (12,016 MiB), on a Pro too, where it was measured: Kokiri Forest plays with 1.9 GB free
 # at the least, against the Pro mode's 3.2 GB. With that much less room the base profile keeps PS5_Hookshot's 512-texel
 # textures; the Pro's settings are ps5/settings' own. The switches go in longshot_env.txt in the title folder, which
@@ -40,7 +41,7 @@ EXE = ".exe" if os.name == "nt" else ""
 MODELS = {
     "base": {
         "name": "PS5 / PS5 Slim",
-        "attribute3": 0x140040,
+        "attribute3": 0x40040,
         "env": {
             "RX_VK_COMPILE_SHADERS": "most",
             "RX_VK_TEX_MAX_DIM": "512",
@@ -57,7 +58,7 @@ MODELS = {
     },
     "pro": {
         "name": "PS5 Pro",
-        "attribute3": 0x8540040,
+        "attribute3": 0x8440040,
         "settings": ("longshot_env.txt", "longshot_env_remote.txt"),   # (v1.0.0: ps5/settings, what Trinity is played and measured with; 1024 texels at 1080p before)
     },
 }

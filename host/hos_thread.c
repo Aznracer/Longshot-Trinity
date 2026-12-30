@@ -483,6 +483,12 @@ void hos_fatal(Ctx *c, const char *fmt, ...) {
     void hos_backtrace(void), hos_hostcall_stats(void);
     hos_backtrace();
     hos_hostcall_stats();
+#ifdef __PROSPERO__   /* (v2.0.1: longshot_trace.txt held only "exit 3" for a game that aborted, and the player has no other log) */
+    void hos_ps5_fatal_note(const char *why), hos_ps5_notify(const char *text);
+    fatal[strcspn(fatal, "\n")] = 0;
+    hos_ps5_fatal_note(fatal);
+    hos_ps5_notify("Longshot Trinity stopped: the game ended itself. The reason is in longshot_trace.txt, in the title's folder.");
+#endif
     ExitProcess(3);
 }
 

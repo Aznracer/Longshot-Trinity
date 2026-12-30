@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Copyright (C) 2026 Aznracer and the Longshot Trinity contributors (NOTICE)
    (Longshot Trinity v2.0.0) Which Quality preset (gpu/vk/menu/preset_ps5.h) a PS5 Pro starts with, asked alike by the host, which sizes the game's picture (host/nn_applet.c), by the
-   environment's Remote Play part (host/hos_main.c) and by the menu (gpu/vk/vk_menu.cpp menu_init).
+   menu (gpu/vk/vk_menu.cpp menu_init).
 
    Until v2.0.0 Trinity came with a 1440p picture and the game's own upscaler; from it on with native 4K, no upscaler, HDR and Frame generation off, and the 1440p one is the preset
    beside it, with Frame generation. ps5_presets= in the options file says which list its quality_preset= is of: 1 the one of v1.5.0, PRESET_LIST this one. A player on what v1.5.0 came
    with, HDR and Frame generation off, goes on with what Trinity comes with now. One who had turned either on keeps the 1440p picture.
 
-   While Remote Play is connected, what Trinity comes with is played at 1440p with the game's own upscaler, as before: what is sent is 1080p at most.
+   Over Remote Play it is the same picture (since v2.0.1; v2.0.0 played it at 1440p there with the game's own upscaler): what is sent is 1080p at most, and each of its pixels is made of the four of
+   native 4K under it and their neighbours (gpu/vk/shaders/fg_scale.comp).
 
    Plain C: tests/test_ps5_preset_start.py. */
 #pragma once

@@ -28,6 +28,7 @@
 #include "stall_watch.h"
 
 int sceKernelUsleep(unsigned microseconds);
+int32_t sceKernelGetSystemSwVersion(struct ps5_kernel_sw_version *version) __attribute__((weak));
 void hos_ps5_klog_now(const char *fmt, ...);
 void hos_ps5_trace(const char *fmt, ...);
 extern volatile long long hos_vi_presents;   /* (host/nn_vi.c: the pictures presented so far) */
@@ -146,7 +147,13 @@ void hos_ps5_trace_start(void) {
     if (!trace_on()) return;
     struct stat st;
     if (stat(TRACE_PATH, &st) == 0 && st.st_size > TRACE_MOST) (void)rename(TRACE_PATH, TRACE_OLD);
-    hos_ps5_trace("start (%llu MiB of direct memory in all)", (unsigned long long)(sceKernelGetDirectMemorySize() >> 20));
+    /* (v2.0.1: which build, console and firmware, which a report left to be asked for) */
+    const char *hos_version(void);
+    int platform_is_pro(void);
+    struct ps5_kernel_sw_version sw = {.size = sizeof sw};
+    const int known = sceKernelGetSystemSwVersion && sceKernelGetSystemSwVersion(&sw) == 0, pro = platform_is_pro();
+    hos_ps5_trace("start: Longshot Trinity %s on %s, firmware %x.%02x (%llu MiB of direct memory in all)", hos_version(), pro == 1 ? "a PS5 Pro" : pro == 0 ? "a base PS5" : "a PS5",
+                  known ? sw.version >> 24 : 0, known ? sw.version >> 16 & 255 : 0, (unsigned long long)(sceKernelGetDirectMemorySize() >> 20));
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = trace_signal;

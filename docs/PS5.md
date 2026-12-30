@@ -57,7 +57,7 @@ Upstream's Linux build is the base: `host/` with `host/posix`'s Win32 calls, and
 | futex, gettid, /proc, /sys | `_umtx_op`, `pthread_getthreadid_np`, the console's known layout | `host/posix/win32_posix.c` |
 | A mutex's object looked up by its address at every lock (a per-thread cache, then the shared table) | found by an index kept in the game's own mutex (`HOS_MUTEX_IX`, on here; `=0` is the lookup) | `host/nn_os_sync.c` |
 | `_exit` | the shell's exit (`sceSystemServiceLoadExec("exit")`) | `host/ps5/win32_ps5.c` |
-| Why a run ended is in the log | a few lines that outlive the title, in `/app0/longshot_trace.txt`, each on the disk as it is written: the start, no picture for 2 s and the pictures' return, the memory floor closing the title, an exit the title asked for, a crash's signal with its address (the console's crash report is still made). `HOS_PS5_TRACE=0`: none | `host/ps5/trace_ps5.c` |
+| Why a run ended is in the log | a few lines that outlive the title, in `/app0/longshot_trace.txt`, each on the disk as it is written: the start, no picture for 2 s and the pictures' return, the memory floor closing the title, an exit the title asked for, a crash's signal with its address (the console's crash report is still made), what the game said as it ended itself, and how a session runs (the frame rate, the stops of 33 ms or more and what each waited for) after a minute of play and then every five. `HOS_PS5_TRACE=0`: none | `host/ps5/trace_ps5.c` |
 
 **Why the window moved.** The console grants no address space at or above 1 TiB, RADV keeps [8, 12) GiB for its
 32-bit window and [256, 512) GiB for device memory, and the platform's heap reserves 16 GiB at 128 GiB. At 64 GiB with
@@ -68,8 +68,15 @@ Upstream's Linux build is the base: `host/` with `host/posix`'s Win32 calls, and
 without the GPU bits would make the GPU fault on the pool. So guest pages are mapped with the GPU bits from the start. A
 discard unmaps whole 64 KiB units and puts their direct memory on a free list that the next commit takes first.
 
-**param.json.** `attribute3` is 139722816, as ProsperoEden's: the Pro's larger memory pool and the high CPU clock
-together.
+**param.json.** `attribute3` is 0x8440040 (138674240): the Pro's larger memory pool (0x400000) and the high CPU clock (0x8000000), 120 Hz output (0x40) and
+VRR (0x40000). A base PS5's is 0x40040. Until v2.0.1 0x100000 stood beside them, from ProsperoEden's: with VRR's bit it means that a title takes none, and the
+console logged `ERROR unknown vrr parameter(0x8540040)` and `VRR:x` at each start. With it gone it says `VRR:TypeA` (seen on a PS5 Pro, and with
+Mariachii, whose value is the same), and `119.88Hz request is converted to VRR 119.88Hz` where the TV has it. The console keeps what it read when the title was registered: a changed `param.json` counts from the next registration.
+
+**VRR.** The driver does it (`ps5/mesa-patches/0010-vrr.patch`), the renderer asks for it (`gpu/vk/vrr_ps5.h`): with the menu's VRR on, Frame generation off, a cap
+of 50 or more and no Remote Play. Else the output is held at 119.88 Hz. The two calls are not in the SDK's stub: `ps5/sdk-patches/0002-vrr-calls.patch`, and
+`ps5/builder/build_kit.sh` builds that stub again. In the log: `wsi/videoout: variable refresh asked for: 0x00000000`, `vk: VRR: on`, and once a minute how many
+frames were shown at once. That count is what proves it: a TV at a fixed rate never waits for a frame, and is taken for that after 60 in a row.
 
 ## Status
 

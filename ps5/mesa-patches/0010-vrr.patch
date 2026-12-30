@@ -1,0 +1,494 @@
+A variable refresh on the PS5's output (Longshot Trinity v2.0.1).
+
+param.json declares it (attribute3 0x40000 without 0x80000 and 0x100000: with either the console logs "unknown vrr parameter" and
+keeps a fixed rate). The console then runs the title's output on a VRR link where the display and its own VRR setting say so.
+
+- 119.88 Hz is kept there: before the first flip such an output idles at its 48 Hz floor, a vblank every 20.87 ms, which was
+  taken for a display that had stayed at 60 Hz. (bizkut, PS5_Mesa's pull request 5, whose rule this is.)
+- wsi_videoout_set_vrr: the title asks for a refresh set by its flips, or for the fixed rate, which is the default: the system
+  opens such an output released, and the flip thread holds it before the second flip. sceVideoOutVrrUnpegFromFixedRate and
+  sceVideoOutVrrPegToFixedRate, and what their answer 0x8029001c means, are ProsperoLight's (BlackBearRevived, patches 0005,
+  0010 and 0012) and client-ps5's (punktfunk).
+- On a released output a flip for the next vblank waits for the display's own refresh at 48 Hz when it comes while the display
+  waits for one: a steady 60 frames a second were shown 8 and 34 ms apart in turn. Such a flip goes at once (mode 2), 8.5 to
+  19.5 ms after the last scan-out began; one during a scan-out waits for its end as before, so none tears. (ProsperoLight's
+  patch 0009; the vblank's own time as in client-ps5.)
+- 60 flips in a row 10 to 18 ms apart, none of which found the display waiting: it keeps a fixed rate all the same, and is held.
+- A display that waited for 60 flips before does VRR: the system's own menu over the title keeps it at a fixed rate meanwhile. It is
+  asked again every 2 seconds, and follows the flips within them once the menu is closed.
+- wsi_videoout_vrr_state: where that stands and the flips' counts, for the title's log.
+
+Compiled shaders: the same.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0009, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index 31980448484..9f4c5b73aa5 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -66,6 +66,15 @@
+  * the console's HDR setting on and gone with it off (punktfunk's client-ps5,
+  * docs/NOTES.md, round 9: 0x181 and 0x101). */
+ int sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t *info, size_t size);
++
++/* The variable refresh's two calls (the names ProsperoLight declares): flips
++ * set the refresh, and the output is held at its rate again. The payload SDK's
++ * stub has their names by Longshot Trinity's ps5/sdk-patches. */
++int sceVideoOutVrrUnpegFromFixedRate(int32_t handle);
++int sceVideoOutVrrPegToFixedRate(int32_t handle, uint64_t reserved1, uint64_t reserved2);
++/* 16 words: 1 is the process time of the last vblank, in microseconds. */
++int sceVideoOutGetVblankStatus(int32_t handle, void *status);
++uint64_t sceKernelGetProcessTime(void);
+ #else
+ #include <sys/mman.h>
+ #endif
+@@ -75,10 +84,10 @@ int sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t *info, size_t s
+ #define VIDEOOUT_BUFFER_ALIGNMENT (UINT64_C(2) << 20)
+ #define VIDEOOUT_REFRESH_MILLIHERTZ 59940
+ #define VIDEOOUT_HIGH_REFRESH_MILLIHERTZ 119880
+-/* A period above this after the high-frame-rate mode was taken: the display
+- * went on refreshing at 60 Hz, as a tester's did (PS5_Vulkan, R31). */
+-#define VIDEOOUT_HIGH_REFRESH_LIMIT_NS UINT64_C(12500000)
+ #define VIDEOOUT_PERIOD_INTERVALS 6
++/* sceVideoOutSubmitFlip's mode for a flip at the next line, not the next
++ * vblank. */
++#define VIDEOOUT_FLIP_AT_ONCE 2
+ /* param.json's attribute3 bit for 120 Hz output. PS5_Vulkan R31/R92 declared it with 0x80000
+  * (a 120 Hz mode that requires VRR), which turns the system's VRR off; retail titles with VRR
+  * declare 0x40 with 0x40000. VideoOut itself grants mode 15 or refuses it. */
+@@ -164,6 +173,30 @@ sceVideoOutConfigureOutput(int32_t handle, uint32_t mode, const void *a, const v
+    return -1;
+ }
+ 
++static int
++sceVideoOutVrrUnpegFromFixedRate(int32_t handle)
++{
++   return 0;
++}
++
++static int
++sceVideoOutVrrPegToFixedRate(int32_t handle, uint64_t reserved1, uint64_t reserved2)
++{
++   return 0;
++}
++
++static int
++sceVideoOutGetVblankStatus(int32_t handle, void *status)
++{
++   return -1;
++}
++
++static uint64_t
++sceKernelGetProcessTime(void)
++{
++   return os_time_get_nano() / 1000;
++}
++
+ static int
+ sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t *info, size_t size)
+ {
+@@ -172,6 +205,146 @@ sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t *info, size_t size)
+ }
+ #endif
+ 
++/* --- The variable refresh (Longshot Trinity) -------------------------------
++ *
++ * Its rules, which need no console: what the measured period of an idle output
++ * says, what the answers of its two calls mean, and when a flip may start a
++ * scan-out at once. */
++
++/* param.json's attribute3: 0x40 120 Hz output, 0x40000 VRR. With 0x80000 or
++ * 0x100000 beside it the console takes no VRR ("unknown vrr parameter" in its
++ * log): the output keeps a fixed rate. */
++#define WSI_VIDEOOUT_ATTRIBUTE3_VRR 0x40000u
++#define WSI_VIDEOOUT_ATTRIBUTE3_VRR_MASK 0x1c0000u
++
++/* Both calls' answer when the output is in the state asked for already. */
++#define WSI_VIDEOOUT_VRR_ALREADY 0x8029001cu
++
++/* One scan-out at 119.88 Hz takes 8.34 ms, and a flip inside it tears. A
++ * display that waits for a flip starts a scan-out of its own at its 48 Hz
++ * floor, 20.8 ms after the last. */
++#define WSI_VIDEOOUT_VRR_IDLE_MIN_US UINT64_C(8500)
++#define WSI_VIDEOOUT_VRR_IDLE_MAX_US UINT64_C(19500)
++
++/* Flips 10 to 18 ms after the one before, none of which found the display
++ * waiting: it keeps a fixed rate (VRR off in the console's settings, or none
++ * on this display), as this many in a row say. */
++#define WSI_VIDEOOUT_VRR_PROOF 60
++/* A display that did wait for that many flips does VRR: where it stops, as
++ * under the system's own menu, it is asked again this often (us). */
++#define WSI_VIDEOOUT_VRR_AGAIN_US UINT64_C(2000000)
++
++static inline bool
++wsi_videoout_vrr_declared(uint32_t attribute3)
++{
++   return (attribute3 & WSI_VIDEOOUT_ATTRIBUTE3_VRR_MASK) == WSI_VIDEOOUT_ATTRIBUTE3_VRR;
++}
++
++/* Whether 119.88 Hz, taken by VideoOut, is what the display does, from the
++ * period of its vblanks before the first flip. A fixed output refreshes at
++ * 60 Hz still when it did not take it. A variable one idles at its floor
++ * (20.87 ms measured), so there only a period that is 60 Hz's says so.
++ * (PS5_Mesa's pull request 5, bizkut.) */
++static inline bool
++wsi_videoout_keeps_high_refresh(bool vrr, uint64_t period_ns)
++{
++   if (period_ns == 0)
++      return false;
++   if (!vrr)
++      return period_ns <= UINT64_C(12500000);
++   return period_ns < UINT64_C(16200000) || period_ns > UINT64_C(17200000);
++}
++
++/* Whether the display waits for a flip, us after its last scan-out began. A
++ * fixed 119.88 Hz output has a vblank every 8.34 ms and never does. */
++static inline bool
++wsi_videoout_vrr_waits(uint64_t us)
++{
++   return us >= WSI_VIDEOOUT_VRR_IDLE_MIN_US && us <= WSI_VIDEOOUT_VRR_IDLE_MAX_US;
++}
++
++/* What the flips of a released output were, for the title's log. */
++struct wsi_videoout_vrr_counts {
++   uint64_t at_once;   /* the display waited for them */
++   uint64_t behind;    /* during a scan-out: shown at its end */
++   uint64_t floor;     /* near the display's own refresh: shown at it */
++   uint64_t late;      /* more than the floor after the flip before */
++   uint64_t unproved;  /* in a row, 10 to 18 ms apart, that did not find it waiting */
++   uint64_t proved;    /* that found it waiting, in all */
++};
++
++/* A flip at now, the last scan-out begun at scan and the flip before at last
++ * (us; 0: none). Returns whether it may go at once. */
++static inline bool
++wsi_videoout_vrr_flip(struct wsi_videoout_vrr_counts *counts, uint64_t now, uint64_t scan, uint64_t last)
++{
++   const uint64_t idle = now > scan ? now - scan : 0;
++   const uint64_t apart = last != 0 && now > last ? now - last : 0;
++   const bool waits = scan != 0 && wsi_videoout_vrr_waits(idle);
++   if (waits) {
++      counts->at_once++;
++      counts->unproved = 0;
++      counts->proved++;
++   } else {
++      if (idle > WSI_VIDEOOUT_VRR_IDLE_MAX_US)
++         counts->floor++;
++      else
++         counts->behind++;
++      if (apart >= 10000 && apart <= 18000)
++         counts->unproved++;
++   }
++   if (apart > 20833)
++      counts->late++;
++   return waits;
++}
++
++/* Whether a display that keeps a fixed rate since held (us) is asked again. */
++static inline bool
++wsi_videoout_vrr_again(const struct wsi_videoout_vrr_counts *counts, uint64_t now, uint64_t held)
++{
++   return counts->proved >= WSI_VIDEOOUT_VRR_PROOF && now >= held + WSI_VIDEOOUT_VRR_AGAIN_US;
++}
++
++/* Lets flips set the refresh. Some system software answers a first release
++ * with ALREADY while the output is held still: holding it clears that, and a
++ * second release counts. Where holding answers ALREADY too, the system let go
++ * of the output itself when it was opened. 0: released.
++ * (ProsperoLight's patch 0012 and punktfunk's client-ps5.) */
++static inline int32_t
++wsi_videoout_vrr_release(int32_t handle, int (*release)(int32_t), int (*hold)(int32_t, uint64_t, uint64_t))
++{
++   int32_t answer = release(handle);
++   if ((uint32_t)answer == WSI_VIDEOOUT_VRR_ALREADY) {
++      const int32_t held = hold(handle, 0, 0);
++      if (held == 0)
++         answer = release(handle);
++      else if ((uint32_t)held == WSI_VIDEOOUT_VRR_ALREADY)
++         return 0;
++   }
++   if (answer != 0)
++      hold(handle, 0, 0);
++   return answer;
++}
++
++/* Holds the output at its fixed rate. Holding needs a release before it: even
++ * one that is refused leaves VideoOut's mark set, so the pair is always made. */
++static inline int32_t
++wsi_videoout_vrr_hold(int32_t handle, int (*release)(int32_t), int (*hold)(int32_t, uint64_t, uint64_t))
++{
++   release(handle);
++   return hold(handle, 0, 0);
++}
++
++/* Whether the loader found both calls: system software before 5.02 has
++ * neither, and gives both the address 0 or that of its one trap. */
++static inline bool
++wsi_videoout_vrr_bound(uintptr_t release, uintptr_t hold)
++{
++   return release != 0 && hold != 0 && release != hold;
++}
++
++/* --- (the end of its rules) ------------------------------------------------ */
++
+ /* R10G10B10A2 with red in the low bits (VK_FORMAT_A2B10G10R10_UNORM_PACK32),
+  * BT.2020 primaries, PQ: HDR10. Registered only for a title whose param.json
+  * attribute carries 0x20000000, refused otherwise (0x80290003): after
+@@ -303,6 +476,21 @@ struct wsi_videoout_output {
+    /* The swapchain presenting now; older ones are retired. */
+    struct wsi_videoout_swapchain *current;
+ 
++   /* The variable refresh: param.json declares it; the system software has its
++    * calls; the output is at 119.88 Hz too; what the title asked for last; what the
++    * flip thread made of it (-1: nothing yet, 0: held, 1: released, 2: refused,
++    * or a display that keeps a fixed rate); the flips' counts; when the last
++    * flip went, and the last one that went at once. */
++   bool vrr_declared, vrr_calls, vrr_possible, vrr_wanted;
++   int vrr_state;
++   int32_t vrr_answer;
++   struct wsi_videoout_vrr_counts vrr_counts;
++   uint64_t vrr_last_us, vrr_at_once_us;
++   /* When the output was last held for a display that did not follow; and
++    * whether it was asked again since and has not followed yet. */
++   uint64_t vrr_held_us;
++   bool vrr_asking;
++
+    /* The flip thread and its queue. */
+    bool thread_started;
+    thrd_t thread;
+@@ -312,6 +500,7 @@ struct wsi_videoout_output {
+ 
+ static struct wsi_videoout_output videoout_output = {
+    .handle = -1,
++   .vrr_state = -1,
+ };
+ static once_flag videoout_once = ONCE_FLAG_INIT;
+ /* sceVideoOutSetFlipRate's rate for the output: a flip shows for at least
+@@ -344,22 +533,27 @@ struct wsi_videoout {
+ 
+ /* The title's param.json: /app0's, or the one PS5_VIDEOOUT_PARAM_JSON names, for a title
+  * without /app0 (an elevated process does not see it). */
+-static bool
+-videoout_title_attribute(const char *name, unsigned long bits)
++static unsigned long
++videoout_title_attributes(const char *name)
+ {
+    const char *const path = getenv("PS5_VIDEOOUT_PARAM_JSON");
+    FILE *const file = fopen(path != NULL && path[0] != '\0' ? path : "/app0/sce_sys/param.json", "rb");
+    if (file == NULL)
+-      return false;
++      return 0;
+    char text[16384];
+    const size_t length = fread(text, 1, sizeof(text) - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    const char *at = strstr(text, name);
+    if (at == NULL || (at = strchr(at, ':')) == NULL)
+-      return false;
+-   const unsigned long value = strtoul(at + 1, NULL, 0);
+-   return (value & bits) == bits;
++      return 0;
++   return strtoul(at + 1, NULL, 0);
++}
++
++static bool
++videoout_title_attribute(const char *name, unsigned long bits)
++{
++   return (videoout_title_attributes(name) & bits) == bits;
+ }
+ 
+ static bool
+@@ -408,6 +602,11 @@ videoout_open_locked(void)
+       fprintf(stderr, "wsi/videoout: sceVideoOutOpen failed: 0x%08x\n", (unsigned)out->handle);
+       return false;
+    }
++   out->vrr_declared = wsi_videoout_vrr_declared((uint32_t)videoout_title_attributes("\"attribute3\""));
++   /* (volatile: to the compiler no function is at address 0) */
++   const volatile uintptr_t vrr_release = (uintptr_t)sceVideoOutVrrUnpegFromFixedRate;
++   const volatile uintptr_t vrr_hold = (uintptr_t)sceVideoOutVrrPegToFixedRate;
++   out->vrr_calls = out->vrr_declared && wsi_videoout_vrr_bound(vrr_release, vrr_hold);
+    if (videoout_title_declares_high_frame_rate()) {
+       /* Positive: the output takes the mode. 0: it does not at the
+        * console's present output, which is no error. A 1440p display answered
+@@ -424,7 +623,13 @@ videoout_open_locked(void)
+       if (out->high_frame_rate) {
+          /* A period of 0 is a failed wait: never taken for 119.88 Hz */
+          const uint64_t period = videoout_vblank_period_ns(out->handle);
+-         if (period == 0 || period > VIDEOOUT_HIGH_REFRESH_LIMIT_NS) {
++         if (wsi_videoout_keeps_high_refresh(out->vrr_declared, period)) {
++            out->vrr_possible = out->vrr_calls;
++            fprintf(stderr, "wsi/videoout: 119.88 Hz taken, a vblank every %.3f ms before the first flip; variable refresh %s\n",
++                    (double)period / 1e6,
++                    out->vrr_possible ? "can be asked for" : out->vrr_declared ? "has no calls in this system software"
++                                                                             : "not declared by param.json");
++         } else {
+             sceVideoOutConfigureOutput(out->handle, PS5_VIDEO_OUT_MODE_RESTORE, NULL, NULL, NULL);
+             out->high_frame_rate = false;
+             if (period == 0)
+@@ -594,6 +799,140 @@ videoout_shown_argument_locked(void)
+    return (int64_t)status[PS5_VIDEO_OUT_FLIP_STATUS_SHOWN_ARGUMENT];
+ }
+ 
++/* When the output last began a scan-out, in microseconds of the process: at
++ * its last vblank, or at a flip that went at once after it. 0: not known. */
++static uint64_t
++videoout_scan_us_locked(void)
++{
++   uint64_t status[PS5_VIDEO_OUT_FLIP_STATUS_WORDS] = {0};
++   if (sceVideoOutGetVblankStatus(videoout_output.handle, status) != 0)
++      return 0;
++   return MAX2(status[1], videoout_output.vrr_at_once_us);
++}
++
++/* Brings the output to what the title asked for, before a flip of the flip
++ * thread, once a flip has shown. The output is held first where nothing was
++ * asked: the system opens a title that declares the variable refresh with the
++ * output released, and a flip for the next vblank would then wait for the
++ * display's own refresh at 48 Hz. */
++static void
++videoout_vrr_settle_locked(void)
++{
++   struct wsi_videoout_output *out = &videoout_output;
++   const int wanted = out->vrr_wanted && out->vrr_possible ? 1 : 0;   /* (at 59.94 Hz: held) */
++   if (!out->vrr_calls || out->vrr_state == wanted || videoout_shown_argument_locked() == 0)
++      return;
++   const bool again = out->vrr_state == 2 && wanted;
++   if (again && !wsi_videoout_vrr_again(&out->vrr_counts, sceKernelGetProcessTime(), out->vrr_held_us))
++      return;
++   if (wanted) {
++      /* A vblank's time by another clock would hold every flip back: no
++       * output is 50 ms without one. */
++      const uint64_t scan = videoout_scan_us_locked(), now = sceKernelGetProcessTime();
++      const bool clock = scan != 0 && now >= scan && now - scan <= 50000;
++      out->vrr_answer = clock ? wsi_videoout_vrr_release(out->handle, sceVideoOutVrrUnpegFromFixedRate,
++                                                         sceVideoOutVrrPegToFixedRate)
++                              : -1;
++      out->vrr_state = out->vrr_answer == 0 ? 1 : 2;
++      out->vrr_counts.unproved = 0;
++      out->vrr_last_us = out->vrr_at_once_us = 0;
++      out->vrr_held_us = sceKernelGetProcessTime();
++      out->vrr_asking = again;
++      if (again)
++         return;   /* (said once it follows) */
++      if (!clock)
++         fprintf(stderr, "wsi/videoout: variable refresh off: the last vblank reads %" PRIu64 " us, now is %" PRIu64 "\n", scan, now);
++      else
++         fprintf(stderr, "wsi/videoout: variable refresh asked for: 0x%08x%s\n", (unsigned)out->vrr_answer,
++                 out->vrr_state == 1 ? "" : ", held at its fixed rate");
++   } else {
++      const bool refused = out->vrr_state == 2;
++      out->vrr_answer = wsi_videoout_vrr_hold(out->handle, sceVideoOutVrrUnpegFromFixedRate, sceVideoOutVrrPegToFixedRate);
++      out->vrr_state = 0;
++      if (!refused)
++         fprintf(stderr, "wsi/videoout: the output held at its fixed rate: 0x%08x\n", (unsigned)out->vrr_answer);
++   }
++}
++
++/* Submits a flip, under lock. A released output takes it at once while its
++ * display waits for one; the vblank it would go at otherwise is the display's
++ * own refresh. */
++static int
++videoout_submit_flip_locked(uint32_t buffer, int64_t argument)
++{
++   struct wsi_videoout_output *out = &videoout_output;
++   videoout_vrr_settle_locked();
++   if (out->vrr_state != 1)
++      return sceVideoOutSubmitFlip(out->handle, (int32_t)buffer, PS5_VIDEO_OUT_FLIP_VSYNC, argument);
++
++   const uint64_t scan = videoout_scan_us_locked(), now = sceKernelGetProcessTime();
++   const bool at_once = wsi_videoout_vrr_flip(&out->vrr_counts, now, scan, out->vrr_last_us);
++   out->vrr_last_us = now;
++   int result = at_once ? sceVideoOutSubmitFlip(out->handle, (int32_t)buffer, VIDEOOUT_FLIP_AT_ONCE, argument) : -1;
++   if (at_once && result == 0) {
++      out->vrr_at_once_us = now;
++      if (out->vrr_asking) {
++         out->vrr_asking = false;
++         fprintf(stderr, "wsi/videoout: variable refresh on again\n");
++      }
++   }
++   if (result != 0) {
++      const bool refused = at_once;
++      result = sceVideoOutSubmitFlip(out->handle, (int32_t)buffer, PS5_VIDEO_OUT_FLIP_VSYNC, argument);
++      if (refused || out->vrr_counts.unproved >= WSI_VIDEOOUT_VRR_PROOF) {
++         const int32_t held =
++            wsi_videoout_vrr_hold(out->handle, sceVideoOutVrrUnpegFromFixedRate, sceVideoOutVrrPegToFixedRate);
++         out->vrr_state = 2;
++         out->vrr_held_us = now;
++         if (!out->vrr_asking)
++            fprintf(stderr, "wsi/videoout: variable refresh off: %s; the output held at its fixed rate: 0x%08x\n",
++                    refused ? "a flip at once was refused"
++                    : out->vrr_counts.proved >= WSI_VIDEOOUT_VRR_PROOF
++                       ? "the display keeps a fixed rate for now (the system's menu?), asked again every 2 s"
++                       : "the display keeps a fixed rate (VRR off in the console's settings, or not on this display)",
++                    (unsigned)held);
++      }
++   }
++   return result;
++}
++
++PUBLIC int wsi_videoout_set_vrr(int on);
++PUBLIC int wsi_videoout_vrr_state(uint64_t counts[4]);
++
++/* The title asks for the variable refresh, or for the fixed rate (the default),
++ * at any time; the next flip brings the output there. Returns whether this
++ * output can do it: 0 too while it is not open yet. */
++PUBLIC int
++wsi_videoout_set_vrr(int on)
++{
++   call_once(&videoout_once, videoout_output_init_once);
++   mtx_lock(&videoout_output.lock);
++   if (on == 0 && videoout_output.vrr_state == 2)
++      videoout_output.vrr_state = 0;   /* (held already; asked for again, it is tried again) */
++   videoout_output.vrr_wanted = on != 0;
++   const int possible = videoout_output.vrr_possible ? 1 : 0;
++   mtx_unlock(&videoout_output.lock);
++   return possible;
++}
++
++/* -2: not possible on this output. -1: nothing settled yet, 0: held at the
++ * fixed rate, 1: flips set the refresh, 2: refused, or the display keeps a
++ * fixed rate. counts: the flips since the last call that went at once, that
++ * waited behind a scan-out, that met the display's own refresh, and those more
++ * than 20.8 ms after the one before. */
++PUBLIC int
++wsi_videoout_vrr_state(uint64_t counts[4])
++{
++   call_once(&videoout_once, videoout_output_init_once);
++   mtx_lock(&videoout_output.lock);
++   struct wsi_videoout_vrr_counts *const c = &videoout_output.vrr_counts;
++   counts[0] = c->at_once, counts[1] = c->behind, counts[2] = c->floor, counts[3] = c->late;
++   c->at_once = c->behind = c->floor = c->late = 0;
++   const int state = !videoout_output.vrr_possible ? -2 : videoout_output.vrr_state == 1 && videoout_output.vrr_asking ? 2 : videoout_output.vrr_state;
++   mtx_unlock(&videoout_output.lock);
++   return state;
++}
++
+ /* The flip thread: each present's flip once its frame is done, in order. */
+ static int
+ videoout_flip_thread(void *data)
+@@ -612,8 +951,7 @@ videoout_flip_thread(void *data)
+ 
+       mtx_lock(&out->lock);
+       const int64_t argument = out->flip_argument + 1;
+-      const int result = sceVideoOutSubmitFlip(out->handle, (int32_t)present.buffer, PS5_VIDEO_OUT_FLIP_VSYNC,
+-                                               argument);
++      const int result = videoout_submit_flip_locked(present.buffer, argument);
+       if (result == 0) {
+          out->flip_argument = argument;
+          out->buffer[present.buffer].argument = argument;
+@@ -1107,7 +1445,13 @@ videoout_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain, const VkA
+          mtx_unlock(&out->lock);
+          return VK_TIMEOUT;
+       }
+-      if (vblank) {
++      if (vblank && out->vrr_state == 1) {
++         /* A display that waits for a flip has no vblank to wait for: its flip
++          * shows within a scan-out. */
++         mtx_unlock(&out->lock);
++         os_time_sleep(300);
++         mtx_lock(&out->lock);
++      } else if (vblank) {
+          /* A flip still to show frees one at a vblank. */
+          const int handle = out->handle;
+          mtx_unlock(&out->lock);

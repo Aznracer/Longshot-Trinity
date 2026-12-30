@@ -1368,7 +1368,6 @@ static bool request_native_preview(Out target, bool from_field = false);
 void preset_output(uint32_t w, uint32_t h);
 }
 bool apply_console_preset(int p);   // (menu/preset_ps5.cpp)
-extern "C" int hos_ps5_shipped_at_1440(void);   // (host/nn_applet.c: Remote Play connected as the title started, with the preset Trinity comes with)
 namespace {
 #endif
 void set_row(Row& r, int v, int dir, bool keep = true) {
@@ -1452,9 +1451,6 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
 #ifdef __PROSPERO__   // (Longshot Trinity v2.0.0: Frame generation and HDR, where the preset sets them)
     if (r.value != &opts.preset && ((opts.framegen != prev_framegen && ps5_preset::sets_framegen(opts.preset)) || (opts.hdr != prev_hdr && ps5_preset::sets_hdr(opts.preset)))) opts.preset = 0;
-    // (Remote Play's rows for the preset Trinity comes with, menu_init's: one of the rows changed, and the picture seen now is what goes on, not the file's 4K at the next start)
-    if (prev_preset == ps5_preset::kFirst && opts.preset != ps5_preset::kFirst && hos_ps5_shipped_at_1440())
-        for (const int* row : {&opts.output_res, &opts.dlss, &opts.sharpness}) env_release(row);
 #endif
 #ifdef __PROSPERO__   // (the Render resolution set by hand: Dynamic resolution is left. That row and a preset have set both)
     if (!(r.setting && !strcmp(r.setting->key, "dynamic_resolution")) && r.value != &opts.preset && opts.resolution != prev_res) opts.mode_auto = 0;
@@ -4650,13 +4646,6 @@ void menu_init() {
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
-#ifdef __PROSPERO__
-    if (hos_ps5_shipped_at_1440()) {   // (Longshot Trinity v2.0.0: over Remote Play, what Trinity comes with is played as the 1440p preset's picture, for this run only: host/nn_applet.c has the size)
-        const ps5_preset::Rows& rp = *ps5_preset::rows_of((int)PRESET_120);
-        env_override(&opts.output_res, output_choice_of(rp.w, rp.h));
-        env_override(&opts.dlss, rp.upscaler), env_override(&opts.sharpness, rp.sharpness);
-    }
-#endif
     // (the environment over the saved rows, for this run only: env_override, save)
     // (1 is Auto, a frame for each of the display's refreshes: with 2 as the least, and the console setting 2 at every
     // start (host/hos_main.c, until options_version 7), Auto could not be had there by the menu, the file or the variable)

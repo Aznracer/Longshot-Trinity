@@ -136,7 +136,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Mute in background | Off, On | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |
 | | Speaker layout | Auto, Stereo, 5.1, Mono (layout changes after a restart; Mono/Stereo live on stereo output) | Auto |
-| | Controller speaker | Opens the Controller speaker page, for a DualSense on a USB cable: Speaker volume (0% to 200%, in steps of 10; 100%), Controller sync (-100 ms to 150 ms, in steps of 10: below 0 the TV waits, above 0 the controller waits; 0 ms), Headphones on the controller (Off, Controller sounds, All sound; All sound), Headphone volume (0% to 100%, in steps of 10; 80%), then where each kind of sound plays (Off, Controller only, Controller + TV): Navi's voice (Controller only), Navi's flight sounds (Controller + TV), Z-targeting (Controller only), Ocarina (Controller + TV), Pick-ups (Controller only), Items (Controller + TV), Fairies (Controller + TV), Menu sounds (Controller only), Stone of Agony (Controller only), Low health alarm (Controller only), Fishing (Controller only), Bottles (Controller only) | |
+| | Controller speaker | Opens the Controller speaker page, for a DualSense on a USB cable: Speaker volume (0% to 200%, in steps of 10; 100%), Controller sync (-100 ms to 150 ms, in steps of 10: below 0 the TV waits, above 0 the controller waits; 0 ms), Headphones on the controller (Off, Controller sounds, All sound; All sound), Headphone volume (0% to 100%, in steps of 10; 80%), then where each kind of sound plays (Off, Controller only, Controller + TV): Navi's voice (Controller only), Navi's flight sounds (Controller + TV), Z-targeting (Controller only), Ocarina (Controller + TV), Pick-ups (Controller only), Items (Controller + TV), Fairies (Controller + TV), Menu sounds (Controller only), Stone of Agony (Controller only), Low health alarm (Controller only), Fishing (Controller only), Bottles (Controller only), Swords (Off), Shields (Off) | |
 | | Microphone | Off, Default, or each microphone by name | Default |
 | | Microphone gain | Software input level, 0–400%; applies to new samples without changing system volume | 100% |
 | | Test microphone | Start/stop capture; live levels appear in the help box for Test microphone and Microphone gain | Stopped |
@@ -264,6 +264,10 @@ takes one away; a bottle with something in it stays.
   and can misbehave. **Uncapped** renders as fast as the PC can; with V-Sync on, the display's refresh still holds it.
 - **V-Sync:** Auto is mailbox where the driver has it (no tearing, no wait), else On, or Off on Windows. On waits for
   each refresh; Off shows each frame at once and can tear.
+- **VRR** (PS5): the TV shows each of the game's frames when it is done, so a drop under 60 looks smoother. It needs a TV
+  with VRR and 120 Hz, VRR on in the PS5's Settings > Screen and Video > Video Output and in the TV's own settings, and
+  Frame generation Off. With Frame generation on, with a cap of 30 or 40, and over Remote Play, the TV stays at its fixed
+  rate. The line under the row says which it is now.
 - **HDR:** Expanded expands the game's SDR picture; Native is the game's own HDR, with the **HDR tone mapper** row.
   With PsychoV35 the game's scene is also drawn at higher precision, so skies and the sun's glow have no bands (with frame
   generation on, its frames keep them until its own 10-bit fix).
@@ -315,7 +319,7 @@ takes one away; a bottle with something in it stays.
   shows its level.
 - **Controller speaker** (a page on the Audio tab) plays chosen kinds of the game's sounds on a DualSense's own speaker:
   the companion's voice and flight, Z-targeting, the instrument, pick-ups, items, fairies, the menus' sounds, the Stone of Agony,
-  the low-health alarm, fishing and bottles, each Off, Controller only (no longer on the TV) or Controller + TV, with a
+  the low-health alarm, fishing, bottles, swords and shields, each Off, Controller only (no longer on the TV) or Controller + TV, with a
   volume for the speaker. **Controller sync** lines the two up: below 0 the TV's copy of the Controller + TV sounds waits
   for a controller that plays later, above 0 the controller waits for a TV that plays later. With headphones in the
   controller's jack, **Headphones on the controller** decides: All sound (as on the console) plays the whole game on them

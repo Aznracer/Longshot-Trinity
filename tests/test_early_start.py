@@ -37,11 +37,16 @@ BROKEN = {
     "a tail's rest that no signal clears": ("else rest_ = kRestNs;", "else (void)0;"),
     "a tail's wait for nothing never forgotten": ("if (weight_ > 0) weight_--;", "if (weight_ > 0) (void)0;"),
     "no rest": ("rest_until_ = frame_ + kRest, wrong_", "rest_until_ = 0, wrong_"),
+    "a signal taken over a job that stands in its way": ("if (s == Stands::kStops) return stop = at, -1;", "if (s == Stands::kStops) stop = at;"),
+    "a signal behind registrations not seen": ("        at++;\n    }\n    return -1;", "        return -1;\n    }\n    return at;"),
 }
 LOOP_BROKEN = {
     "parts go out before the signal": ("    rec_parts = kMaxParts - 1;   // (no part ends", "    // (no part ends"),
     "the stream's reset undone by the signal": ("!ours || (met && v == early.want)", "!ours || met"),
     "a tail that waits for ever": ("if (!other && left > 0) {", "if (true) {"),
+    "a signal counted done before the jobs in front of it": ("        if (!turn) continue;\n", ""),
+    "a signal's place gone from the queue": ("                    q_jobs[(size_t)at] = std::move(place);", "                    q_jobs.erase(q_jobs.begin() + at);"),
+    "a signal taken from behind a submit": ("    default: return S::kStops;", "    default: return S::kLets;"),
     "a present before the signal lost": ("early.after.push_back(std::move(j)); continue;", "continue;"),
     "more of the frame forgotten": ("            q.later.push_back({std::move(j.handles), j.value});\n            burst_value", "            burst_value"),
 }
@@ -113,13 +118,14 @@ def main():
     slow = memory[memory.index("BufferRef memory_co_bind_slow("):]
     assert slow.index("stream_copy_aligned(") < slow.index("early_copied(gpu, stream_host(r), size);") < slow.index("\n}\n"), "vk_memory.cpp: the console order's copy"
     assert slow.index("read_for_copy(gpu, was.data(), size)") < slow.index("early_copied("), "vk_memory.cpp: the console order's copy, without a wait"
-    assert re.search(r"if \(nw && reach != 1\.0f && stream_reserve\(n, align\)\) \{\n\s+const EarlyWholeReads whole;", draw), "vk_draw.cpp: a copy changed after it is made is not made again over the change"
+    # (a copy changed after it is made says so, or is made again over the change: Grass distance was the one, and is the game's own now, game/oot_grass.c)
+    assert "grass_patch(" not in draw and "rec_grass_reach" not in draw, "vk_draw.cpp: a copy changed after it is made (early_start.h)"
     # reads that say nothing of what they are for: pointer_table's (vk_bank.cpp) and, small ones, taken for it before the signal. The rest of these are diagnostics,
-    # the upscalers' (no early start with one) and the Grass distance row's, which waits (EarlyWholeReads): a new one here says what it is for, or joins them
+    # the upscalers' (no early start with one): a new one here says what it is for, or joins them
     bank = (VK / "vk_bank.cpp").read_text(encoding="utf-8")
     assert bank.count("memory_read_as_submitted(") == 1 and "b.size > 0x100) continue;" in bank and "memory_read_as_submitted(b.addr, w, (uint64_t)words * 8)" in bank, "vk_bank.cpp: pointer_table's read"
     assert "if ((v & 3) || v < (1ull << 32) || v >= (1ull << 40) || !host->gpu_guest(v) || bound(v)) continue;" in bank and "return (v & 3) || v < (1ull << 32) || v >= (1ull << 40) || !host->gpu_guest(v) ? 0 : gpu_pool_start(v);" in memory, "a pointer is one by the same rule"
-    assert len(re.findall(r"(?<!_)memory_read_as_submitted\(", draw)) == 8, "vk_draw.cpp: a read as submitted that says nothing of what it is for (early_start.h)"
+    assert len(re.findall(r"(?<!_)memory_read_as_submitted\(", draw)) == 7, "vk_draw.cpp: a read as submitted that says nothing of what it is for (early_start.h)"
     whole = memory[memory.index("bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {"):]
     whole = whole[:whole.index("\n}\n")]
     assert whole.index("early_scan_begin(n);") < whole.index("submitted_read_unlocked(") and whole.count("return early_scan_end(") == 2 == whole.count("return "), "vk_memory.cpp: each such read noted"

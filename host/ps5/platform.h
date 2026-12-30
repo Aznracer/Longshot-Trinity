@@ -119,18 +119,22 @@ void pad_player_light_bar(int player, uint8_t r, uint8_t g, uint8_t b);
  * opening of the pad this is, 0 with none (a new one starts with neither). */
 void pad_light_bar_own(void);
 int pad_trigger_effects(const void *effects);
+/* How far player 0's R2 is down, 0 to 255, by the last sample read */
+int pad_r2(void);
 int pad_opening(void);
 /* Player 0's user, for a sound port of the controller's; -1 with none. */
 int32_t pad_user(void);
 
-/* Sound: one 48 kHz output of interleaved stereo 16-bit samples. A thread of
+/* Sound: one 48 kHz output of interleaved 16-bit samples, stereo or eight channels. A thread of
  * its own calls fill for AUDIO_GRAIN_MAX frames at most at a time (256;
  * HOS_PS5_AUDIO_GRAIN) and blocks while the console plays them, so fill paces
  * itself and must never wait on the render loop.
  * false when there is no output (the host reference build has none). */
 #define AUDIO_GRAIN_MAX 2048
 typedef void (*audio_fill_fn)(int16_t *frames, int count, void *user);
-bool audio_start(audio_fill_fn fill, void *user);
+/* channels: 2, or 8 for the console's port that takes a 5.1 mix (front left, front right, centre, low, the surround pair, then two
+ * silent ones; the console brings it to what its Audio Output settings name). false: not opened, nothing plays. */
+bool audio_start(audio_fill_fn fill, void *user, int channels);
 /* Stops the thread and closes the output; call it before what fill uses goes. */
 void audio_stop(void);
 /* (Longshot Trinity v0.8.70) The grains handed over later than the one before lasted, a gap in the sound, since the last

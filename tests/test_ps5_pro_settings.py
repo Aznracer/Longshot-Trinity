@@ -25,7 +25,7 @@ def main():
     shown, shown_remote = (dict(re.findall(r"^#([A-Z0-9_]+)=(\S+)$", text, re.M)) for text in files)
     assert {k: v for k, v in shown.items() if k not in ROWS | SWITCHES} == pro, "longshot_env.txt and pro_settings.h say different things"
     assert ROWS <= set(shown) and not ROWS & set(pro), "a menu row is set at every start"
-    assert shown["HOS_OUTPUT_RES"] == "3840x2160" and shown_remote == {**remote, "HOS_OUTPUT_RES": "2560x1440"}
+    assert shown["HOS_OUTPUT_RES"] == "3840x2160" and shown_remote == {**remote, "HOS_OUTPUT_RES": "3840x2160"}
     env_menu = (ROOT / "host/ps5/env_menu.h").read_text(encoding="utf-8")
     rows = env_menu[env_menu.index("static const char *const rows[]"):]
     assert set(re.findall(r'"([A-Z0-9_]+)"', rows[:rows.index("};")])) == ROWS

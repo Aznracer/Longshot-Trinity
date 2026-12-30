@@ -27,6 +27,7 @@ struct Options {
     int pace = 0;         // frames shown on an even line (vk_framegen.cpp)
     int vsync = 0;        // (longshot) V-Sync, the swapchain's present mode (vk_main.cpp create_swapchain, made again at once): 0 Auto
                           // (mailbox where the driver has it), 1 On (FIFO), 2 Off (immediate). RX_VK_FIFO / RX_VK_IMMEDIATE over it
+    int vrr = 1;          // (Longshot Trinity, the PS5) VRR: the game's frames set the TV's refresh, where the console and the TV do it (vrr_ps5.h)
     int threaded_rendering = 0;   // (longshot) Threaded rendering (threaded_rendering.h): 0 Auto (by the CPU's cores: both threads
                           // from 4 when buffer pools are mirrored, the recorder thread alone with 6 or more without mirrors, off
                           // with fewer; off everywhere were threaded::kAutoEnabled off), 1 On (the
@@ -165,7 +166,7 @@ struct Options {
     int pad_speaker_headphone_volume = 80;   // their volume in percent, 0 to 100 (the pad's own headphone volume)
     // where each kind of sound plays, host/audio_source.h's classes in order from Navi's voice: 0 Off (the game's
     // sound alone), 1 the controller only, 2 the controller and the TV
-    int pad_speaker[12] = {1, 2, 1, 2, 1, 2, 2, 1, 1, 1, 1, 1};
+    int pad_speaker[14] = {1, 2, 1, 2, 1, 2, 2, 1, 1, 1, 1, 1, 0, 0};
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck (host/prompts.c)
     int robust = 0;       // bounds-checked buffer access: 0 Auto (on), 1 Off, 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
     int present_queue = 0;   // (longshot) Present queue (Debug tab): 0 Off, 1 On, the presents on a compute family's queue of
@@ -211,6 +212,7 @@ void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's
 /// (longshot) The V-Sync row as this run applies it: RX_VK_FIFO=1 is On and RX_VK_IMMEDIATE=1 Off, whatever the row says
 /// (for the run only: the row keeps the player's choice). 0 Auto, 1 On, 2 Off
 int menu_vsync();
+int menu_fps_cap();     // the frame rate cap in effect, 0 none (vk_menu.cpp fps_cap_now)
 /// The persisted colour correction mode, shared between menu edits and presentation.
 void menu_colour_vision_changed(int mode);
 int menu_colour_vision_mode();

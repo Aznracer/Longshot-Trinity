@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 using namespace mkwvk::early_start;
 #define CHECK(x) do { if (!(x)) { printf("failed: %s (line %d, round %d)\n", #x, __LINE__, round); return 1; } } while (0)
@@ -60,8 +61,23 @@ static int tail_wait() {
     CHECK(rest && rest < 12);
     return 0;
 }
+/// Where the signal is found: S, l a job it may be taken from behind, x one it may not
+int signal_ahead_test() {
+    const auto look = [](std::string q, int& stop) {
+        return signal_ahead(q, [](char c) { return c == 'S' ? Stands::kSignal : c == 'l' ? Stands::kLets : Stands::kStops; }, stop);
+    };
+    const struct { const char* q; int at, stop; } t[] = {{"", -1, -1}, {"S", 0, -1}, {"l", -1, -1}, {"llllS", 4, -1}, {"lSxS", 1, -1}, {"x", -1, 0}, {"xS", -1, 0}, {"llxS", -1, 2}, {"llllll", -1, -1}};
+    int round = 0;
+    for (const auto& r : t) {
+        int stop = 77;
+        CHECK(look(r.q, stop) == r.at && stop == r.stop);
+        round++;
+    }
+    return 0;
+}
+
 int main() {
-    if (tail_wait()) return 1;
+    if (tail_wait() || signal_ahead_test()) return 1;
     std::mt19937 rng(11);
     const auto R = [&](uint64_t n) { return (uint64_t)(rng() % n); };
     int64_t all_changed = 0, all_again = 0, all_turned = 0, all_seen = 0, all_left = 0, others = 0;

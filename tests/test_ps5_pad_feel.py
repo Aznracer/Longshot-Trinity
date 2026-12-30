@@ -58,12 +58,13 @@ static PadFeelGame look(uint32_t code, uint32_t doing) {
 }
 /* ---- what the console takes */
 static void takes(const PadTrigger *t, int line) {
-    int ok = t->mode <= PAD_TRIGGER_PULL_EACH;
+    int ok = t->mode <= PAD_TRIGGER_SLOPE;
     const uint8_t *d = t->data;
     if (t->mode == PAD_TRIGGER_PULL) ok &= d[0] <= 9 && d[1] >= 1 && d[1] <= 8;
     if (t->mode == PAD_TRIGGER_CATCH) ok &= d[0] >= 2 && d[0] <= 7 && d[1] > d[0] && d[1] <= 8 && d[2] >= 1 && d[2] <= 8;
     if (t->mode == PAD_TRIGGER_SHAKE) ok &= d[0] <= 9 && d[1] >= 1 && d[1] <= 8 && d[2] >= 1;
     if (t->mode == PAD_TRIGGER_PULL_EACH) for (int i = 0; i < 10; i++) ok &= d[i] <= 8;
+    if (t->mode == PAD_TRIGGER_SLOPE) ok &= d[0] <= 8 && d[1] > d[0] && d[1] <= 9 && d[2] >= 1 && d[2] <= 8 && d[3] >= 1 && d[3] <= 8;
     for (int i = 10; i < 48; i++) ok &= !d[i];
     if (!ok) printf("FAIL %d: mode %u, %u %u %u\n", line, t->mode, d[0], d[1], d[2]), failed = 1;
 }
@@ -106,15 +107,33 @@ int main(void) {
     at(&g, 0, ns);
     CHECK(t[0].mode == PAD_TRIGGER_OFF && t[1].mode == PAD_TRIGGER_PULL_EACH && !t[1].data[0] && t[1].data[9] == 8);
     for (int i = 1; i < 10; i++) CHECK(t[1].data[i] >= t[1].data[i - 1]);
-    const PadTrigger plain = pad_trigger_plainer(t[1]);
-    takes(&plain, __LINE__);
-    CHECK(plain.mode == PAD_TRIGGER_PULL);
+    CHECK(pad_trigger_plainer(t[1], 0, 5).mode == PAD_TRIGGER_PULL_EACH);
+    const PadTrigger slope = pad_trigger_plainer(t[1], 1, 5);
+    takes(&slope, __LINE__);
+    CHECK(slope.mode == PAD_TRIGGER_SLOPE && slope.data[3] > slope.data[2]);
+    for (int i = 0, was = 0; i < 10; i++) {   /* (the plain one: stronger the farther R2 is down) */
+        const PadTrigger plain = pad_trigger_plainer(t[1], 2, i);
+        takes(&plain, __LINE__);
+        CHECK(plain.mode == PAD_TRIGGER_PULL && plain.data[1] >= was);
+        was = plain.data[1];
+        if (i == 9) CHECK(was == 8);
+    }
+    {   /* (R2 down and up: every place, no to and fro at an edge) */
+        int place = 0, changes = 0;
+        for (int r = 0; r < 256; r++) { const int p = pad_pull_place(place, r); changes += p != place, place = p; }
+        CHECK(place == 9 && changes == 9);
+        for (int r = 255; r >= 0; r--) place = pad_pull_place(place, r);
+        CHECK(place == 0);
+        place = pad_pull_place(0, 128), changes = 0;
+        for (int i = 0; i < 100; i++) { const int p = pad_pull_place(place, 128 - (i & 1) * 5); changes += p != place, place = p; }
+        CHECK(place == 5 && !changes);
+    }
     g.ammo = 0, at(&g, 0, ns);
     CHECK(t[1].mode == PAD_TRIGGER_OFF);
     g.ammo = -1, at(&g, 0, ns);
     CHECK(t[1].mode == PAD_TRIGGER_PULL_EACH);
     g.item = PAD_ITEM_HOOK, at(&g, 0.5f, ns);
-    CHECK(t[1].mode == PAD_TRIGGER_CATCH && pad_trigger_plainer(t[1]).mode == PAD_TRIGGER_CATCH);
+    CHECK(t[1].mode == PAD_TRIGGER_CATCH && pad_trigger_plainer(t[1], 2, 5).mode == PAD_TRIGGER_CATCH);
     g.item = PAD_ITEM_HAMMER, at(&g, 0.05f, ns);
     CHECK(t[1].mode == PAD_TRIGGER_PULL);
     at(&g, 0.2f, ns);

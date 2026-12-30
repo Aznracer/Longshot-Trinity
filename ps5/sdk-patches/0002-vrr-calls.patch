@@ -1,0 +1,22 @@
+Longshot Trinity: two names more in libSceVideoOut's stub, over PS5_PayloadSDK 55a2de0
+
+sceVideoOutVrrUnpegFromFixedRate (T4ucGB8CsnM) and sceVideoOutVrrPegToFixedRate (5tRaBjtdTzY), the variable refresh's two calls
+(ps5/mesa-patches/0010-vrr.patch). The names are ProsperoLight's; punktfunk's client-ps5 adds them to the same stub at its link.
+A console before system software 5.02 has neither: the title starts there all the same, and the driver asks before it calls.
+---
+diff --git a/sce_stubs/libSceVideoOut.c b/sce_stubs/libSceVideoOut.c
+index 0c6b33f..ce7a755 100644
+--- a/sce_stubs/libSceVideoOut.c
++++ b/sce_stubs/libSceVideoOut.c
+@@ -674,3 +674,11 @@ asm(".global sceVideoOutUnregisterBuffers\n"
+ asm(".global sceVideoOutWaitVblank\n"
+     ".type sceVideoOutWaitVblank @function\n"
+     "sceVideoOutWaitVblank:\n");
++
++asm(".global sceVideoOutVrrPegToFixedRate\n"
++    ".type sceVideoOutVrrPegToFixedRate @function\n"
++    "sceVideoOutVrrPegToFixedRate:\n");
++
++asm(".global sceVideoOutVrrUnpegFromFixedRate\n"
++    ".type sceVideoOutVrrUnpegFromFixedRate @function\n"
++    "sceVideoOutVrrUnpegFromFixedRate:\n");

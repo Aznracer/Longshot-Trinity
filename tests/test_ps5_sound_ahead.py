@@ -107,7 +107,7 @@ def main():
             raise SystemExit("FAIL: the sound's cushion")
     plat = (ROOT / "host/ps5/platform.c").read_text(encoding="utf-8")
     start = plat[plat.index("\naudio_start("):]
-    for need in ("(uint32_t)audio_grain, 48000, 1);", "audio_port < 0 && audio_grain != 256", "audio_grain = AUDIO_GRAIN_MAX;"):
+    for need in ("(uint32_t)audio_grain, 48000, format);", "audio_port < 0 && audio_grain != 256", "audio_grain = AUDIO_GRAIN_MAX;"):
         if need not in start:
             raise SystemExit("FAIL: audio_start has no: " + need)
     if 'platform_raise_sound_thread("output");' not in plat[plat.index("\naudio_main("):plat.index("\naudio_start(")]:

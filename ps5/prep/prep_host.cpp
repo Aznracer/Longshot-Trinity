@@ -85,7 +85,7 @@ void hos_ps5_klog_now(const char* fmt, ...) {
     va_end(a);
     std::fputc('\n', stderr);
 }
-int hos_ps5_shipped_at_1440(void) { return 0; }   // (host/nn_applet.c: Remote Play's rows; no menu here)
+int hos_ps5_remote_play_now(void) { return 0; }   // (VRR: gpu/vk/vrr_ps5.h; the driver here shows nothing)
 int platform_is_pro(void) { return -1; }   // (host/ps5/platform.c: the menu asks for its first settings; no menu here)
 void hos_ps5_notify(const char*) {}   // (host/ps5/win32_ps5.c: a notice on the console's screen, the Christmas event's welcome)
 void hos_ps5_restart(const char* why) {
@@ -131,6 +131,7 @@ int32_t sceKernelAvailableFlexibleMemorySize(size_t* available) { return *availa
 int hos_ps5_commit_now(void*, size_t) { return 1; }
 void hos_ps5_gpu_unpin(void*, size_t) {}
 int hos_ps5_unit_untouched(uintptr_t) { return 0; }   // (every page here has its memory)
+void hos_ps5_trace(const char*, ...) {}   // (longshot_trace.txt is the console's)
 void hos_ps5_fatal_note(const char*) {}   // (replay_fatal has said why on standard error, which is no pipe here)
 int hos_ps5_raise_thread(int) { return 0; }
 void hos_ps5_frame_draws(int) {}

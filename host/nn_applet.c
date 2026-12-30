@@ -3,6 +3,7 @@
    language when language.txt names none) with one user,
    "Player". */
 #include "hos.h"
+#include "hos_report_run.h"   /* (hos_random_bytes) */
 #include "hos_paths.h"
 #include "hos_wide_size.h"
 #include "options_path.h"
@@ -218,19 +219,6 @@ int hos_output_parse(const char *text, uint32_t *w, uint32_t *h) {   /* (an expl
 static uint32_t output_w, output_h;   /* (the explicit size; 0: the game's own) */
 #ifdef __PROSPERO__
 static const char *env_text(const char *name) { return getenv(name); }
-/* (Longshot Trinity v2.0.0) Whether this run plays what Trinity comes with, native 4K, at 1440p with the game's own upscaler, because Remote Play was connected as the title started: what is
-   sent is 1080p at most. The menu's rows are those for the run, and the file keeps the player's (gpu/vk/vk_menu.cpp menu_init). ps5/preset_start.h */
-int hos_ps5_shipped_at_1440(void) {
-    extern int hos_ps5_remote_start;   /* (host/hos_main.c load_remote_env) */
-    static int at = -1;
-    if (at < 0) {
-        PresetStart start;
-        preset_start_read(&start, hos_options_file());
-        at = hos_ps5_remote_start && platform_is_pro() == 1 && !getenv("HOS_OUTPUT_RES") && preset_start_number(&start, env_menu_has_rows(env_text)) == PRESET_SHIPPED;
-        if (at) hos_log("oe: Remote Play is connected: the PS5 Pro's native 4K is played at 2560x1440 with the game's own upscaler for this run");
-    }
-    return at;
-}
 #endif
 static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
     static int read;
@@ -257,7 +245,6 @@ static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
         if (fresh) hos_output_default(sw > 0 ? (uint32_t)sw : 0, sh > 0 ? (uint32_t)sh : 0, &output_w, &output_h);
 #ifdef __PROSPERO__
         if (fresh && !real) output_w = start_w, output_h = start_h;
-        if (!handheld() && hos_ps5_shipped_at_1440()) output_w = 2560, output_h = 1440;
 #endif
         if (output_w == 2048 && output_h == 1152) output_w = output_h = 0;
         if (output_w)
@@ -386,6 +373,23 @@ static void socket_poll(Ctx *c) {
 }
 HLE(_ZN2nn6socket6detail4PollEP6pollfdmi) { socket_poll(c); }
 HLE(_ZN2nn6socket6detail4PollEPNS0_6PollFdEmi) { socket_poll(c); }
+
+/* (Longshot #3959) nn::crypto::GenerateCryptographicallyRandomBytes(void* out, size_t n): the host's own random bytes. The
+   SDK fetches them from the csrng service over HIPC, which the runtime does not serve (sm: answers empty), and
+   aborts. The game's online thread (Porter) asks for them as it seeds its TLS, which a save linked to a Nintendo
+   Account wakes at the title screen: a save from a player's own console closed the game about 22 s into every start (exit 3;
+   the account file and the slots each wake it). Only random bytes: nothing goes online, and the thread then idles on the
+   offline Poll above. A range outside the guest window is left to the SDK's own. */
+ENTRY_HOOK_SYM(_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm) {
+    const uint64_t out = ARG(0), n = ARG(1);
+    if (!n) return 1;
+    if (!hos_guest_range(out, n)) return 0;
+    const int ok = hos_random_bytes(GP(out), (size_t)n);
+    HOS_WRITTEN(GP(out), n);   /* (a failure may have written part of it: marked either way, before the SDK's own) */
+    static int said;
+    if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) hos_log("crypto: the game's online thread has its random bytes: this save is linked to an account");
+    return ok;
+}
 
 /* (longshot) nn::account::EnsureNetworkServiceAccountIdTokenCacheAsync(AsyncContext*, UserHandle const&): offline,
    so no network service account. The generic stub's 0 said the task started, and OoT's npln worker (main

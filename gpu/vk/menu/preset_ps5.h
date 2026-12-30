@@ -3,7 +3,7 @@
 // (Longshot Trinity v1.5.0) The console's Quality presets, in place of the PC's by video memory (a player's report, December 28, 2026: they are for a PC, and nothing went back to the
 // settings Trinity comes with). Each sets the Output resolution, the Upscaler, the scaling rows, the frame rate cap and the detail rows; the first two Frame generation too, and the first HDR.
 // The first is what Trinity comes with and what ps5/settings/longshot_env.txt shows: tests/test_ps5_presets.py holds the two together. host/ps5/preset_start.h: which one a PS5 Pro
-// starts with, the numbers of the list before (PRESET_LIST: a list in another order is another number), and what Remote Play makes of the first.
+// starts with, the numbers of the list before (PRESET_LIST: a list in another order is another number).
 #pragma once
 
 #include <cstdint>
@@ -26,8 +26,8 @@ struct Rows {
 inline constexpr int kFirst = 1, kLast = 5;
 inline constexpr Rows kRows[] = {
     // (v2.0.0: a player's settings, December 29, 2026, and 59.6 to 60 fps in Hyrule Field and Kokiri Forest. With the game's own upscaler, HDR and frame generation, 4K ran at 44 there)
-    {"PS5 Pro 4K (as shipped)", "What Longshot Trinity comes with: 3840x2160 with nothing scaled, no Upscaler, 60 FPS, HDR and Frame generation off. The sharpest, with rougher edges. Over Remote Play it "
-     "plays at 1440p with the game's own Upscaler.",
+    {"PS5 Pro 4K (as shipped)", "What Longshot Trinity comes with: 3840x2160 with nothing scaled, no Upscaler, 60 FPS, HDR and Frame generation off. The sharpest, with rougher edges. Over Remote Play "
+     "too, where the picture is made smaller for its 1080p.",
      3840, 2160, 1, 3, 0, 4, 0, 0, 6, 0, 0},
     {"PS5 Pro 1440p, 120 FPS", "1440p output with the game's own Upscaler, FSR 1, Sharpness 70, Anisotropic filtering 16x, 60 FPS, and Frame generation on Auto for 120 on a 120 Hz TV. HDR stays yours.",
      2560, 1440, 1, 3, 70, 4, 0, 0, 0, 1},

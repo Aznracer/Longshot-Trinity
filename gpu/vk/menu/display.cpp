@@ -8,6 +8,9 @@
 #include "menu/display.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#ifdef __PROSPERO__
+#include "vrr_ps5.h"
+#endif
 #include "menu/audio.h"     // (output_name_key: a monitor's name on one line, as a device's)
 #include "vk_internal.h"    // (host: the host's monitors)
 #include "vk_menu_i18n.h"   // (i18n::tr: the unplugged monitor's line)
@@ -101,6 +104,25 @@ const char* hn_vsync(int v, int variant) {
     }
     return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;
 }
+#ifdef __PROSPERO__
+/// VRR: whether the TV follows the game now, or why not. Variants: 0 the value's own line, then the others
+const char* hn_vrr(int v, int variant) {
+#ifndef MENU_LAYOUT_ONLY
+    if (variant < 0) return vrr::line(vrr::why(v, opts.framegen, menu_fps_cap(), vrr::remote.load(std::memory_order_relaxed)), vrr::state.load(std::memory_order_relaxed));
+    if (variant == 0) return vrr::line(v ? vrr::kAsked : vrr::kOff, -1);
+    if (!v) return nullptr;
+    switch (variant) {
+    case 1: return vrr::line(vrr::kFramegen, -1);
+    case 2: return vrr::line(vrr::kCap, -1);
+    case 3: return vrr::line(vrr::kRemote, -1);
+    case 4: return vrr::line(vrr::kAsked, 1);
+    case 5: return vrr::line(vrr::kAsked, 2);
+    case 6: return vrr::line(vrr::kAsked, -2);
+    }
+#endif
+    return nullptr;
+}
+#endif
 /// The Window scaling filter row's value: its filter, or that none is needed (the saved value stays, for another window size)
 const char* tx_filter(int v) { return display_filter_needed() ? display_upscale_text(v) : "Not needed (window = output)"; }
 /// The Window scaling filter: its filter, or that none is needed at this window's size
@@ -141,6 +163,17 @@ MENU_MODULE(display) {
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_vsync(v)); },
               .hint = hn_vsync}, menu::after("fullscreen_monitor").order(10))
+#ifdef __PROSPERO__   // (Longshot Trinity v2.0.1: vrr_ps5.h)
+        .row({.key = "vrr",
+              .label = "VRR",
+              .help = "Variable refresh rate: the TV shows each of the game's frames when it is done, so a drop under 60 looks smoother. For a TV with VRR and 120 Hz, with VRR on in the "
+                      "PS5's own settings, and with Frame generation Off. Changes at once.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.vrr,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true,
+              .hint = MENU_HOOK(hn_vrr)}, menu::after("fullscreen_monitor").order(11))
+#endif
         .row({.key = "upscaling",
               .label = "Window scaling filter",
               .help = "How the finished picture is scaled to the window, when its size differs from the Output resolution.",

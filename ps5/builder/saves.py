@@ -162,6 +162,11 @@ def import_save(source, host, port, said=lambda text: None):
             except ftplib.error_perm:   # (a server that renames nothing)
                 console.remove(ftp, part)
                 console.send_folder(ftp, clean, DROP, said=said)
+            for path, rights in [(DROP, "777")] + [(DROP + "/" + s, "777") for s in slots(clean)] + [(DROP + "/" + n, "666") for n in files(clean)]:
+                try:   # (the game's to read and to move away, whoever the FTP server writes as; a server without it is as before)
+                    ftp.sendcmd("SITE CHMOD %s %s" % (rights, path))
+                except ftplib.Error:
+                    break
             for name, data in content(clean).items():
                 if console.read(ftp, DROP + "/" + name) != data:
                     console.remove(ftp, DROP)

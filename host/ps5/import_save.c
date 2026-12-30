@@ -13,7 +13,11 @@
  *    file the new one lacks is the old one's.
  * What the game has is changed last, by moves: anything that fails leaves it as it was, and a start cut on the way is
  * finished by the next one. A slot's file time is made the date in its picture's header, since the game's newest save is
- * found by it and FTP gives every file the upload's. Says what it did on the screen. */
+ * found by it and FTP gives every file the upload's. Says what it did on the screen.
+ *
+ * And before that (v2.0.1, own_saves): a save, or the whole user folder, copied into the title folder by hand belongs to the program that
+ * copied it. The game could not make its working copy there and was refused its saves at the start, or could read them and never write one,
+ * and an import could not move them away. They are put aside whole, under another name, and the game gets a copy of its own. */
 #include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -34,9 +38,15 @@
 #define UID_NAME "5a3c9e1f0b7d24680000000000000001"   /* (host/nn_applet.c user_uid) */
 #define TARGET SAVES "/save/" UID_NAME
 #define JOURNAL SAVES "/save-work/" UID_NAME ".journal"
-#define INCOMING SAVES "/save-incoming"
-#define WHOLE SAVES "/save-incoming.txt"   /* (there while INCOMING is whole and has not been put in place) */
-#define TAKEN SAVES "/save-imported.txt"
+#define INCOMING_NAME "save-incoming"
+#define WHOLE_NAME "save-incoming.txt"
+#define TAKEN_NAME "save-imported.txt"
+#define NEW_SAVES SAVES ".new"
+#define INCOMING SAVES "/" INCOMING_NAME
+#define WHOLE SAVES "/" WHOLE_NAME   /* (there while INCOMING is whole and has not been put in place) */
+#define TAKEN SAVES "/" TAKEN_NAME
+#define SAVE_DIR SAVES "/save"
+#define WORK_DIR SAVES "/save-work"
 #define PATH_CAP 1024
 #define FILE_CAP (4 << 20)
 
@@ -160,7 +170,7 @@ static uint64_t mix(uint64_t h, const void *p, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ULL;
     return h;
 }
-typedef struct { char path[PATH_CAP]; uint64_t id; int found, differ; } Search;
+typedef struct { char path[PATH_CAP]; uint64_t id; int found, differ, closed; } Search;   /* (closed: a folder of another program's that can't be looked into) */
 
 /* the save in dir checked and, with to, copied there. The slots it has (0: not a whole save, why says what is wrong);
    *id: what it holds, whatever the order the disk lists it in */
@@ -191,10 +201,12 @@ static int take(const char *dir, const char *to, uint64_t *id, char *why, size_t
             struct stat st;
             if (slot && !i && kind(f, &st) != 'f') continue;   /* (a slot without its picture: the game's own list copes) */
             size_t n = 0;
+            errno = 0;
             uint8_t *data = read_file(f, &n);
-            const int caption = slot && !i;
+            const int caption = slot && !i, closed = !data && (errno == EACCES || errno == EPERM);
             if (!data || (caption && !caption_whole(data, n))) {
                 snprintf(why, cap, "%s%s%s is %s", e->d_name, slot ? "/" : "", slot ? name : "",
+                         closed ? "another program's: give the folder import-save full rights (777) over FTP" :
                          kind(f, NULL) ? "cut or damaged: copy it again (over FTP, in binary mode)" : "missing");
                 ok = 0;
             } else {
@@ -220,7 +232,7 @@ static int take(const char *dir, const char *to, uint64_t *id, char *why, size_t
 /* every save folder under dir. Two that hold the same are one */
 static void search(const char *dir, int depth, Search *s, char *why, size_t cap) {
     DIR *d = opendir(dir);
-    if (!d) return;
+    if (!d) { s->closed |= errno == EACCES || errno == EPERM; return; }
     int here = 0;
     for (struct dirent *e; !here && (e = readdir(d));) {
         char p[PATH_CAP];
@@ -268,8 +280,9 @@ static void new_stamp(char *stamp, size_t cap, const char *a) {
 }
 
 /* INCOMING, whole, put in the saves' place, the save there is moved to its backup first. 1 when done; 0: as it was */
-static int put_in_place(void) {
+static int put_in_place(int say) {
     char stamp[40], backup[PATH_CAP], j[PATH_CAP];
+    mkdir(SAVE_DIR, 0777);   /* (own_saves, cut after the old one was put aside) */
     mkdir(SAVES "/save-backup", 0777);
     new_stamp(stamp, sizeof stamp, SAVES "/save-backup");
     snprintf(backup, sizeof backup, SAVES "/save-backup/%s", stamp);
@@ -299,7 +312,7 @@ static int put_in_place(void) {
     DIR *d = opendir(TARGET);
     for (struct dirent *f; d && (f = readdir(d));) slots += is_slot(f->d_name);
     if (d) closedir(d);
-    tell(1, "Save imported: %d slot%s.%s%s", slots, slots == 1 ? "" : "s", had ? " Your old save is kept in user/save-backup/" : "", had ? stamp : "");
+    if (say) tell(1, "Save imported: %d slot%s.%s%s", slots, slots == 1 ? "" : "s", had ? " Your old save is kept in user/save-backup/" : "", had ? stamp : "");
     return 1;
 }
 
@@ -313,6 +326,8 @@ static int import_from(const char *drop_parent) {
     fprintf(stderr, "[ps5] import save: looking in %s\n", drop);
     Search s = {0};
     search(drop, 0, &s, why, sizeof why);
+    if (!s.found && s.closed)
+        return tell(1, "Save not imported: import-save can't be read, its files are another program's. Send the save with the builder's Import a save, or give the folder full rights (777) over FTP."), 1;
     if (!s.found) return tell(0, "%s holds no save (a folder with slot_00 and the like)", drop), 0;
     if (s.differ) return tell(1, "Save not imported: %s holds more than one save. Leave only the one you want there.", drop), 1;
     char id[32], was[32] = "";
@@ -343,7 +358,7 @@ static int import_from(const char *drop_parent) {
         return tell(1, "Save not imported: the console's folders can't be written. Your own save is unchanged."), 1;
     }
     if (away) unlink(TAKEN);
-    if (!put_in_place()) {   /* (the drop folder as it was, for another try at the next start) */
+    if (!put_in_place(1)) {   /* (the drop folder as it was, for another try at the next start) */
         unlink(WHOLE), remove_tree(INCOMING);
         if (away) rename(q, drop);
         else unlink(TAKEN);
@@ -351,9 +366,87 @@ static int import_from(const char *drop_parent) {
     return 1;
 }
 
+/* whether the game can write p, a file, or a folder and with deep all that is in it. Its own files are not tried: nothing changes for a save that is */
+static int ours(const char *p, int deep) {
+    struct stat st;
+    const int k = kind(p, &st);
+    if (!k) return 1;   /* (not there, or a link: nothing to take over) */
+    const int own = st.st_uid == geteuid() && (st.st_mode & 0600) == 0600;
+    if (k == 'f') {
+        FILE *f = own ? NULL : fopen(p, "rb+");
+        const int no = !own && !f && (errno == EACCES || errno == EPERM);
+        if (f) fclose(f);
+        return !no;
+    }
+    if (!own) {
+        char probe[PATH_CAP];
+        if (!join(probe, p, ".longshot-can-write")) return 1;
+        FILE *f = fopen(probe, "wb");
+        if (!f && (errno == EACCES || errno == EPERM)) return 0;
+        if (f) fclose(f), unlink(probe);
+    }
+    DIR *d = deep ? opendir(p) : NULL;
+    if (deep && !d) return !(errno == EACCES || errno == EPERM);
+    int all = 1;
+    for (struct dirent *e; d && all && (e = readdir(d));) {
+        char c[PATH_CAP];
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && join(c, p, e->d_name)) all = ours(c, 1);
+    }
+    if (d) closedir(d);
+    return all;
+}
+/* a folder of another program's put aside, whole, as <its name>.before-<time>: the disk lets it be renamed where it is, whoever's it is */
+static int put_aside(const char *p, char *to) {
+    char parent[PATH_CAP], stamp[40];
+    snprintf(parent, sizeof parent, "%s", p);
+    *strrchr(parent, '/') = 0;
+    new_stamp(stamp, sizeof stamp, parent);
+    snprintf(to, PATH_CAP, "%s.before-%s", p, stamp);
+    for (int i = 2; kind(to, NULL) && i < 1000; i++) snprintf(to, PATH_CAP, "%s.before-%s-%d", p, stamp, i);
+    return rename(p, to) == 0;
+}
+/* (v2.0.1) The saves made the game's own where another program put them there. Nothing is deleted. The copy is whole before anything is moved, and a start
+   cut at any step is gone on with by the next one: INCOMING with its mark is put in place, a new user folder with that mark in it becomes the user folder */
+static void own_saves(void) {
+    char old[PATH_CAP], aside[PATH_CAP];
+    if (kind(SAVES, NULL) != 'd' && kind(NEW_SAVES "/" WHOLE_NAME, NULL) == 'f') rename(NEW_SAVES, SAVES);
+    if (kind(NEW_SAVES, NULL) == 'd') remove_tree(NEW_SAVES);
+    if (kind(SAVES, NULL) != 'd') return;
+    const int whole = !ours(SAVES, 0);   /* (the user folder itself: nothing can be made or moved in it, so another takes its place) */
+    if (whole || !ours(SAVE_DIR, 1)) {
+        const char *const to = whole ? NEW_SAVES "/" INCOMING_NAME : INCOMING, *const mark = whole ? NEW_SAVES "/" WHOLE_NAME : WHOLE;
+        const int had = kind(TARGET, NULL) == 'd';
+        if (whole && mkdir(NEW_SAVES, 0777) != 0) goto refused;
+        unlink(mark), remove_tree(to);
+        int copied = had && copy_tree(TARGET, to) && write_file(mark, (const uint8_t *)"own", 3);
+        if (!copied) unlink(mark), remove_tree(to);
+        if (whole && kind(TAKEN, NULL) == 'f') (void)copy_tree(TAKEN, NEW_SAVES "/" TAKEN_NAME);   /* (or a save sent long ago, in a folder that can't be moved away, would be taken again) */
+        if (!put_aside(whole ? SAVES : SAVE_DIR, old) || (whole && rename(NEW_SAVES, SAVES) != 0)) {
+            const int e = errno;
+            if (whole) remove_tree(NEW_SAVES);
+            else unlink(mark), remove_tree(to);
+            errno = e;
+            goto refused;
+        }
+        if (copied) copied = put_in_place(0);
+        const char *name = strrchr(old, '/') + 1;
+        if (copied) tell(1, "Your save is the game's own now. The folder you copied in is kept as %s%s", whole ? "" : "user/", name);
+        else if (had) tell(1, "The save copied into user/save can't be read: its files are another program's. It is kept as %s%s. Use the builder's Import a save.", whole ? "" : "user/", name);
+    }
+    /* (the game's working copy, made again at each start; one brought along by hand can't be) */
+    if (!ours(WORK_DIR, 1)) {
+        if (!put_aside(WORK_DIR, aside)) goto refused;
+        tell(0, "%s was another program's: put aside as %s", WORK_DIR, aside);
+    }
+    return;
+refused:
+    tell(1, "The game can't write its saves (%s): its folder is another program's. Give /data/homebrew/PPSA99198 full rights (777) over FTP, then start again.", strerror(errno));
+}
+
 void hos_ps5_import_save(void) {
+    own_saves();
     if (import_from(IMPORT_DATA) || import_from(IMPORT_APP)) return;
     /* (the last start was cut with a save on its way in, its drop folder moved already: finished now) */
-    if (kind(WHOLE, NULL) == 'f' && kind(INCOMING, NULL) == 'd' && !put_in_place()) return;
+    if (kind(WHOLE, NULL) == 'f' && kind(INCOMING, NULL) == 'd' && !put_in_place(1)) return;
     if (kind(WHOLE, NULL) || kind(INCOMING, NULL)) unlink(WHOLE), remove_tree(INCOMING);
 }

@@ -52,7 +52,7 @@ The rest of the DualSense on the PS5 (v2.0.0), each row on by default:
 |---|---|---|
 | Adaptive triggers, `adaptive_triggers` (`HOS_OPT_ADAPTIVE_TRIGGERS`) | R2 by the item on ZR, L2 as Link is hit: the console's own effects (`scePadSetTriggerEffect`), let go in a menu, a load and the ocarina's notes | [`pad_feel.h`](../../../host/ps5/pad_feel.h), read by [`oot_pad_feel.c`](../../../game/oot_pad_feel.c) |
 | Light bar, `light_bar` (`HOS_OPT_LIGHT_BAR`): 0 Off, 1 Link's tunic, 2 Hearts | Its colour, a red flash at a hit (two a second at most), an orange breath at the last heart | the same |
-| Controller sounds, `controller_sounds` (`HOS_OPT_CONTROLLER_SOUNDS`) | The Controller speaker page's sounds on the console's port for the pad's speaker; not while Remote Play is connected | [`hos_sdl_ps5.c`](../../../host/ps5/hos_sdl_ps5.c) `pad_speaker_*`, under [`pad_speaker.c`](../../../host/pad_speaker.c) |
+| Controller sounds, `controller_sounds` (`HOS_OPT_CONTROLLER_SOUNDS`), on the Audio tab, with Controller volume (`pad_speaker_volume`) under it | The kinds of sounds that are On on the page Choose controller sounds, on the console's port for the pad's speaker; not while Remote Play is connected. Swords and shields (v2.0.1, `HOS_OPT_PAD_SPEAKER_CLASS3`) are Off as they come | [`hos_sdl_ps5.c`](../../../host/ps5/hos_sdl_ps5.c) `pad_speaker_*`, under [`pad_speaker.c`](../../../host/pad_speaker.c) |
 
 Vibration strength (`rumble_strength=`, 25 to 200 %) applies to every backend. RenHDrum
 ([`host/rumble_renhdrum.c`](../../../host/rumble_renhdrum.c), source in
