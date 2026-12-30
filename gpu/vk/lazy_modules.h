@@ -18,6 +18,10 @@ void lazy_modules_install();
 /// (vkGetShaderModuleIdentifierEXT): it is known to vkCreateGraphicsPipelines, vkCreateComputePipelines and
 /// vkDestroyShaderModule only
 VkShaderModule lazy_module(const std::vector<uint32_t>& spirv, uint64_t program);
+/// The SPIR-V behind a stand-in (any thread). False: not one, or it does not unpack
+bool lazy_module_code(VkShaderModule m, std::vector<uint32_t>& spirv);
 /// What they hold, with the memory heaps every 600 presents
 void lazy_modules_report();
+/// (vk_draw.cpp, pcache_entries.h) Likewise the pipeline cache's entries left in their file. Nothing where there are none
+void pcache_entries_report();
 }   // namespace mkwvk

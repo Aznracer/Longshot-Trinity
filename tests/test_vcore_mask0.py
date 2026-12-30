@@ -300,7 +300,7 @@ def main():
             flags.append("-DHAVE_MASK_SET")   # (the helper's explicit masks; main has no mask_set field)
         # (env_on_or, the switches' rule HOS_VCORES is read by: gpu/vk/compat/longshot_env.h, as hos_thread.c has it)
         env_h = ROOT / "gpu/vk/compat/longshot_env.h"
-        subprocess.run([compiler, "-std=c++17", "-O1", "-w", *flags, "-include", str(env_h), str(folder / "fixture.cpp"),
+        subprocess.run([compiler, "-std=c++17", "-O1", "-w", *flags, "-include", str(env_h), "-include", str(ROOT / "host" / "vcore_keep.h"), str(folder / "fixture.cpp"),
                         "-o", str(exe)], check=True, timeout=120)
         env = {k: v for k, v in os.environ.items() if k != "HOS_VCORES"}   # (the default: the virtual cores on)
         result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, env=env)

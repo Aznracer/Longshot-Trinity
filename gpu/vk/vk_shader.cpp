@@ -39,6 +39,7 @@
 #include "shader_recompiler/ir_opt/sim_turf_pool_pass.h"
 #include "shader_recompiler/ir_opt/scene_tonemap_pass.h"
 #include "shader_recompiler/ir_opt/lens_eye_pass.h"
+#include "shader_recompiler/ir_opt/water_volume_pass.h"   // (PC Longshot's #4366, by DanGM)
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
@@ -149,6 +150,13 @@ struct Code {
     // control section +0x5b. Set only in programs that write no depth (+0x58, +0x59 and +0x5f are set in those that do)
     bool early_fragment_tests = false;
     uint8_t sph[sizeof(Shader::ProgramHeader)]{};
+    // (PC Longshot's #3913, by llun) a mesh stage: the VTG header whose output map lists its per-primitive outputs (the console's driver binds it
+    // as the pass-through geometry program's), in the stage's own area where its control section points: +0x64 its offset,
+    // +0x68 its size (0x80; both 0 in a mesh stage with none). The game binds no header-only stage for it: read only from
+    // one, the translation had no per-primitive outputs and a fragment stage reading one got (0, 0, 0, 1): the Phantom
+    // Ganon paintings' strokes and blots, coloured per primitive, were drawn black
+    bool has_primitive_header = false;
+    uint8_t primitive_header[sizeof(Shader::ProgramHeader)]{};
     bool ok = false;
     std::string why;   // (longshot) not ok: why, for the log ("1 failed" alone said nothing of which program, or why)
 };
@@ -255,6 +263,14 @@ Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t k
         c.mesh_threads = w58 & 0xFFFF, c.payload_bytes = w58 >> 16;
         c.max_primitives = w60 & 0xFFFF, c.max_vertices = w60 >> 16;
         c.topology = ctl[0x5f];
+        uint32_t prim_at, prim_size, prim_word;
+        std::memcpy(&prim_at, ctl + 0x64, 4), std::memcpy(&prim_size, ctl + 0x68, 4);
+        // (and only a VTG header of a geometry program, sph type 1 and shader type 4, as the game's four are: other bytes
+        // read as one could name outputs past the generics, which fail the program's translation)
+        if (st == 7 && prim_size >= sizeof c.primitive_header && prim_at <= area.size() &&
+            area.size() - prim_at >= prim_size &&
+            (std::memcpy(&prim_word, area.data() + prim_at, 4), (prim_word & 0x1f) == 1 && ((prim_word >> 10) & 0xf) == 4))
+            std::memcpy(c.primitive_header, area.data() + prim_at, sizeof c.primitive_header), c.has_primitive_header = true;
     }
     const bool graphics = st != 5;
     const uint32_t hdr = graphics ? kAmpereHeader : 0;
@@ -605,9 +621,9 @@ public:
         }
     }
     void Dump(u64, u64) override {}
-    /// A task or mesh program's SET_MESH_SHADER_A / B and SET_MESH_INIT_SHADER, and (mesh) the header-only stage whose
-    /// output map lists its per-primitive outputs (Eden's GraphicsEnvironment reads the pass-through geometry
-    /// program's header for that)
+    /// A task or mesh program's SET_MESH_SHADER_A / B and SET_MESH_INIT_SHADER, and (mesh) the header whose output map
+    /// lists its per-primitive outputs: a header-only stage's, or the one in the mesh stage's own area (Code's
+    /// primitive_header; Eden's GraphicsEnvironment reads the pass-through geometry program's header for that)
     void set_mesh(const std::array<u32, 3>& registers, const uint8_t* primitive_sph) {
         mesh_registers = registers;
         if (primitive_sph) std::memcpy(&mesh_primitive_header, primitive_sph, sizeof mesh_primitive_header);
@@ -1246,6 +1262,64 @@ const std::vector<SharedCode>& codes_of(const NvnState& s) {
     return v;
 }
 
+// ---- (longshot) A stage's lowered words (Code::code: the Maxwell instructions and the native address map) are read by a
+// translation and by nothing else: a pick that finds its program made needs the stages' keys, headers and c1 only. Kept for
+// every program the game made and still has, they grew with the session: 130 MiB more of the console's heap, which is of a
+// fixed size shared with the game and the GPU, from the 30th to the 69th minute (PS5 Pro, 2026-11-22). Once a pick of the
+// serial finds a ready program its stages' words are let go; a later pick of the same serial that has to translate (other
+// vertex inputs, other answers) reads the stages from the game's memory again, as the first one did, and goes on only if
+// they are the same stages. RX_VK_SLIM_CODES (1 on the console, 0 elsewhere) ----
+constexpr size_t kSlimWords = 64;   // (a header and no more: nothing to let go)
+std::atomic<int64_t> st_codes_slimmed, st_codes_slim_words, st_codes_reread, st_codes_changed;
+bool slim_codes_on() {
+    static const bool on = []() -> bool {
+        const char* v = getenv("RX_VK_SLIM_CODES");
+        if (v && *v) return atoi(v) != 0;
+#ifdef __PROSPERO__
+        return true;
+#else
+        return false;
+#endif
+    }();
+    return on;
+}
+bool code_is_slim(const Code* c) { return c && c->ok && c->code.empty(); }
+/// The serial's stages without their words (shader_mu held). A translation under way keeps its own reference to the whole ones
+void codes_slim(uint64_t serial) {
+    if (!slim_codes_on()) return;
+    const auto it = codes.find(serial);
+    if (it == codes.end()) return;
+    for (SharedCode& c : it->second) {
+        if (c->code.size() <= kSlimWords) continue;
+        Code head = *c;
+        st_codes_slimmed++, st_codes_slim_words += (int64_t)head.code.size();
+        std::vector<uint64_t>().swap(head.code);
+        c = std::make_shared<const Code>(std::move(head));
+    }
+}
+/// The serial's stages with their words, read again where they were let go (shader_mu held). False: the game's memory no
+/// longer holds the same stages, and nothing is translated from it
+bool codes_whole(const NvnState& s) {
+    auto& v = codes[s.prog.serial];
+    bool slim = false;
+    for (const SharedCode& c : v) slim = slim || code_is_slim(c.get());
+    if (!slim) return true;
+    std::vector<SharedCode> again;
+    for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++)
+        if (auto code = read_live_code(s.prog.sd[i])) again.push_back(std::move(code));
+    bool same = again.size() == v.size();
+    for (size_t i = 0; same && i < v.size(); i++) same = again[i]->key == v[i]->key && again[i]->stage == v[i]->stage;
+    if (!same) {
+        if (st_codes_changed++ < 20)
+            logf("vk: program %llx: its stages are not in the game's memory as they were when first read (%zu then, %zu now): "
+                 "not translated again", (unsigned long long)s.prog.serial, v.size(), again.size());
+        return false;
+    }
+    v.swap(again);
+    st_codes_reread++;
+    return true;
+}
+
 std::atomic<int64_t> st_translated, st_failed, st_translate_ns;
 // (longshot) The "not translated" lines name 30 programs each, so that a log is not flooded; these count every program each
 // line stands for, the ones past its 30 too, and shader_fail_lines logs them after the preparation's "N failed". Each failure
@@ -1815,6 +1889,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             p.stages.push_back(std::move(v));
             if (fs) {
                 frt.previous_stage_stores = vs->program.info.stores;
+                Shader::Optimization::WaterVolumeFrontPass(fs->program);
                 frt.force_early_z = fragment_tests_early(*fsc, fs->program.info.stores_frag_depth);
                 for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
                 if (p.scene_tonemap) {   // (the HDR tone mapper row: PsychoV35; before the NaN guard, which then guards it)
@@ -1945,7 +2020,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             p.stages.push_back(std::move(st));
         }
         Env menv{s, mesh, Shader::Stage::Mesh};
-        menv.set_mesh(mesh_regs, prim ? prim->sph : nullptr);
+        menv.set_mesh(mesh_regs, prim ? prim->sph : mesh.has_primitive_header ? mesh.primitive_header : nullptr);
         auto mesh_t = translate(menv, true, true);
         sim_turf_pools(mesh_t->program, mesh.key);
         dump_ir(p, "mesh", mesh_t->program, mesh.key);
@@ -2127,9 +2202,23 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
         if (p->fallback != fallback || p->mesh == fallback) continue;
         if (!p->ready.load(std::memory_order_acquire)) return p.get();
         if (p->failed) return nullptr;
-        if (still_valid(s, *p)) return p.get();
+        if (still_valid(s, *p)) {
+            codes_slim(s.prog.serial);
+            return p.get();
+        }
     }
     miss_note(key, "mesh", mesh->key, fsc ? fsc->key : 0, s, color_types, variants.size());
+    if (code_is_slim(task.get()) || code_is_slim(mesh.get()) || code_is_slim(fsc.get()) || code_is_slim(prim.get())) {
+        if (!codes_whole(s)) return nullptr;
+        fsc = prim = task = mesh = nullptr;
+        for (const auto& c : cs) {   // (cs is the serial's list, whole again)
+            if (c->header_only) prim = c;
+            else if (c->stage == 6) task = c;
+            else if (c->stage == 7) mesh = c;
+            else if (c->stage == 1) fsc = c;
+        }
+        if (!mesh) return nullptr;
+    }
     auto p = std::make_unique<Program>();
     p->key = key;
     p->mesh = !fallback;
@@ -2392,10 +2481,20 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     for (auto& p : variants) {
         if (!p->ready.load(std::memory_order_acquire)) return p.get();   // (being translated)
         if (p->failed) return nullptr;
-        if (still_valid(s, *p)) return p.get();
+        if (still_valid(s, *p)) {
+            codes_slim(s.prog.serial);
+            return p.get();
+        }
     }
     miss_note(key, compute ? "compute" : "graphics", stage_code[compute ? 5 : 0]->key, stage_code[1] ? stage_code[1]->key : 0, s, color_types,
               variants.size());
+    if (code_is_slim(stage_code[0].get()) || code_is_slim(stage_code[1].get()) || code_is_slim(stage_code[5].get())) {
+        if (!codes_whole(s)) return nullptr;
+        for (auto& c : stage_code) c = nullptr;
+        for (const auto& c : cs)   // (cs is the serial's list, whole again)
+            if (!c->header_only) stage_code[c->stage] = c;
+        if (compute ? !stage_code[5] : !stage_code[0]) return nullptr;
+    }
     auto p = std::make_unique<Program>();
     p->key = key;
     p->compute = compute;
@@ -2914,6 +3013,11 @@ double shader_translate_ms() {
 }
 double shader_translate_wait_ms() {
     return st_translate_wait_ns.load() / 1e6;
+}
+
+void shader_codes_census(int64_t* slimmed, int64_t* words, int64_t* reread, int64_t* changed) {
+    *slimmed = st_codes_slimmed.load(), *words = st_codes_slim_words.load();
+    *reread = st_codes_reread.load(), *changed = st_codes_changed.load();
 }
 
 void program_released(const nvn_prog* p) {

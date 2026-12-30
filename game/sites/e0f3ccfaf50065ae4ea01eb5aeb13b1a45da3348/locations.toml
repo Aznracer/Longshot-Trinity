@@ -1627,3 +1627,43 @@ name = "sound.stopQueueAdded"
 function = "f_833316a0"
 signature_offset = 0x14
 signature = "b4000001/ff00001f b9400008/ffc0001f 6b02011f 54000001/ff00001f f9400008 b4000008/ff00001f"   # (cbz x1, *; ldr w8, [*]; cmp w8, w2; b.ne *; ldr x8, [x0]; cbz x8, *)
+
+# The Christmas event (game/oot_snow.c). f_838cf8e0 is the physics manager's end of a step, the one play runs: it ends the step's work, then releases the world's lock when it has a
+# world; the site is the lock's add, before its release. f_838d0080 is the manager's other step. f_82c3d740 is what the game calls once a frame for each actor.
+[[site]]
+name = "physics.stepped"
+function = "f_838cf8e0"
+offset = 0x138
+signature_offset = 0x124
+signature = "91032268 8b140d09 9a883128 f9400108 b4000008/ff00001f 91022100 94000000/fc000000"   # (add x8, x19, #0xc8; add x9, x8, x20, lsl #3; csel x8, x9, x8, lo; ldr x8, [x8]; cbz x8, *; add x0, x8, #0x88; bl *)
+
+[[site]]
+name = "physics.steppedOther"
+function = "f_838d0080"
+offset = 0xa4
+signature_offset = 0x94
+signature = "aa1303e0 aa1503e1 aa1603e2 94000000/fc000000 91022280 94000000/fc000000"   # (mov x0, x19; mov x1, x21; mov x2, x22; bl *; add x0, x20, #0x88; bl *)
+
+[[site]]
+name = "actors.update"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (sub sp, sp, #0x3e0; mov x20, x1; mov x19, x0; bl *; ldr w8, [x19, #0x6a4])
+
+# Grass distance (game/oot_grass.c). f_80587c80, once a view a frame, picks the radius of the short blades (22 m, 30 m in Zora's Domain) and their fades, stores them in the block at
+# sp+360 and copies it to the view's constants, by a memcpy or word by word: the site is the test that chooses, the one way to both. The block's words 39, 10 and 11 are words 75, 46
+# and 47 of the programs' c3. Guarded: the stores of the three, and where they come from (Longshot PC's table).
+[[site]]
+name = "foliage.grassReach"
+function = "f_80587c80"
+offset = 0x2090
+signature_offset = 0x2090
+signature = "f100115f 54000001/ff00001f 9105a3e1 52808602 94000000/fc000000"   # (subs xzr, x10, #4; b.ne *; add x1, sp, #360; mov w2, #1072; bl *)
+guards = [
+    { offset = 0x8b0, signature = "2d1207e0" },    # (stp s0, s1, [sp, #144]: the fades)
+    { offset = 0x10b4, signature = "2d5217e4" },   # (ldp s4, s5, [sp, #144])
+    { offset = 0x1134, signature = "bd0193f4" },   # (str s20, [sp, #0x190])
+    { offset = 0x113c, signature = "bd0197f5" },   # (str s21, [sp, #0x194])
+    { offset = 0x1200, signature = "bd40efe0" },   # (ldr s0, [sp, #236]: the radius)
+    { offset = 0x1224, signature = "bd0207e0" },   # (str s0, [sp, #0x204])
+]

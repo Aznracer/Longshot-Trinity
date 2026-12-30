@@ -29,14 +29,30 @@ What Longshot Trinity added
   - the queue between the title and klog (host/ps5/klog_queue.c), after Grapnel Shot Next
   - HD rumble on the DualSense (host/ps5/pad_haptics.h, platform.c): that the console's vibration port is sceAudioOut's type 10, and the pad's mode for it, is
     after PS5_RetroArch and ProsperoEden (GPL-3.0); the sound played is Trinity's own
+  - the DualSense's triggers and light bar as Link plays (host/ps5/pad_feel.h, game/oot_pad_feel.c): what each item's trigger is like, the times, the light bar's
+    red flash and orange breath, the items' codes and where the one on ZR is read are after RenHDrum's trigger director and its patch for Longshot by
+    Three-Dola (GPL-3.0-or-later), by way of PC Longshot; the effects are the console's own
+  - the controller's speaker (host/ps5/hos_sdl_ps5.c pad_speaker_*): what plays there is PC Longshot's (host/pad_speaker.c, host/audio_source.c); that the console's
+    port for it is sceAudioOut's type 4 is after chulinx's work for Longshot Oberon 4.6.0 (GPL-3.0)
   - where a new depth picture begins (gpu/vk/new_depth.h): after Longshot Oberon's sky fix by rimidalv333 (GPL-3.0)
   - the lock of the sounds' stop queue (game/oot_sites.c, host/nn_os_sync.c), a recording's copy kept while it is read (host/nvn_native.c), and the note controls with the frogs and the
     red-hatted scarecrow: after PC Longshot's #3474, #4051, #4280 and #4749 by llun
+  - Grass distance (game/oot_grass.c, its hook site foliage.grassReach): after PC Longshot's #4325 by llun (GPL-3.0)
   - the movies' pictures decoded ahead (host/nn_video.c): Longshot Oberon 3.3.0's VAHEAD1 by rimidalv333 (GPL-3.0), brought to this tree
   - the menu's Chinese, Japanese and Korean letters (third_party/fonts/noto-sans-cjk-menu): Noto Sans CJK (SIL Open Font License 1.1), cut to the menu's own letters, after Longshot Oberon
+  - how far the GPU is, counted in the driver (ps5/mesa-patches/0009-gpu-progress.patch): after Longshot Oberon 4.6.0's SEQ1 by rimidalv333 (GPL-3.0)
+  - the records of finished sync objects given back (host/nn_os_sync.c, HOS_SYNC_TABLE_SWEEP): from Grapnel Shot Next's 9bb63145 by hypnotiqphil (GPL-3.0)
+  - MihawkGen's barriers by the images written, and its input shader without a private array (ps5/mihawkgen-patches): after
+    PS5_Mariachii's #70 by rimidalv333 (GPL-3.0)
+  - a texture block of next to no contrast (gpu/vk/host_shaders/bc3_encode.glsl): the 2/3 point nearest its mean is after
+    Longshot Oberon's encoder by rimidalv333 (GPL-3.0; PS5_Mariachii's #71)
   - the even parts of a picture without bands in HDR (gpu/vk/shaders/fg_scale.comp, debanded)
   - the game's file on a USB drive (host/ps5/game_on_drive.h): where drives are mounted is after Grapnel Shot Next and PS5_Mariachii
   - the title heap's patch (ps5/sdk-patches) and the driver's patches (ps5/mesa-patches), each naming its sources
+  - the Christmas event's drawing (gpu/vk/vk_festive.cpp, festive_pack.h, shaders/festive.*). What it draws (ps5/christmas) is the Christmas mod of PC Longshot,
+    by omgitsgela, CC0 1.0: its models, textures and places as they are, packed for the console
+  - its snow on the ground (gpu/vk/vk_snow.cpp, draw_snow.h, snow_shelter.h, game/oot_snow.c) after PC Longshot's coat (GPL-3.0), and from there, as they are: coat_spirv.h, coat_view.h,
+    rt_roles_spirv.h, rt_roles_lift.h, rt_roles_types.h, rt_refl_spirv.h, tests/coat_spirv_test.cpp
   - the settings (ps5/settings), the play profile (ps5/profile), and the ports of PC Longshot's changes to the PS5 that the
     commits describe: the port is Trinity's, the change its author's
 

@@ -7,6 +7,8 @@ v0.8.90: ps5_heap_holes, what of the free space lies in blocks of 64 KiB and up,
 
 v0.8.91: ps5_heap_give, whole units inside blocks that stay free given back while small blocks keep their segment, taken
 again when the block is handed out (dlmalloc changed for it, where it says so); ps5_heap_piece hands the runs out first.
+
+v2.0.0: ps5_heap_piece_give, short runs of a title's own on that list, for the heap's next segments.
 ---
 diff --git a/platform/Makefile b/platform/Makefile
 index fe5bc36..97732a8 100644
@@ -29,10 +31,10 @@ index fe5bc36..97732a8 100644
  	build/host/test_memory
  	build/host/test_fdv
 diff --git a/platform/include/ps5platform/heap.h b/platform/include/ps5platform/heap.h
-index b309058..9c0ee50 100644
+index b309058..b23201a 100644
 --- a/platform/include/ps5platform/heap.h
 +++ b/platform/include/ps5platform/heap.h
-@@ -78,6 +78,35 @@ void ps5_heap_trim(void);
+@@ -78,6 +78,41 @@ void ps5_heap_trim(void);
  
  void ps5_heap_stats(struct ps5_heap_stats *stats);
  
@@ -59,11 +61,17 @@ index b309058..9c0ee50 100644
 +   unsigned long long given_bytes, taken_bytes;
 +   size_t piece_bytes;
 +   unsigned pieces, lost;
++   /* Mapped for the heap now (ps5_heap_stats' count too, without its walk through every block). */
++   size_t mapped_bytes;
 +};
 +void ps5_heap_given(struct ps5_heap_given *given);
 +/* Direct memory of at most `want` bytes from the runs the heap gave back, of the memory type asked for: they are shorter than the
 + * pieces a GPU driver takes, so whoever can use them takes them before a whole one. Its physical start, *got bytes long; -1: none. */
 +int64_t ps5_heap_piece(size_t want, int memory_type, size_t *got);
++/* Direct memory the caller holds, [start, +bytes), in a run too short for a GPU driver: released, and listed as the runs the heap
++ * gave back are, so that the heap's next segments are made of it. 0: the list is full, and the caller holds it as before. */
++#define PS5_HEAP_PIECE_GIVE 1
++int ps5_heap_piece_give(int64_t start, size_t bytes);
 +
  /* The heap itself, for a title with an allocator of its own: NULL when direct
   * memory refuses, with no fallback. realloc, free and usable_size take the
@@ -422,7 +430,7 @@ index 4452fe1..d583c10 100644
 +   return pass.all;
 +}
 diff --git a/platform/src/heap.c b/platform/src/heap.c
-index c534a21..c68fb81 100644
+index c534a21..32d32cb 100644
 --- a/platform/src/heap.c
 +++ b/platform/src/heap.c
 @@ -44,11 +44,14 @@ size_t mspace_usable_size(const void *pointer);
@@ -590,7 +598,7 @@ index c534a21..c68fb81 100644
        sceKernelMunmap(at, segments[i].bytes);
        sceKernelReserveVirtualRange(&at, segments[i].bytes, PS5_KERNEL_MAP_FIXED, PS5P_PAGE);
        sceKernelReleaseDirectMemory(segments[i].direct_start, segments[i].bytes);
-@@ -192,6 +293,234 @@ ps5p_heap_unmap(void *address, size_t bytes)
+@@ -192,6 +293,248 @@ ps5p_heap_unmap(void *address, size_t bytes)
     return result;
  }
  
@@ -608,6 +616,20 @@ index c534a21..c68fb81 100644
 +      piece_bytes += bytes;
 +   }
 +   pthread_mutex_unlock(&piece_lock);
++}
++
++int
++ps5_heap_piece_give(int64_t start, size_t bytes)
++{
++   pthread_mutex_lock(&piece_lock);
++   const int room = piece_count < HEAP_PIECES;
++   if (room) { /* (in this order under the lock: nobody can be handed it before it is released) */
++      sceKernelReleaseDirectMemory(start, bytes);
++      pieces[piece_count++] = (struct heap_piece){start, bytes};
++      piece_bytes += bytes;
++   }
++   pthread_mutex_unlock(&piece_lock);
++   return room;
 +}
 +
 +int64_t
@@ -825,7 +847,7 @@ index c534a21..c68fb81 100644
  /* Once, by whichever thread asks first; the others wait for it. */
  static bool
  once(int *state, bool (*make)(void *), void *context)
-@@ -289,6 +618,40 @@ ps5_heap_stats(struct ps5_heap_stats *stats)
+@@ -289,6 +632,41 @@ ps5_heap_stats(struct ps5_heap_stats *stats)
           stats->in_use_bytes += ps5p_mspace_in_use(arenas[i]);
  }
  
@@ -861,6 +883,7 @@ index c534a21..c68fb81 100644
 +   given->piece_bytes = piece_bytes;
 +   given->pieces = piece_count;
 +   given->lost = __atomic_load_n(&lost_blocks, __ATOMIC_RELAXED);
++   given->mapped_bytes = mapped_bytes;
 +}
 +
  void
@@ -994,10 +1017,10 @@ index 4e0df83..a75819a 100644
  
 diff --git a/platform/tests/test_heap_give.c b/platform/tests/test_heap_give.c
 new file mode 100644
-index 0000000..109730a
+index 0000000..90759a5
 --- /dev/null
 +++ b/platform/tests/test_heap_give.c
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,356 @@
 +/*
 + * PS5 Platform - (Longshot Trinity) the title heap's units given back from the middle of its segments (heap.h, ps5_heap_give).
 + * SPDX-License-Identifier: GPL-3.0-or-later
@@ -1266,6 +1289,50 @@ index 0000000..109730a
 +   CHECK(wrong == 0 && refused == 0 && host_direct_errors() == 0);
 +   run(0, true);
 +   CHECK(wrong == 0 && refused == 0 && host_direct_errors() == 0);
++   /* A title's own short runs (ps5_heap_piece_give): the heap's next segments are made of them, and no memory is taken beside them */
++   {
++      static int64_t units[2400];
++      size_t taken = 0;
++      int64_t place;
++      while ((place = ps5_heap_piece(1 << 20, PS5_KERNEL_DIRECT_TYPE_CPU, &taken)) >= 0) /* (the list as the runs above left it, emptied) */
++         CHECK(sceKernelReleaseDirectMemory(place, taken) == 0);
++      for (unsigned i = 0; i < 2400; i++)
++         CHECK(sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), 64 << 10, 64 << 10, PS5_KERNEL_DIRECT_TYPE_CPU, &units[i]) == 0);
++      for (unsigned i = 0; i < 2400; i += 2) /* (every other one: single units, 75 MiB of them) */
++         CHECK(ps5_heap_piece_give(units[i], 64 << 10));
++      ps5_heap_given(&g);
++      CHECK(g.piece_bytes == (size_t)1200 << 16 && g.pieces == 1200);
++      const long long held = host_direct_units();
++      char *blocks[12];
++      for (unsigned i = 0; i < 12; i++) {
++         blocks[i] = ps5_heap_malloc(3 << 20);
++         CHECK(blocks[i] != NULL);
++         memset(blocks[i], 60 + (int)i, 3 << 20);
++      }
++      struct ps5_heap_given after;
++      ps5_heap_given(&after);
++      CHECK(g.piece_bytes > after.piece_bytes); /* (36 MiB, less what the arenas still had free from the threads above) */
++      CHECK((size_t)(host_direct_units() - held) << 16 == g.piece_bytes - after.piece_bytes); /* (every unit of theirs is one of those) */
++      for (unsigned i = 0; i < 12; i++) {
++         CHECK(blocks[i][0] == 60 + (char)i && blocks[i][(3 << 20) - 1] == 60 + (char)i);
++         ps5_heap_free(blocks[i]);
++      }
++      for (unsigned i = 1; i < 2400; i += 2)
++         CHECK(sceKernelReleaseDirectMemory(units[i], 64 << 10) == 0);
++      CHECK(host_direct_errors() == 0);
++      /* and a full list says so, and leaves the caller its memory */
++      int64_t one = 0;
++      CHECK(sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), 64 << 10, 64 << 10, PS5_KERNEL_DIRECT_TYPE_CPU, &one) == 0);
++      unsigned fit = 0;
++      while (fit < 10000 && ps5_heap_piece_give(one, 64 << 10)) {
++         CHECK(sceKernelAllocateDirectMemory(one, one + (64 << 10), 64 << 10, 64 << 10, PS5_KERNEL_DIRECT_TYPE_CPU, &one) == 0);
++         fit++;
++      }
++      CHECK(fit > 2000 && fit < 10000 && sceKernelReleaseDirectMemory(one, 64 << 10) == 0 && host_direct_errors() == 0);
++      while ((place = ps5_heap_piece(64 << 10, PS5_KERNEL_DIRECT_TYPE_CPU, &taken)) >= 0) /* (all of them name that one place) */
++         CHECK(sceKernelReleaseDirectMemory(place, taken) == 0);
++   }
++
 +   host_direct_longest_run(256 << 10); /* a console in pieces */
 +   run(1, true);
 +   CHECK(wrong == 0 && refused == 0 && host_direct_errors() == 0);

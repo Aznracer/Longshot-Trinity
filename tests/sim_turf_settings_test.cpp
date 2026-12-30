@@ -148,6 +148,27 @@ int main(int argc, char** argv) {
     mode_changed();
     assert(get<float>(market + 0x68) == 200.0f && get<uint8_t>(market + 0xb1) == 0);
 
+    // The Grass distance row: the grass full as many times as far and as many times its least blades, in an area with no
+    // setting of its own; the global multipliers and an area's own setting go before it, and the game's comes back with 1x.
+    const float start = get<float>(market + 0x7c);
+    const int least = get<int>(market + 0x70);
+    assert(start > 0.0f && start < 30.0f && least > 0);
+    distance_changed(2.0f);
+    assert(get<float>(market + 0x7c) == start * 2.0f && get<int>(market + 0x70) == least * 2 && get<float>(market + 0x68) == 200.0f);
+    global = 1;
+    mode_changed();
+    assert(get<float>(market + 0x7c) == start && get<int>(market + 0x70) == least && get<float>(market + 0x6c) == 4.0f);
+    global = 0;
+    mode_changed();
+    assert(get<float>(market + 0x7c) == start * 2.0f);
+    load(field, "HyruleField_Adult (adult)");
+    assert(get<float>(field + 0x7c) == 0.0f && get<int>(field + 0x70) == 0);
+    load(market, "Market_Adult (adult)");
+    distance_changed(4.0f);
+    assert(get<float>(market + 0x7c) == std::min(start * 4.0f, 64.9f) && get<int>(market + 0x70) == least * 4);
+    distance_changed(1.0f);
+    assert(get<float>(market + 0x7c) == start && get<int>(market + 0x70) == least && get<float>(market + 0x68) == 200.0f);
+
     // A failed atomic reset keeps both the saved edit and the live values; a successful one restores the install.
     values[2] = 4;
     area_changed(2);

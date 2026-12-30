@@ -129,6 +129,9 @@ bool texture_uploads_recorded();
 /// (longshot) Before an upload command buffer ends mid-recording (replay_flush_upload): the texel route's pending BC3 group is
 /// recorded into it, so none is left for a command buffer that is no longer recording
 void texture_upload_chunk_ending();
+/// (Longshot Trinity v1.5.1, texel_pool.h) Before anything recorded is sent to the GPU: the texels handed to the helper threads are all there when it returns
+void texture_texels_finish();
+void texture_texels_log(double frames);
 /// The recording's upload command buffer, to record into (its first use orders it after the work before)
 VkCommandBuffer upload_command_buffer();
 /// Before a texture copy writes a texture kept as BC, or reads one whose blocks a raw copy or blit would not take as they are:

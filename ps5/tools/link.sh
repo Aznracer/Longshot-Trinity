@@ -38,6 +38,10 @@ stub libSceAudioIn "$root/ps5/stubs/audio_in_link_stub.c"
 # shellcheck source=/dev/null
 source "$vulkan/tools/radv-link.sh"
 radv_link_recipe "$vulkan" "$sdk" "$archive" || exit 2
+# (Longshot Trinity v2.0.0: a test build notes who holds the heap, gpu/vk/vk_heap_who.cpp, between it and all that asks it)
+if grep -q '^#define TRINITY_TEST_BUILD 1$' "$root/host/test_build.h" && grep -q '^#define TRINITY_TEST_HEAP 1$' "$root/host/test_build.h"; then
+    for name in malloc calloc memalign realloc free; do radv_link_flags+=("--wrap=ps5_heap_$name"); done
+fi
 # The libc calls host/ps5/win32_ps5.c defines because no module a title loads exports them (fnmatch, isatty,
 # pthread_setname_np, timegm): kept inside the executable, which may export nothing
 # (and clock_gettime, which libkernel does export: the title's own, from the time stamp counter, is the one its code calls)

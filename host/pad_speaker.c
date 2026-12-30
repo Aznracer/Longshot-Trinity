@@ -150,6 +150,10 @@ static int all_route(void) { return atomic_read(&hp_plugged) && atomic_read(&hp_
 static int wanted(void) {   /* 0 never; unset: while a class plays there (or headphones take it all); 1: with every class Off too (testing) */
     static int on = -2;
     if (on == -2) on = env_int("HOS_PAD_SPEAKER", -1, 0, 1);
+#ifdef __PROSPERO__   /* (Longshot Trinity v2.0.0: the menu's Controller sounds, and none over Remote Play) */
+    int hos_ps5_pad_speaker_on(void);   /* host/ps5/hos_sdl_ps5.c */
+    if (!hos_ps5_pad_speaker_on()) return 0;
+#endif
     return on < 0 ? (int)atomic_read(&any_class) || all_route() : on;
 }
 

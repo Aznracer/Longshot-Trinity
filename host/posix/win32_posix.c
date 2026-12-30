@@ -142,6 +142,16 @@ static void cs_relock(void *l, ULONG flags) { (void)flags; pthread_mutex_lock((p
 BOOL SleepConditionVariableSRW(CONDITION_VARIABLE *cv, SRWLOCK *l, DWORD ms, ULONG flags) {
     return cv_wait(cv, ms, srw_unlock, srw_relock, l, flags);
 }
+/* (Longshot Trinity v1.5.1) The same for less than a millisecond, the lock taken alone (host/hos_thread.c vc_doze) */
+void hos_posix_cv_srw_ns(CONDITION_VARIABLE *cv, SRWLOCK *l, int64_t ns) {
+    __atomic_add_fetch(&cv->waiters, 1, __ATOMIC_SEQ_CST);
+    const uint32_t seq = __atomic_load_n(&cv->seq, __ATOMIC_SEQ_CST);
+    srw_unlock(l);
+    const struct timespec ts = {(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
+    futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, &ts);
+    __atomic_sub_fetch(&cv->waiters, 1, __ATOMIC_SEQ_CST);
+    srw_relock(l, 0);
+}
 BOOL SleepConditionVariableCS(CONDITION_VARIABLE *cv, CRITICAL_SECTION *cs, DWORD ms) {
     return cv_wait(cv, ms, cs_unlock, cs_relock, cs, 0);
 }
@@ -381,8 +391,10 @@ int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t 
     __atomic_store_n(&decode_cpus, decoders == others ? 0 : decoders, __ATOMIC_RELAXED);
     for (HThread *t = live_first; t; t = (HThread *)t->live_next) {
         const int is_ahead = !strcmp(t->name, "mkw_vk draws ahead"), is_recorder = !strcmp(t->name, "mkw_vk recorder");
+        /* (v1.5.1) those that lay textures out work for a millisecond or two at a turn: wherever there is room but with the render thread, which goes on meanwhile */
+        const int is_texels = !strcmp(t->name, "mkw_vk texels");
         if (t->pinned && !is_ahead) continue;
-        const int ok = scePthreadSetaffinity(t->th, t == me ? render : is_ahead ? ahead : is_recorder ? recorder : others) == 0;
+        const int ok = scePthreadSetaffinity(t->th, t == me ? render : is_ahead ? ahead : is_recorder ? recorder : is_texels ? all & ~render : others) == 0;
         *refused += !ok, placed += ok;
     }
     pthread_mutex_unlock(&live_mu);

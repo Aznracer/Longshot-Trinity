@@ -2,6 +2,7 @@
 // gpu/vk/early_start.h against a recording made after the signal, as the renderer made it before (tests/test_early_start.py). The game's memory is pages of bytes; what it
 // changes by the signal comes to them in any order while the early recording reads
 #include "early_start.h"
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <random>
@@ -22,7 +23,45 @@ static void updates_over(const std::vector<Update>& ups, uint64_t at, uint8_t* d
 /// The pool a word points into: a fifth of all words point into one of four, as the words here are
 uint64_t pool_of(uint64_t v) { return v % 5 ? 0 : 1 + (v >> 8) % 4; }
 
+/// The rest of a tail's wait: in real time, short, longer each time nothing comes, cleared by a signal that came
+static int tail_wait() {
+    const int round = -1;
+    using mkwvk::early_start::TailWait;
+    constexpr int64_t s = 1'000'000'000, frame = s / 60;
+    TailWait t;
+    int64_t now = 100 * s;
+    // (an area's load: every wait for nothing)
+    int waits = 0;
+    int64_t longest = 0;
+    for (const int64_t end = now + 60 * s; now < end; now += frame) {
+        if (!t.due(now)) continue;
+        waits++;
+        longest = std::max(longest, t.missed(now));
+    }
+    CHECK(waits <= 3 * 6 && longest == 32 * s);
+    // (then a fight: answered at once from the first one on, which comes within the last rest)
+    int64_t answered = 0, frames = 0, first = -1;
+    for (const int64_t begin = now; now < begin + 60 * s; now += frame, frames++)
+        if (t.due(now)) t.came(), answered++, first = first < 0 ? now - begin : first;
+    CHECK(first <= 32 * s && answered >= frames - first / frame - 2);
+    // (and the next load's first rest is the short one again)
+    CHECK(!t.missed(now) && !t.missed(now) && t.missed(now) == 2 * s && !t.due(now + 2 * s - 1) && t.due(now + 2 * s));
+    // (one in ten for nothing: no rest; one in two: soon)
+    TailWait few, many;
+    for (int i = 0; i < 3000; i++) {
+        if (i % 10) few.came();
+        else CHECK(!few.missed(now));
+    }
+    int rest = 0;
+    for (int i = 0; i < 40 && !rest; i++) {
+        if (i % 2) many.came();
+        else rest = many.missed(now) ? i : 0;
+    }
+    CHECK(rest && rest < 12);
+    return 0;
+}
 int main() {
+    if (tail_wait()) return 1;
     std::mt19937 rng(11);
     const auto R = [&](uint64_t n) { return (uint64_t)(rng() % n); };
     int64_t all_changed = 0, all_again = 0, all_turned = 0, all_seen = 0, all_left = 0, others = 0;
@@ -56,7 +95,7 @@ int main() {
             Op o{};
             o.kind = (int)R(7), o.v = (uint8_t)R(5);
             if (R(5) == 0) ups.push_back({R(kBytes - 40), 1 + R(40), (uint8_t)(200 + R(9))});
-            o.n = o.kind == 1 ? (R(4) ? 4 : 24) : o.kind == 2 ? 1 + R(20) : o.kind == 4 ? 24 : o.kind == 6 ? 8 * (1 + R(8)) : 16 + R(150);
+            o.n = o.kind == 1 ? (R(4) ? 4 : 24) : o.kind == 2 ? (R(40) ? 1 + R(20) : 2050 + R(200)) : o.kind == 4 ? 24 : o.kind == 6 ? 8 * (1 + R(8)) : R(80) ? 16 + R(150) : 2050 + R(200);   // (now and then over more than 32 lines)
             o.at = R(kBytes - o.n);
             if (o.kind == 4 && R(2)) o.at &= ~7ull;
             o.lim = ups.size(), o.first = R(ups.size() + 1);

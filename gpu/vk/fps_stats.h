@@ -47,6 +47,12 @@ inline int vram_line(char* b, size_t n, uint64_t used, uint64_t allowed, bool kn
     if (known && allowed) return snprintf(b, n, "%.1f of %.1f GB", dev_gb(used), dev_gb(allowed));
     return snprintf(b, n, "%.1f GB", dev_gb(used));
 }
+/// "3.2 GB, 1.4 free": the console's, whose one memory the game, its program and the renderer share: what the renderer holds, and what nobody does. True: it runs short, under the
+/// 500 MB at which textures are made small (RX_VK_TEX_GOV_LOW_MB). Until v2.0.0 it was held against HOS_PS5_RENDER_MB, a number the pools go by, so it was red in ordinary play
+inline bool shared_memory_line(char* b, size_t n, uint64_t used, uint64_t free_bytes) {
+    snprintf(b, n, "%.1f GB, %.1f free", dev_gb(used), dev_gb(free_bytes));
+    return free_bytes < 500ull << 20;
+}
 /// "1843, 2.1 GB": the textures the renderer holds and their memory
 inline int textures_line(char* b, size_t n, uint64_t count, uint64_t bytes) {
     return snprintf(b, n, "%llu, %.1f GB", (unsigned long long)count, dev_gb(bytes));

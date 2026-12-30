@@ -1,0 +1,357 @@
+What the driver kept twice, or longer than it was of use (Longshot Trinity).
+
+Counted in a 22 minute session's heap (gpu/vk/vk_heap_who.cpp): 142 MB, 251 MB and 115 MB of the title's memory.
+
+- A shader's code was kept beside the copy the GPU runs, for the day a cache is written out. It is read back from the GPU's
+  copy then (radv_shader_serialize); kept as before where the CPU can't read that.
+- vk_pipeline_cache_file: the entries of a pipeline cache's initial data can stay in the file they came from, each read
+  when it is asked for. The title says where (gpu/vk/pcache_entries.h); not set, they are copied into memory as before.
+- A command stream kept the largest buffer it ever had, up to 1 MiB each. One that 60 recordings in a row filled to less than a
+  quarter is made anew at the size they need.
+- When the console refuses memory and the GPU has given some back meanwhile, the request is tried again even if the wait
+  itself timed out (sysophelper: PS5_Mesa pull request 13, 5e41b466).
+
+Compiled shaders: the same.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0007, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/amd/vulkan/radv_pipeline_cache.c b/src/amd/vulkan/radv_pipeline_cache.c
+index cb5dc63de7b..fa3b8ee222b 100644
+--- a/src/amd/vulkan/radv_pipeline_cache.c
++++ b/src/amd/vulkan/radv_pipeline_cache.c
+@@ -8,6 +8,7 @@
+ #include <stdio.h>
+ #include "util/macros.h"
+ #include "util/mesa-blake3.h"
++#include "util/streaming-load-memcpy.h"
+ #include "util/u_atomic.h"
+ #include "nir.h"
+ #include "nir_serialize.h"
+@@ -161,7 +162,14 @@ radv_shader_serialize(struct radv_shader *shader, struct blob *blob)
+ 
+    blob_write_bytes(blob, &binary, sizeof(struct radv_shader_binary_legacy));
+    blob_write_bytes(blob, shader->dbg.statistics, stats_size);
+-   blob_write_bytes(blob, shader->code, code_size);
++   if (shader->code) {
++      blob_write_bytes(blob, shader->code, code_size);
++   } else {
++      /* (radv_shader_binary_upload kept no copy) */
++      const intptr_t at = blob_reserve_bytes(blob, code_size);
++      if (at >= 0 && blob->data)
++         util_streaming_load_memcpy(blob->data + at, shader->alloc->arena->ptr + shader->alloc->offset, code_size);
++   }
+    blob_write_bytes(blob, shader->dbg.ir_string, binary.ir_size);
+    blob_write_bytes(blob, shader->dbg.disasm_string, binary.disasm_size);
+    blob_write_bytes(blob, shader->dbg.debug_info, binary.debug_info_size);
+diff --git a/src/amd/vulkan/radv_shader.c b/src/amd/vulkan/radv_shader.c
+index 2818119291f..ead6f9434c9 100644
+--- a/src/amd/vulkan/radv_shader.c
++++ b/src/amd/vulkan/radv_shader.c
+@@ -2710,10 +2710,14 @@ static bool
+ radv_shader_binary_upload(struct radv_device *device, const struct radv_shader_binary *binary,
+                           struct radv_shader *shader, void *dest_ptr)
+ {
+-   shader->code = calloc(shader->code_size, 1);
+-   if (!shader->code) {
+-      radv_shader_unref(device, shader);
+-      return false;
++   /* (Longshot Trinity) A second copy of the code, for what writes a cache out, only where the CPU
++    * can't read the first: 142 MB of a title's memory after an hour's worth of shaders. */
++   if (device->shader_use_invisible_vram) {
++      shader->code = calloc(shader->code_size, 1);
++      if (!shader->code) {
++         radv_shader_unref(device, shader);
++         return false;
++      }
+    }
+ 
+    if (binary->type == RADV_BINARY_TYPE_RTLD) {
+@@ -3130,10 +3134,8 @@ radv_shader_reupload(struct radv_device *device, struct radv_shader *shader)
+ 
+       if (!radv_shader_dma_submit(device, submission, &shader->upload_seq))
+          return false;
+-   } else {
+-      void *dest_ptr = shader->alloc->arena->ptr + shader->alloc->offset;
+-      memcpy(dest_ptr, shader->code, shader->code_size);
+    }
++   /* (else the code is where it was put: radv_shader_binary_upload) */
+    return true;
+ }
+ 
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
+index 9b2ad1df683..77569eee82b 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
+@@ -47,7 +47,7 @@ radv_ps5_memory_release(struct radv_ps5_memory *memory, bool sparse)
+ /* Gives back what the GPU has finished with; the newest submission the rest
+  * waits for, or 0 if nothing is held. */
+ static uint64_t
+-radv_ps5_retired_free(struct radv_ps5_queue *queue)
++radv_ps5_retired_free(struct radv_ps5_queue *queue, bool *gave)
+ {
+    simple_mtx_lock(&radv_ps5_retired_lock);
+    const uint64_t completed = radv_ps5_queue_poll(queue);
+@@ -56,6 +56,8 @@ radv_ps5_retired_free(struct radv_ps5_queue *queue)
+    util_dynarray_foreach (&radv_ps5_retired, struct radv_ps5_retired, entry) {
+       if (entry->seq <= completed) {
+          radv_ps5_memory_release(&entry->memory, entry->sparse);
++         if (gave)
++            *gave = true;
+       } else {
+          newest = MAX2(newest, entry->seq);
+          *util_dynarray_element(&radv_ps5_retired, struct radv_ps5_retired, kept++) = *entry;
+@@ -78,7 +80,7 @@ radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *mem
+       util_dynarray_append(&radv_ps5_retired, entry);
+       simple_mtx_unlock(&radv_ps5_retired_lock);
+    }
+-   radv_ps5_retired_free(queue);
++   radv_ps5_retired_free(queue, NULL);
+ }
+ 
+ /* After an allocation failed: waits for the GPU to finish with the memory held
+@@ -86,10 +88,15 @@ radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *mem
+ static bool
+ radv_ps5_retired_wait(struct radv_ps5_queue *queue)
+ {
+-   const uint64_t newest = radv_ps5_retired_free(queue);
++   /* The GPU may have finished between the failure and this look: that memory
++    * came back now, and the allocation is worth another try without a wait. */
++   bool gave = false;
++   const uint64_t newest = radv_ps5_retired_free(queue, &gave);
++   if (gave)
++      return true;
+    if (!newest || !radv_ps5_queue_wait_seq(queue, newest, OS_TIMEOUT_INFINITE))
+       return false;
+-   radv_ps5_retired_free(queue);
++   radv_ps5_retired_free(queue, NULL);
+    return true;
+ }
+ 
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+index 76ed55e681e..e866346b665 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -169,7 +169,19 @@ static void
+ radv_ps5_cs_reset(struct ac_cmdbuf *base)
+ {
+    struct radv_ps5_cs *const cs = radv_ps5_cs(base);
++   /* (Longshot Trinity) The last chunk stays for the next recording, 1 MiB of it once a stream
++    * grew that far, whatever is recorded from then on: 115 MiB in all in a
++    * session with 16 arrivals. One that 60 recordings in a row filled to
++    * less than a quarter is made anew at the size of the last of them. */
++   const uint32_t used = cs->words_in_chunks + cs->base.cdw;
++   cs->roomy = cs->base.max_dw > RADV_PS5_CS_INITIAL_DW && used < cs->base.max_dw / 4 ? cs->roomy + 1 : 0;
+    radv_ps5_cs_free_chunks(cs);
++   if (cs->roomy >= 60) {
++      uint32_t *const words = cs->base.buf;
++      cs->roomy = 0;
++      if (radv_ps5_cs_alloc(cs, MAX2(used * 2, RADV_PS5_CS_INITIAL_DW)))
++         free(words);
++   }
+    cs->base.cdw = 0;
+    cs->base.reserved_dw = 0;
+    cs->buf_starts_submission = false;
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+index fa7ecd2be1f..3b228e02331 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+@@ -139,6 +139,8 @@ struct radv_ps5_cs {
+     * split (or the start) is. */
+    bool buf_starts_submission;
+    uint32_t split_at;
++   /* Resets in a row after which the current chunk had been far too large. */
++   uint32_t roomy;
+ };
+ 
+ static inline struct radv_ps5_cs *
+diff --git a/src/vulkan/runtime/vk_pipeline_cache.c b/src/vulkan/runtime/vk_pipeline_cache.c
+index 97f184c1bc7..e6c3bf7902b 100644
+--- a/src/vulkan/runtime/vk_pipeline_cache.c
++++ b/src/vulkan/runtime/vk_pipeline_cache.c
+@@ -57,6 +57,12 @@ vk_raw_data_cache_object_serialize(struct vk_pipeline_cache_object *object,
+    struct vk_raw_data_cache_object *data_obj =
+       container_of(object, struct vk_raw_data_cache_object, base);
+ 
++   if (data_obj->file_at) {
++      const intptr_t at = blob_reserve_bytes(blob, data_obj->data_size);
++      return at < 0 || !blob->data ||
++             vk_pipeline_cache_file.read(data_obj->file_at, data_obj->file_mark,
++                                         blob->data + at, data_obj->data_size);
++   }
+    blob_write_bytes(blob, data_obj->data, data_obj->data_size);
+ 
+    return true;
+@@ -91,6 +97,8 @@ vk_raw_data_cache_object_destroy(struct vk_device *device,
+    struct vk_raw_data_cache_object *data_obj =
+       container_of(object, struct vk_raw_data_cache_object, base);
+ 
++   if (data_obj->file_mark) /* (it was in the file: read since, or never) */
++      vk_free(&device->alloc, (void *)data_obj->data);
+    vk_free(&device->alloc, data_obj);
+ }
+ 
+@@ -119,6 +127,8 @@ vk_raw_data_cache_object_create(struct vk_device *device,
+                                  obj_key_data, key_size);
+    data_obj->data = obj_data;
+    data_obj->data_size = data_size;
++   data_obj->file_at = 0;
++   data_obj->file_mark = 0;
+ 
+    memcpy(obj_key_data, key_data, key_size);
+    memcpy(obj_data, data, data_size);
+@@ -126,6 +136,61 @@ vk_raw_data_cache_object_create(struct vk_device *device,
+    return data_obj;
+ }
+ 
++struct vk_pipeline_cache_file vk_pipeline_cache_file;
++
++/* An entry of a cache's initial data that stays in its file; NULL: it can't */
++static struct vk_pipeline_cache_object *
++vk_file_data_cache_object_create(struct vk_device *device,
++                                 const void *key_data, size_t key_size,
++                                 const void *data, size_t data_size)
++{
++   uint32_t mark = 0;
++   const uint64_t at = vk_pipeline_cache_file.at && data_size ?
++                       vk_pipeline_cache_file.at(data, data_size, &mark) : 0;
++   if (!at || !mark)
++      return NULL;
++
++   VK_MULTIALLOC(ma);
++   VK_MULTIALLOC_DECL(&ma, struct vk_raw_data_cache_object, data_obj, 1);
++   VK_MULTIALLOC_DECL_SIZE(&ma, char, obj_key_data, key_size);
++
++   if (!vk_multialloc_alloc(&ma, &device->alloc,
++                            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE))
++      return NULL;
++
++   vk_pipeline_cache_object_init(device, &data_obj->base,
++                                 &vk_raw_data_cache_object_ops,
++                                 obj_key_data, key_size);
++   data_obj->base.data_size = data_size; /* (vkGetPipelineCacheData's size without a read) */
++   data_obj->data = NULL;
++   data_obj->data_size = data_size;
++   data_obj->file_at = at;
++   data_obj->file_mark = mark;
++
++   memcpy(obj_key_data, key_data, key_size);
++
++   return &data_obj->base;
++}
++
++/* One asked for as it is: read for good (the cache's lock held) */
++static bool
++vk_file_data_cache_object_read(struct vk_device *device,
++                               struct vk_raw_data_cache_object *data_obj)
++{
++   void *const data = vk_alloc(&device->alloc, data_obj->data_size, 8,
++                               VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!data)
++      return false;
++   if (!vk_pipeline_cache_file.read(data_obj->file_at, data_obj->file_mark,
++                                    data, data_obj->data_size)) {
++      vk_free(&device->alloc, data);
++      return false;
++   }
++   data_obj->data = data;
++   data_obj->file_at = 0;
++   return true;
++}
++
+ static bool
+ object_keys_equal(const void *void_a, const void *void_b)
+ {
+@@ -358,6 +423,17 @@ vk_pipeline_cache_lookup_object(struct vk_pipeline_cache *cache,
+          _mesa_set_search_pre_hashed(cache->object_cache, hash, &key);
+       if (entry) {
+          object = vk_pipeline_cache_object_ref((void *)entry->key);
++         if (object->ops == &vk_raw_data_cache_object_ops &&
++             ops == &vk_raw_data_cache_object_ops) {
++            struct vk_raw_data_cache_object *data_obj =
++               container_of(object, struct vk_raw_data_cache_object, base);
++            if (data_obj->file_at &&
++                !vk_file_data_cache_object_read(cache->base.device, data_obj)) {
++               vk_pipeline_cache_unlock(cache);
++               vk_pipeline_cache_object_unref(cache->base.device, object);
++               return NULL;
++            }
++         }
+          if (cache_hit != NULL)
+             *cache_hit = true;
+       }
+@@ -396,12 +472,25 @@ vk_pipeline_cache_lookup_object(struct vk_pipeline_cache *cache,
+       struct vk_raw_data_cache_object *data_obj =
+          container_of(object, struct vk_raw_data_cache_object, base);
+ 
+-      struct vk_pipeline_cache_object *real_object =
++      const void *data = data_obj->data;
++      void *plain = NULL;
++      if (data_obj->file_at) {
++         plain = malloc(data_obj->data_size);
++         if (plain &&
++             !vk_pipeline_cache_file.read(data_obj->file_at, data_obj->file_mark,
++                                          plain, data_obj->data_size)) {
++            free(plain);
++            plain = NULL;
++         }
++         data = plain;
++      }
++      struct vk_pipeline_cache_object *real_object = data == NULL ? NULL :
+          vk_pipeline_cache_object_deserialize(cache,
+                                               data_obj->base.key_data,
+                                               data_obj->base.key_size,
+-                                              data_obj->data,
++                                              data,
+                                               data_obj->data_size, ops);
++      free(plain);
+       if (real_object == NULL) {
+          vk_pipeline_cache_log(cache,
+                                "Deserializing pipeline cache object failed");
+@@ -467,9 +556,12 @@ vk_pipeline_cache_create_and_insert_object(struct vk_pipeline_cache *cache,
+       disk_cache_put(disk_cache, cache_key, data, data_size, NULL);
+    }
+ 
+-   struct vk_pipeline_cache_object *object =
+-       vk_pipeline_cache_object_deserialize(cache, key_data, key_size, data,
+-                                            data_size, ops);
++   struct vk_pipeline_cache_object *object = ops ? NULL :
++       vk_file_data_cache_object_create(cache->base.device, key_data, key_size,
++                                          data, data_size);
++   if (!object)
++      object = vk_pipeline_cache_object_deserialize(cache, key_data, key_size, data,
++                                                    data_size, ops);
+ 
+    if (object)
+       object = vk_pipeline_cache_insert_object(cache, object);
+diff --git a/src/vulkan/runtime/vk_pipeline_cache.h b/src/vulkan/runtime/vk_pipeline_cache.h
+index 05f778b1a43..b208169cb0a 100644
+--- a/src/vulkan/runtime/vk_pipeline_cache.h
++++ b/src/vulkan/runtime/vk_pipeline_cache.h
+@@ -302,7 +302,26 @@ struct vk_raw_data_cache_object {
+ 
+    const void *data;
+    size_t data_size;
++
++   /* (Longshot Trinity) Not 0: data is NULL, and vk_pipeline_cache_file reads it from there.
++    * vk_pipeline_cache_lookup_object() never hands out an object like that. */
++   uint64_t file_at;
++   uint32_t file_mark;
++};
++
++/** (Longshot Trinity) Whoever has a cache's initial data in a file may have its entries stay
++ * there until each is asked for; set before vkCreatePipelineCache. A title's cache of 270 MB
++ * was held in its memory for the whole session otherwise, most of it never used.
++ *
++ * at: where an entry of the initial data can be read again (0: nowhere, it
++ * is copied as always), and in mark what tells that it is still the same.
++ * read: false when it can't be, or isn't the same: a miss.
++ */
++struct vk_pipeline_cache_file {
++   uint64_t (*at)(const void *data, size_t size, uint32_t *mark);
++   bool (*read)(uint64_t at, uint32_t mark, void *data, size_t size);
+ };
++extern struct vk_pipeline_cache_file vk_pipeline_cache_file;
+ 
+ struct vk_raw_data_cache_object *
+ vk_raw_data_cache_object_create(struct vk_device *device,

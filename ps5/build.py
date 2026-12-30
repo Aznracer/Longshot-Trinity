@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "ps5", "pylib"))
 WORK = os.environ.get("OOT_WORK", os.path.join(ROOT, "work", "lift"))
 import logo_rgba  # noqa: E402
 import start_art  # noqa: E402
+import christmas_pack   # noqa: E402  (the Christmas event's models and textures)
 import ui_fonts   # noqa: E402  (the overlays' bundled fonts, compiled in)
 import version   # noqa: E402
 import translator_files   # noqa: E402  (what the shader caches are good for)
@@ -285,6 +286,7 @@ def jobs_for(gen_dir):
         out.append((os.path.join(imgui, *f.split("/")), os.path.join(OUT, "obj", "vk_imgui_" + os.path.basename(f)[:-4] + ".o"),
                     vfl + imgui_fl, imgui_digest))
     out.append((os.path.join(gen_dir, "ui_fonts.cpp"), os.path.join(OUT, "obj", "vk_ui_fonts.o"), COMMON + ["-O0", "-w"], ""))
+    out.append((os.path.join(gen_dir, "christmas_pack.c"), os.path.join(OUT, "obj", "vk_christmas_pack.o"), COMMON + ["-O0", "-w"], christmas_pack.digest()))
     # (the start-up screen's logo, gen/longshot_logo.h, is in vk_imgui.cpp's key: a new picture compiles it again)
     logo_h = os.path.join(gen_dir, "longshot_logo.h")
     logo_digest = "".join(hashlib.sha1(open(h, "rb").read()).hexdigest() for h in (logo_h, os.path.join(gen_dir, "trinity_start_art.h")) if os.path.exists(h))
@@ -385,6 +387,7 @@ def main():
     logo_rgba.write(os.path.join(gen_dir, "longshot_logo.h"), os.path.join(ROOT, "ps5", "sce_sys", "icon0.png"))
     start_art.write(os.path.join(gen_dir, "trinity_start_art.h"))   # (and the picture behind it, the title's background)
     ui_fonts.write(os.path.join(gen_dir, "ui_fonts.cpp"))
+    christmas_pack.write(os.path.join(gen_dir, "christmas_pack.c"))
     jobs = jobs_for(gen_dir)
     if a.kit:
         jobs = [j for j in jobs if not os.path.basename(j[1]).startswith("game_")]

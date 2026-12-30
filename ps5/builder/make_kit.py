@@ -41,6 +41,15 @@ def tracked(*paths):
     return [p for p in out.decode().split("\0") if p]
 
 
+def heap_who_wraps():
+    """(Longshot Trinity v2.0.0) A test build notes who holds the heap: gpu/vk/vk_heap_who.cpp, put between it and all that asks it by the linker (ps5/tools/link.sh has the same)"""
+    with open(os.path.join(ROOT, "host", "test_build.h"), encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    if "#define TRINITY_TEST_BUILD 1" not in lines or "#define TRINITY_TEST_HEAP 1" not in lines:
+        return []
+    return ["--wrap=ps5_heap_" + name for name in ("malloc", "calloc", "memalign", "realloc", "free")]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "dist", "kit"))
@@ -137,6 +146,7 @@ printf '%s\0' "${radv_link_inputs[@]}"
         return arg
     flags = {"script": [placed(x) for x in parts[0]], "flags": [placed(x) for x in parts[1]],
              "inputs": [placed(x) for x in parts[2]]}
+    flags["flags"] += heap_who_wraps()
     if b.vk_pgo() == "gen":
         # (v0.8.67, a counting title: clang names its profile runtime in each counting object, which the payload SDK has not;
         # host/pgo_rt.c stands in for it, so the link does not follow those names, as Longshot Oberon's)

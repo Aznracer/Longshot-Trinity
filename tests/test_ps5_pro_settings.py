@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ROWS = {"HOS_OUTPUT_RES", "HOS_DYNRES", "RX_VK_UPSCALE", "RX_VK_SHARPNESS", "HOS_FPS_MAX", "RX_VK_ANISO", "RX_VK_GRASS_DISTANCE"}
-SWITCHES = {"HOS_PS5_HAPTICS"}   # (off by itself where it does not help: the line shows the other value)
+SWITCHES = {"HOS_PS5_HAPTICS", "RX_VK_LSFG_FLOW"}   # (off by itself where it does not help, or by the picture's size: the line shows a value to try)
 
 
 def main():
@@ -25,7 +25,7 @@ def main():
     shown, shown_remote = (dict(re.findall(r"^#([A-Z0-9_]+)=(\S+)$", text, re.M)) for text in files)
     assert {k: v for k, v in shown.items() if k not in ROWS | SWITCHES} == pro, "longshot_env.txt and pro_settings.h say different things"
     assert ROWS <= set(shown) and not ROWS & set(pro), "a menu row is set at every start"
-    assert shown_remote == {**remote, "HOS_OUTPUT_RES": shown["HOS_OUTPUT_RES"]}
+    assert shown["HOS_OUTPUT_RES"] == "3840x2160" and shown_remote == {**remote, "HOS_OUTPUT_RES": "2560x1440"}
     env_menu = (ROOT / "host/ps5/env_menu.h").read_text(encoding="utf-8")
     rows = env_menu[env_menu.index("static const char *const rows[]"):]
     assert set(re.findall(r'"([A-Z0-9_]+)"', rows[:rows.index("};")])) == ROWS

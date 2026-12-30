@@ -27,6 +27,7 @@
 #include <strings.h>   // (strcasecmp: RX_VK_FRAMEGEN_BY)
 #include "menu/console_texts_ps5.h"
 #include "menu/preset_ps5.h"   // (the console's Quality presets)
+#include "../../host/ps5/preset_start.h"   // (which one a PS5 Pro starts with)
 #include "../../host/ps5/env_menu.h"   // (a row changed here goes over longshot_env.txt's line)
 #endif
 #include <iterator>
@@ -637,9 +638,11 @@ struct RowTable {
 #ifdef __PROSPERO__
 constexpr const char* kBannerName = "Longshot Trinity";   // (the console build's name: the menu's banner)
 constexpr const char* kWordmarkText = "LONGSHOT TRINITY";     // (and the start-up screen's wordmark)
+constexpr const char* kStatsName = "Longshot Trinity / Aznracer";   // (v2.0.0: and the performance overlay's, whose pictures players post)
 #else
 constexpr const char* kBannerName = "Longshot";
 constexpr const char* kWordmarkText = "LONGSHOT";
+constexpr const char* kStatsName = "Longshot";
 #endif
 RowTable rows;
 // ---- end of the rows as drawn ----
@@ -1209,7 +1212,7 @@ void save() {
         if (opts.upscaler_auto) fprintf(f, "upscaler_auto=1\n");   // (PS5: the Upscaler row at Auto, upscale_gov.h)
         if (opts.mode_auto) fprintf(f, "mode_auto=1\n");           // (and the Resolution mode row)
 #ifdef __PROSPERO__
-        fprintf(f, "ps5_presets=1\n");   // (quality_preset= is one of the console's: menu/preset_ps5.h)
+        fprintf(f, "ps5_presets=%d\n", (int)PRESET_LIST);   // (quality_preset= is one of the console's, in v2.0.0's order: menu/preset_ps5.h, host/ps5/preset_start.h)
 #endif
         if (auto_tuned) fprintf(f, "auto_tuned=%016llx\n", (unsigned long long)auto_tuned);   // (and measured in play for)
         // (the tuning's steps so far and whether one went down: the no-seesaw rule and the two steps hold across restarts)
@@ -1365,6 +1368,7 @@ static bool request_native_preview(Out target, bool from_field = false);
 void preset_output(uint32_t w, uint32_t h);
 }
 bool apply_console_preset(int p);   // (menu/preset_ps5.cpp)
+extern "C" int hos_ps5_shipped_at_1440(void);   // (host/nn_applet.c: Remote Play connected as the title started, with the preset Trinity comes with)
 namespace {
 #endif
 void set_row(Row& r, int v, int dir, bool keep = true) {
@@ -1379,6 +1383,9 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (row_fixed(r.value)) return;
     if (r.setting && r.setting->sync && r.value) *r.value = r.setting->sync();
     const int prev_res = opts.resolution, prev_dlss = opts.dlss;
+#ifdef __PROSPERO__
+    const int prev_preset = opts.preset, prev_framegen = opts.framegen, prev_hdr = opts.hdr;
+#endif
     // (#1633) a module's row: stepped by its own step_fn
     // (an arrow's step alone, the value one step from the row's: a value set as it is, or a jump, is kept as asked)
     if (r.setting && r.setting->step_fn && dir && v == *r.value + dir * r.step) v = r.setting->step_fn(*r.value, dir);
@@ -1408,9 +1415,13 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         if (v == *r.value || (keep && request_native_preview(picture_for(v)))) return;
     }
     // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
+#ifdef __PROSPERO__   // (Longshot Trinity v2.0.0: the console's row has Built-in, MihawkGen and Lossless Scaling. The PC's rule below folded MihawkGen's 3 onto Built-in: no step reached it, December 29, 2026)
+    if (r.value == &opts.framegen_by) v = fg_by::step_over(v, dir);
+#else
     if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
+#endif
     if (stops_at_ends(r)) v = std::min(std::max(v, r.lo), r.hi);   // (a scale: it stops at its ends)
-#ifdef __PROSPERO__   // (its presets have no 5: menu/preset_ps5.h)
+#ifdef __PROSPERO__   // (its presets: menu/preset_ps5.h)
     if (r.value == &opts.preset && dir) v = ps5_preset::step(*r.value, dir, kAutoPreset, platform_is_pro() != 1);
 #endif
     if (r.value == &opts.preset) {
@@ -1439,6 +1450,12 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         }
     }
     if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
+#ifdef __PROSPERO__   // (Longshot Trinity v2.0.0: Frame generation and HDR, where the preset sets them)
+    if (r.value != &opts.preset && ((opts.framegen != prev_framegen && ps5_preset::sets_framegen(opts.preset)) || (opts.hdr != prev_hdr && ps5_preset::sets_hdr(opts.preset)))) opts.preset = 0;
+    // (Remote Play's rows for the preset Trinity comes with, menu_init's: one of the rows changed, and the picture seen now is what goes on, not the file's 4K at the next start)
+    if (prev_preset == ps5_preset::kFirst && opts.preset != ps5_preset::kFirst && hos_ps5_shipped_at_1440())
+        for (const int* row : {&opts.output_res, &opts.dlss, &opts.sharpness}) env_release(row);
+#endif
 #ifdef __PROSPERO__   // (the Render resolution set by hand: Dynamic resolution is left. That row and a preset have set both)
     if (!(r.setting && !strcmp(r.setting->key, "dynamic_resolution")) && r.value != &opts.preset && opts.resolution != prev_res) opts.mode_auto = 0;
 #endif
@@ -3891,7 +3908,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver. A line
         // too long for the column's width loses its end)
         static std::string cpu, gpu, drv, fit[6], fit_lines[2];
-        static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
+        static const std::string ver = std::string(kStatsName) + " " + version_text(LONGSHOT_VERSION), ver_short = std::string(kBannerName) + " " + version_text(LONGSHOT_VERSION);
         static float fit_w = 0;
         if (gpu.empty()) cpu = hardware_cpu_name(bug_report::cpu_name()), gpu = hardware_gpu_name(device_name_text()), drv = driver_text(), fit_w = 0;
         const auto shorten = [&](std::string t, float room) {
@@ -3905,7 +3922,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         };
         if (fit_w != gw) {
             fit_w = gw;
-            fit[0] = shorten(ver, gw);
+            fit[0] = lab.width(ver.c_str()) <= gw ? ver : shorten(ver_short, gw);
             fit[1] = shorten(cpu.empty() ? "-" : cpu, gw);
             fit[2] = shorten(gpu.empty() ? "-" : gpu, gw);
             fit[3] = shorten(drv.empty() ? "-" : drv, gw);
@@ -4431,7 +4448,9 @@ void menu_init() {
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_memory_budget = false;   // (a file from before memory_budget: its preset's)
 #ifdef __PROSPERO__
-    bool ps5_presets = false;   // (a file since v1.5.0: its quality_preset= is one of the console's, menu/preset_ps5.h)
+    PresetStart start;   // (the file's list of presets, none before v1.5.0, and what it says of the rows a start goes by: as host/nn_applet.c reads them)
+    preset_start_read(&start, ini_path().c_str());
+    bool ps5_presets = start.list > 0;   // (a file since v1.5.0: its quality_preset= is one of the console's, menu/preset_ps5.h)
 #endif
     const char* cheats = getenv("HOS_OOT_CHEATS");
     cheats_env = cheats && !strcmp(cheats, "1");
@@ -4475,9 +4494,6 @@ void menu_init() {
 #ifdef __PROSPERO__   // (a file's Auto, the row's value before it had the console's generators: the network's, as it was)
             if (!strcmp(line, "frame_generation_by") && atoi(eq + 1) < fg_by::kLeast) opts.framegen_by = fg_by::kDefault;
             if (!strcmp(line, "frame_generation_by")) opts.framegen_by = fg_by::known(opts.framegen_by);   // (a 2: fg_by.h)
-#endif
-#ifdef __PROSPERO__
-            ps5_presets |= !strcmp(line, "ps5_presets");
 #endif
             has_resolution |= !strcmp(line, "resolution");
             has_vibration |= !strcmp(line, "vibration");   // (longshot)
@@ -4566,26 +4582,35 @@ void menu_init() {
     if (has_options && !ps5_presets && opts.menu_theme == 0) opts.menu_theme = ui::kTrinity;   // (a file from before v1.5.0 wrote the default of then, Modern dark, whether chosen or not)
 #endif
 #ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: a PS5 Pro's rows start from what Trinity comes with, menu/preset_ps5.h, and are the menu's; longshot_env.txt set them at every start before)
-    if (platform_is_pro() == 1 && !ps5_presets) {
-        const ps5_preset::Rows& pro = *ps5_preset::rows_of(ps5_preset::kFirst);
+    if (platform_is_pro() == 1 && start.list < PRESET_LIST) {
         const bool lines = env_menu_has_rows([](const char* name) -> const char* { return getenv(name); });   // (a file from before v1.5.0 with some of its lines: the rows it has none for were the menu's)
-        if (!lines) has_output = false;   // (2560x1440, below: the size saved then was the screen's, not one the game was drawn at)
-        // (what an options file from before says of these rows was never on the screen, the file's lines went over it: the game goes on as it was seen)
-        const auto ships = [&](int& row, int now, const char* line) {
-            if (!lines || getenv(line)) row = now;
-        };
-        ships(opts.resolution, pro.resolution, "HOS_DYNRES");
-        ships(opts.upscale, pro.upscale, "RX_VK_UPSCALE");
-        ships(opts.sharpness, pro.sharpness, "RX_VK_SHARPNESS");
-        ships(opts.anisotropy, pro.anisotropy, "RX_VK_ANISO");
-        ships(opts.grass_distance, pro.grass, "RX_VK_GRASS_DISTANCE");
-        ships(opts.fps_cap, 0, "HOS_FPS_MAX");
-        opts.preset = !lines && opts.resolution == pro.resolution && opts.upscale == pro.upscale && opts.sharpness == pro.sharpness && opts.anisotropy == pro.anisotropy &&
-                              opts.grass_distance == pro.grass && opts.shadow_res == pro.shadow && opts.fps_cap == 0 && !opts.mode_auto
-                          ? ps5_preset::kFirst : 0;
+        const int number = preset_start_number(&start, lines);   // (v2.0.0: native 4K, or the 1440p of before for who had Frame generation or HDR on: host/ps5/preset_start.h)
+        uint32_t w = 0, h = 0;
+        const bool moves = preset_start_rows(&start, lines, &w, &h) != 0;
+        if (moves) has_output = false;   // (the size, below, as host/nn_applet.c took it)
+        if (moves || !ps5_presets) {
+            const ps5_preset::Rows& pro = *ps5_preset::rows_of(w == 3840 ? ps5_preset::kFirst : (int)PRESET_120);
+            // (what an options file from before says of these rows was never on the screen, longshot_env.txt's lines went over it: the game goes on as it was seen)
+            const auto ships = [&](int& row, int now, const char* line) {
+                if (moves || getenv(line)) row = now;
+            };
+            if (moves) opts.dlss = pro.upscaler, opts.upscaler_auto = 0, opts.mode_auto = 0;
+            ships(opts.resolution, pro.resolution, "HOS_DYNRES");
+            ships(opts.upscale, pro.upscale, "RX_VK_UPSCALE");
+            ships(opts.sharpness, pro.sharpness, "RX_VK_SHARPNESS");
+            ships(opts.anisotropy, pro.anisotropy, "RX_VK_ANISO");
+            ships(opts.grass_distance, pro.grass, "RX_VK_GRASS_DISTANCE");
+            ships(opts.fps_cap, 0, "HOS_FPS_MAX");
+            opts.preset = number && opts.shadow_res == pro.shadow ? number : 0;
+        } else {
+            opts.preset = number;   // (v1.5.0's list in another order: the rows are the file's)
+        }
         ps5_presets = true;
-        logf("menu: %s: Resolution %d, scaling filter %d, Sharpness %d, Anisotropic filtering %d, Grass distance %d: %s", has_options ? "an options file from before v1.5.0" : "a first start",
-             opts.resolution, opts.upscale, opts.sharpness, opts.anisotropy, opts.grass_distance, opts.preset ? "the PS5 Pro preset" : "Custom");
+        logf("menu: %s: Output %s, Upscaler %d, Resolution %d, scaling filter %d, Sharpness %d, Anisotropic filtering %d, Grass distance %d: %s",
+             !has_options ? "a first start" : start.list ? "an options file of v1.5.0's presets" : "an options file from before v1.5.0", moves ? (w == 3840 ? "3840x2160" : "2560x1440") : "the file's",
+             opts.dlss, opts.resolution, opts.upscale, opts.sharpness, opts.anisotropy, opts.grass_distance, opts.preset ? ps5_preset::rows_of(opts.preset) ? ps5_preset::rows_of(opts.preset)->name : "Auto" : "Custom");
+    } else if (start.list > 0 && start.list < PRESET_LIST && opts.preset != kAutoPreset) {   // (a base PS5's file: the same rows under their new number; the Pro's shipped one is another now)
+        opts.preset = opts.preset >= 2 && opts.preset <= 4 ? opts.preset + 1 : 0;
     }
 #endif
 #ifdef __PROSPERO__   // (Longshot Trinity v1.5.0: a file with the game's own dynamic size, which kept one size here, has the row's steps by the load: menu/upscaler.cpp dynamic_resolution_set)
@@ -4600,8 +4625,14 @@ void menu_init() {
         uint32_t sw = 0, sh = 0, w = 0, h = 0;
         host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
         hos_output_default(sw, sh, &w, &h);
+#ifdef __PROSPERO__
+        if (platform_is_pro() == 1) (void)preset_start_rows(&start, env_menu_has_rows([](const char* name) -> const char* { return getenv(name); }), &w, &h);
+        opts.output_res = output_choice_of(w, h);
+        logf("vk: the Output resolution: none chosen, %ux%u", w, h);
+#else
         opts.output_res = output_choice_of(w, h);
         logf("vk: the Output resolution: none chosen, %ux%u (the game's 2560x1440, or the screen's where smaller)", w, h);
+#endif
     }
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first.
@@ -4619,6 +4650,13 @@ void menu_init() {
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
+#ifdef __PROSPERO__
+    if (hos_ps5_shipped_at_1440()) {   // (Longshot Trinity v2.0.0: over Remote Play, what Trinity comes with is played as the 1440p preset's picture, for this run only: host/nn_applet.c has the size)
+        const ps5_preset::Rows& rp = *ps5_preset::rows_of((int)PRESET_120);
+        env_override(&opts.output_res, output_choice_of(rp.w, rp.h));
+        env_override(&opts.dlss, rp.upscaler), env_override(&opts.sharpness, rp.sharpness);
+    }
+#endif
     // (the environment over the saved rows, for this run only: env_override, save)
     // (1 is Auto, a frame for each of the display's refreshes: with 2 as the least, and the console setting 2 at every
     // start (host/hos_main.c, until options_version 7), Auto could not be had there by the menu, the file or the variable)
@@ -4818,7 +4856,21 @@ void menu_set_gpu_count(int count) {
 }
 
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
-int menu_grass_distance() { return grass_distance_now.load(std::memory_order_relaxed); }
+/// (Longshot Trinity, game/oot_grass.c) How many times the game's reach the short grass blades have: the Grass distance row's, or RX_VK_GRASS_DISTANCE's (1 to 8) for the run
+extern "C" float rx_grass_reach(void) {
+    static const float forced = [] {
+        const char* const env = getenv("RX_VK_GRASS_DISTANCE");
+        if (!env || !*env) return 0.0f;
+#ifdef __PROSPERO__   // (as RX_VK_ANISO's: a value the row has is the row's)
+        if (env_menu_grass_row(atof(env)) != ENV_MENU_NO_ROW) return 0.0f;
+#endif
+        return std::clamp((float)atof(env), 1.0f, 8.0f);
+    }();
+    if (forced > 0.0f) return forced;
+    static const float times[] = {1.0f, 2.0f, 3.0f, 4.0f};
+    const int v = grass_distance_now.load(std::memory_order_relaxed);
+    return v >= 0 && v < 4 ? times[v] : 1.0f;
+}
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
 bool scene_tonemap_on() { return dev.hdr && opts.hdr == 2 && opts.hdr_tonemap == 1; }
@@ -4886,6 +4938,9 @@ void fullscreen_tick() {
         save();
     }
 }
+#ifdef __PROSPERO__
+extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
+#endif
 
 /// The FPS counter's lines past the number, four times a second: the game's frame time over the last half second and
 /// the 1% low over 10 s; the Breakdown's parts and the GPU's time over the half second, the shaders built and the draws left
@@ -4938,8 +4993,13 @@ void fps_texts(int64_t now) {
     const int frames = first ? 0 : fps_summary(now, now - at, 0).frames;
     uint64_t used = 0, allowed = 0;
     const bool known = vram_usage(&used, &allowed) && dev.memory_budget;   // (the status line asks the driver anew: vram_usage_now)
+#ifdef __PROSPERO__
+    fps_vram_over = fs::shared_memory_line(fps_dev_text[fs::kVram], sizeof fps_dev_text[0], used, hos_ps5_direct_room());
+    (void)known;
+#else
     fps_vram_over = known && allowed && used > allowed;
     fs::vram_line(fps_dev_text[fs::kVram], sizeof fps_dev_text[0], used, allowed, known);
+#endif
     fs::textures_line(fps_dev_text[fs::kTextures], sizeof fps_dev_text[0], texture_count(), texture_bytes());
     fs::per_frame_line(fps_dev_text[fs::kDraws], sizeof fps_dev_text[0], counts[0] - last[0], frames);
     fs::per_frame_line(fps_dev_text[fs::kDispatches], sizeof fps_dev_text[0], counts[1] - last[1], frames);
@@ -5093,9 +5153,6 @@ bool walk_to(State state, At at, Step step, int limit) {
 /// the high one, written to opts.dlss and opts.resolution as the rows would. Not while the menu is open (the player is choosing) or
 /// out of play (under 150 draws: a menu of the game's, a movie). RX_VK_UPSCALE_GOV_CYCLE=<n>, a test: the next rung every n
 /// windows, round and round. RX_VK_UPSCALE_GOV_ROOM_MB: the free direct memory under which it does not go up (400)
-#ifdef __PROSPERO__
-extern "C" uint64_t hos_ps5_direct_room(void);   // (host/ps5/win32_ps5.c: the title's free direct memory in all)
-#endif
 void menu_upscale_gov_tick(double gpu_ms, double draws, double fps) {
 #ifdef __PROSPERO__
     namespace ug = upscale_gov;

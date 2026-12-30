@@ -8,6 +8,9 @@ A native PlayStation 5 build of [Longshot](https://git.magicbean.dev/MagicBeanDe
 **No game files are included, and none can be asked for here.** You need your own dump of the game (`.nup`, title ID
 `0400486024DEC000`, update v131072). This is an unofficial fan project, not affiliated with or endorsed by Nintendo or Sony.
 
+<p align="center"><img src="docs/pictures/native-4k-hyrule-field.jpg" width="860" alt="Hyrule Field by day, Lon Lon Ranch behind Link in his red tunic: a PS5 Pro's native 4K picture"></p>
+<p align="center">Native 4K on a PS5 Pro, as Longshot Trinity comes. <a href="#next-to-the-switch-2-and-the-other-ps5-ports">Next to the other ports</a> · <a href="#hyrule-at-christmas">Hyrule at Christmas</a></p>
+
 ## What Trinity adds
 
 Trinity is the PS5 Pro's codename, and the Pro is what this build is made for. It starts from PS5 Longshot Plus v0.3.6-plus and
@@ -15,14 +18,18 @@ adds:
 
 - **Textures:** up to 4096 at 4K output on a Pro (Plus's Pro profile has 1024), with the memory handling to carry them
 - **HDR10** at the console's own video output, on the TV and over Remote Play
-- **Speed:** 60 fps, or within a frame of it, at 1440p: a core of its own for the render thread and a second one that prepares its
+- **Native 4K at 60 fps**, or 1440p filled up to 120 with frame generation: two Quality presets for the Pro, one for a base PS5
+- **Speed:** a core of its own for the render thread and a second one that prepares its
   draws, a half of the processor's cache for them alone, a renderer built from recorded play, and PC Longshot's later CPU work
 - **Memory:** unused game memory given back while playing, an area's textures let go as it is left, and textures let go before
   the console runs short
+- **The DualSense:** HD rumble on its voice coils, triggers that feel like the item in Link's hand, a light bar in his tunic's colour, and Navi and other sounds from its speaker
 - **Frame rate:** caps from 31 to 59, such as 40 for frame generation at 3x on a 120 Hz TV
 - **Remote Play:** settings of its own, `longshot_env_remote.txt`, used when a session is connected
 - **Tools:** invincible, infinite magic, items and rupees in the Debug tab
 - **Shaders prepared on a PC or Mac** instead of at the console's first start ([`ps5/prep`](ps5/prep/README.md))
+- **A Christmas event:** snow on the ground and in the air, strings of lights, trees, snowmen and presents, on December 24 and 25, always or never, by a row on the Gameplay tab
+  ([`ps5/christmas`](ps5/christmas/README.md), after PC Longshot's mod by omgitsgela)
 - **A start screen of its own:** the title's red knot from launch to game, with the shaders' progress under it
 - **Fixes:** many of PC Longshot's later ones, with their authors kept in the history and [named below](#credits)
 
@@ -32,7 +39,7 @@ microphone closed.
 Frame generation (MihawkGen, or Lossless Scaling with [your own `Lossless.dll`](#lossless-scaling-frame-generation)) is Plus's, kept. FSR 4 Lite is optional
 ([`docs/PS5_FSR4.md`](docs/PS5_FSR4.md)).
 
-It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trinity's changes.
+It is played and tested on a PS5 Pro. I have no base PS5 to test on. A player with one from its launch had v1.5.0 at 60 fps with a few hiccups on the **PS5** Quality preset, and at around 53 fps on the **PS5 Pro** one, which is sharper ([akut_oo's video](https://x.com/akut_oo/status/2137906240223052053) shows both).
 
 ## Building
 
@@ -51,13 +58,23 @@ It is played and tested on a PS5 Pro. The base PS5 has not been tested with Trin
    is better than a stick. What starts the game has to show it the drive, as ShadowMountPlus 1.7 beta 4 and later does.
 
 The console prepares the game's shaders at the first start, about an hour. The builder can do it on your computer instead
-(**Prepare shaders on this computer**, PS5 Pro only; [what each system needs](ps5/prep/README.md)). Shaders made on a Mac with Apple
+(**Prepare shaders on this computer**, PS5 Pro only; [what each system needs](ps5/prep/README.md)): **a Mac with an M1 Max made v2.0.0's in 9 minutes**.
+Then copy the two folders it makes, `cache/` and `radv-shader-cache/`, 3 GB, with the rest. Shaders made on a Mac with Apple
 Silicon and on Windows (in WSL, tested by a player) are confirmed: the PS5 Pro goes straight into the game. Linux is not confirmed yet.
 
-**Settings:** a PS5 Pro starts with what Trinity is played and measured with: 4K output from a 1440p picture, textures up
-to 4096, at most 60 fps, and the game's own upscaler. **Frame generation and HDR are off at first**, so what you see are the game's
-real frames: turn both on in the game's menu, on the Graphics tab. **Quality preset**, at the top of that tab, has settings for a base PS5, a 1080p
-display and a sharper 4K picture, and goes back to these. What the menu has no row for are lines in `longshot_env.txt` in the title folder, to try other values
+**Settings:** a PS5 Pro starts in **native 4K**: 3840x2160 with nothing scaled, no upscaler, textures up to 4096, at most 60 fps, HDR and frame generation off. That is the sharpest picture, with
+rougher edges. **Quality preset**, at the top of the menu's Graphics tab, has the others:
+
+| Preset | Picture | For |
+| --- | --- | --- |
+| **PS5 Pro 4K (as shipped)** | Native 4K, no upscaler, 60 fps, HDR and frame generation off | A 4K TV |
+| **PS5 Pro 1440p, 120 FPS** | 1440p with the game's own upscaler, frame generation on Auto. HDR stays as you have it | A 120 Hz TV, or smoother edges |
+| **PS5** | 1080p, the 3D by the load | A base PS5 |
+| **1080p, more detail** | 1080p, grass farther out, the best shadows | A 1080p display |
+| **4K TV, smooth edges** | 2816x1584 with the game's own upscaler | A 4K TV, between the first two |
+| **Custom** | Each row as you set it | |
+
+Over Remote Play the first one plays at 1440p with the game's own upscaler, for a 1080p display. What the menu has no row for are lines in `longshot_env.txt` in the title folder, to try other values
 ([what they are](ps5/settings/README.md)).
 
 ### Bringing your save
@@ -98,11 +115,13 @@ More: [the PS5 port](docs/PS5.md), [the port's working notes](ps5/README.md), an
 ## Versions and performance
 
 Frame rates are from a PS5 Pro: the game's own frames, without the ones frame generation adds. The cap was 60, with textures up to
-4096 and HDR on. The game's output is 1440p in both setups, unless a row says 1080p: on the TV it is shown on a 4K display, over
+4096 and HDR on. The game's output is 1440p in both setups, unless a row says native 4K or 1080p: on the TV it is shown on a 4K display, over
 Remote Play on a 1080p one.
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v2.0.0 | **Native 4K:** 59.7 fps on average. 1440p: 59.7 | **Native 4K:** 59.8 fps on average over 23 minutes in two runs and 6 places, at 55 or more for 99% of the time, 56 to 59 in the heaviest views, the graphics chip busy for 13 to 15 of a frame's 16.7 ms there, 0.8 GB of memory free at the tightest; 59.9 in Kakariko with the Christmas event on. **1440p, filled to 120:** 59.7 over 38 minutes and 10 places, the Christmas event on for much of it, at 55 or more for 98%, 60.0 in the heaviest views; 59.8 over Remote Play in the test before. Songs still dip, less than they did: 58.7 on average through Kakariko's, where v1.5.1 had 55.0, and 58.4 in Kokiri Forest, where it had 56.4; 59.1 and 57.6 in native 4K, 54 at the lowest | TV: native 4K, and 1440p output, on a 4K display |
+| v1.5.1 (a test, not released) | 59.6 fps on average | 59.6 fps on average over 20 minutes and 16 places, at 55 or more for 97% of the time, and 60.0 in the heaviest views: 60.0 in the Sacred Grove, 59.9 in the Lost Woods, 59.8 in the Desert Colossus, 59.6 in the Graveyard and Castle Town's Market, 59.5 in Kokiri Forest, 59.1 in Kakariko. As the ocarina plays it still fell to 44 in Kakariko and 47 in Kokiri Forest for two seconds, and the last warp made textures small for some ten seconds: v2.0.0 is after both. 0.5 GB of memory free at the tightest | TV: 1440p output, 4K display |
 | v1.5.0 | 59.6 fps on average | 59.8 fps on average over all places, at 55 or more for 98% of the time, and 60.0 in the heaviest views: 60.0 in the Sacred Grove and Kokiri Forest, 59.9 in the Graveyard, 59.2 in Kakariko, with 40 for two seconds as a warp song played there, as in the versions before. 0.6 GB of memory free at the tightest, where v1.0.5 had 0.3, and the freeze on arriving somewhere about a tenth shorter. The opening movie leaves out 17 of its 5,947 pictures, where it left out 154 to 256. With frame generation filling to 120 | TV: 4K output from 1440p |
 | v1.0.5 (a test, not released) | 59.7 fps on average | 59.8 fps on average over all places, at 55 or more for 98% of the time: 60.0 in the Sacred Grove, 59.9 in Kokiri Forest, 59.8 in the Graveyard, 59.6 in Kakariko, with 49 for two seconds as a warp song ended there. A sixth fewer late frames than v1.0.4. 0.3 GB of memory free at the tightest, for a moment on arriving in Kokiri Forest. v1.5.0 is after both. With frame generation filling to 120 | TV: 4K output from 1440p |
 | v1.0.4 (a test, not released) | 59.7 fps on average | 59.7 fps on average over all places, at 55 or more for 98% of the time. 0.7 GB of memory free at the tightest, where v1.0.2 had 0.3. In Kakariko it fell to 46 for some seconds as the ocarina was taken out, which v1.0.5 is after | TV: 4K output from 1440p |
@@ -123,6 +142,43 @@ Remote Play on a 1080p one.
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v2.0.0:** native 4K at 60, the whole DualSense, Hyrule at Christmas, songs, memory in long sessions, and pictures that were wrong. It is all of v1.5.1 too, which was not released. The shaders changed, for the first time since v0.8.84.
+  **Songs:** the frame rate fell for two seconds as the ocarina played, and in a few busy fights. The game waits for a whole frame of the graphics chip there, because the frame's last part was
+  handed over before the chip had the word to begin, and all of it went as one. The end of the frame waits for that word now, and the parts before it go on their own.
+  **Memory in long sessions:** the game gives memory back in scattered pieces of 64 KB, too small for the graphics driver, and after some fifteen warps half a gigabyte of them lay unused
+  while textures were made small for want of room. The program's own memory is made of those pieces now. And a shader's code is let go once its program is made (JorgeHSantana's work, PS5_Longshot).
+  The graphics driver kept more than it used, some 400 MB after twenty minutes: finished shaders that this session never asks for stay in their file now, a shader's code is there once, not twice,
+  and lists of commands that were long once are made short again. The records of the game's finished locks, 4 to 5 MB more each minute, are given back as new ones are made
+  (from Grapnel Shot Next, by hypnotiqphil).
+  **Pictures:** Phantom Ganon's paintings had dark spots and black strokes (from PC Longshot, by llun). A thin red line lay on the street of the child's Market at some angles (by DanGM). From
+  the top of Death Mountain, far trees blinked (by llun). With Grass distance above the game's own, the added grass came and went: the setting was in four of the 44 programs that go by it, and is
+  made once for all of them now (by llun). Objects that flashed as you came into a place were left out of a frame while their program was read from its file: a frame waits up to 3 ms for
+  those now. The graphics driver could lose count of how far the graphics chip was, and then used memory again that was still being read, to the end of the session: random flashes, and in
+  the end a crash (found by rimidalv333, Longshot Oberon). And textures of light and shadow alone, above all the ones that give a surface its relief, have finer steps at the same size
+  (by HumanBean). Smooth surfaces, a sky or a wall in the shade, have less banding: a block of next to no contrast goes in thirds of a colour step (after rimidalv333's encoder).
+  **Frame generation by MihawkGen**, the one without a `Lossless.dll`, no longer empties the graphics chip's cache 38 times for each frame it makes; the frames are the same to the bit
+  (after rimidalv333's work on PS5_Mariachii).
+  **HD rumble** is twice as strong at the same Vibration strength. A new row sends it over Remote Play too, felt there with a DualSense. It starts off, as an app or a controller without it feels nothing.
+  **Output resolution** has two sizes between 1440p and 1800p: 2816x1584 and 2944x1656. The performance overlay's memory line says what is free now; it was red in ordinary play.
+  **After new shaders** the first run is as smooth as the ones after it. The list of what play needs was thrown away once they were made, so that run learnt the game again, a stop at a time.
+  **The Christmas event** of PC Longshot, by omgitsgela: snow that lies on the ground, the roofs and the trees and takes the scene's own light, storms by the mod's own plan of each day, strings
+  of lights, decorated trees, snowmen, presents, and hats on the Tektites of Kokiri Forest and of the child's Death Mountain Trail. **Christmas event** on the Gameplay tab has it on December 24 and 25, always or never, and the ground's snow, the
+  falling snow and the decorations each have a row of their own. The graphics chip places every bulb and snowflake by itself, and the event takes memory only while it is on.
+  **Native 4K** is what a PS5 Pro comes with now, and the 1440p picture of before is the preset beside it, with frame generation to 120. A player who had what v1.5.0 came with moves on to it;
+  one who had HDR or frame generation on keeps the 1440p picture. Lossless Scaling's part that finds how things move is no larger at 4K than at 1440p now.
+  **The DualSense:** R2 pulls back like a bow's string, catches like the Hookshot, has the Megaton Hammer's weight and shakes with a fish on the line; L2 shakes as Link is hit (the items and
+  their times after RenHDrum, by Three-Dola). The light bar has his tunic's colour, or his hearts'. And Navi, pick-ups, the ocarina and more come from the controller's speaker, by PC Longshot's
+  page of rows (the console's port for it after chulinx's work for Longshot Oberon).
+  **Grass distance** keeps the grass of the fields full farther out too, where it moved the short blades of the forest alone. **Frame generation by** reaches MihawkGen again: the row went
+  from Built-in to Lossless Scaling and back.
+  **Stops now and then:** old copies of textures' memory, 80 MB of them, were let go in one frame, 50 to 100 ms, after a warp: 40 pages at a time now. And what the console compiles as you play
+  is written to its drive, which had never once worked; it was compiled again in each session, and held in memory to its end
+- **v1.5.1 (not released):** turning the camera, and arrivals.
+  **Turning the camera and arriving:** both bring many textures back at once, up to 100 MB in one frame, and the thread that draws put each one's rows in order itself. Three helper threads do
+  that beside it now: 100 MB take 10 ms of an arrival's frame, where they took 16.
+  **Textures behind you** stay 5 seconds longer while there is memory to spare. A quarter of those let go came back within 5 seconds, on a look over the shoulder; on a like route it is one in
+  eighteen now. That holds about 130 MB more.
+  **While the next place is read** a processor core stays free for a quarter of a millisecond for the worker that a frame waits for, which shares it with everything that loads
 - **v1.5.0:** HD rumble, a menu that is the PS5's own, and shorter freezes on arriving. It is all of v1.0.4 and v1.0.5 too, which were not released.
   **HD rumble:** the DualSense's voice coils play the game's own HD rumble, each hand's own, where it was plain vibration (over Remote Play it still is).
   **The menu:** what you change in it stays. `longshot_env.txt` went over it at every start, so a new output resolution or sharpness was gone the next time. The game has its settings
@@ -289,22 +345,31 @@ What each version brought ([all releases](https://github.com/Aznracer/Longshot-T
 
 ### Next to the Switch 2 and the other PS5 ports
 
-<p align="center"><img src="docs/compare/trinity-comparison.jpg" width="640" alt="Longshot Trinity 1.5.0 next to the Switch 2, Longshot Oberon and Longshot Plus: frame rate, pixels drawn, textures and memory. The table below has the same figures"></p>
+<p align="center"><img src="docs/compare/trinity-comparison.jpg" width="640" alt="Longshot Trinity 2.0.0 next to the Switch 2, Longshot Oberon and Longshot Plus: frame rate, pixels drawn, textures, memory, and Hyrule at Christmas. The table below has the same figures"></p>
 
 The game's own frames, without the ones frame generation adds:
 
 | | Runs on | Frame rate | Game resolution | Textures | Memory for the game | HDR | Frame generation |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | [9 GB of its 12](https://www.nintendolife.com/news/2025/05/nintendo-switch-2-final-tech-specs-have-been-confirmed) | [Yes](https://gameranx.com/?p=564098) | |
-| **Longshot Trinity** v1.5.0 | PS5 Pro | 59.8 fps on average on a 4K TV, at 55 or more for 98% of the time | 1440p, or 1080p | Up to 4096 | 13.2 GB; 0.6 of it free at the tightest on a 4K TV, for a moment | Yes, HDR10 | Up to 120 |
-| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.5.0) 4.5.0 | Base PS5 | 60 fps, stable, says its author; no measurements published yet | 1080p, the 3D at 90% of it (1746 x 982) and down to 75% under load | Up to 1536 | 12 GB | No | Up to 120 |
+| **Longshot Trinity** v2.0.0 | PS5 Pro | Native 4K: 59.8 fps on average over six places, at 55 or more for 99% of the time. 1440p, filled to 120: 59.7 over ten places (both on a 4K TV) | Native 4K as it comes; 1440p or 1080p by the preset | Up to 4096 | 13.2 GB; 0.8 of it free at the tightest in native 4K, 0.6 at 1440p | Yes, HDR10 | Up to 120 |
+| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.6.0) 4.6.0 | Base PS5 | 59.7 fps on average over 8 minutes and seven area changes, by its author's log, with 1440p output and the 3D at 2048 x 1152 | 1080p with the 3D at 1746 x 982 as it comes; AMD FSR 4 enlarges it | Up to 1536 | 12 GB; 0.6 of it free at the tightest | Yes, HDR10 | Up to 120 |
 | [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 13.2 GB on a Pro | No | 2x to 4x |
 
 This is a guide, not a race: each figure is from its own place, settings and console, and nobody has run them side by side. Trinity
-draws 1.8 times the pixels of 1080p, and about twice Oberon's 3D picture. Textures are the largest side in texels: a bigger one is
-shown at half its size, or a quarter, until it fits. For 60 frames a second on a base PS5, look at Oberon.
+draws 4 times the pixels of 1080p in native 4K, with no anti-aliasing, and 1.8 times at 1440p. Textures are the largest side in texels: a bigger one is
+shown at half its size, or a quarter, until it fits. For a base PS5 look at Oberon too, which is made for it; Trinity's **PS5** preset had 60 fps there in a player's video.
 
 The picture is made from [`docs/compare`](docs/compare/compare.html), each part of it alone too, for a post.
+
+### Hyrule at Christmas
+
+| | |
+| --- | --- |
+| <img src="docs/pictures/christmas-kakariko.jpg" alt="Kakariko under snow, lights on the houses, the windmill and a decorated tree behind Link"> | <img src="docs/pictures/christmas-market.jpg" alt="The Market's square under snow, two decorated trees by the fountain"> |
+| <img src="docs/pictures/christmas-kokiri.jpg" alt="Kokiri Forest under snow, a snowman, candy canes and a string of lights"> | <img src="docs/pictures/christmas-castle.jpg" alt="Hyrule Castle's grounds under snow, a snowman and a wreath"> |
+
+Pictures from a PS5 Pro, 1440p with frame generation to 120. The event is a row on the Gameplay tab: on December 24 and 25, always, or never.
 
 The start screen, while the PS5 makes its shaders:
 
@@ -320,16 +385,20 @@ Trinity is mostly other people's work. If you are missing here, or a line about 
 | --- | --- | --- |
 | [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot) | MagicBeanDev and its contributors, and NotRexed and the contributors of [Hookshot](https://github.com/NotRexed/Hookshot) before it | The recompilation, the runtime and the Vulkan renderer: nearly all of it |
 | [PS5_Longshot](https://github.com/heydemoura/PS5_Longshot) | heydemoura | The PS5 port and the builder |
-| | JorgeHSantana | In the PS5 port: Lossless Scaling's frame generation from your own `Lossless.dll`, the row that chooses the generator and its steps by the free memory; the DualSense's button prompts; the trace file and the fault report; game memory imported in 4 MB pieces, zeroed before the game has it, and its page table; the mutex index; the upscaler and the resolution by the load, and the textures' governor; the syncs with upstream Longshot and the move to its Rust builder. And from his open pull requests there: when the resolution steps down ([#103](https://github.com/heydemoura/PS5_Longshot/pull/103)) and an error's reason in klog ([#127](https://github.com/heydemoura/PS5_Longshot/pull/127)) |
+| | JorgeHSantana | In the PS5 port: Lossless Scaling's frame generation from your own `Lossless.dll`, the row that chooses the generator and its steps by the free memory; the DualSense's button prompts; the trace file and the fault report; game memory imported in 4 MB pieces, zeroed before the game has it, and its page table; the mutex index; the upscaler and the resolution by the load, and the textures' governor; the syncs with upstream Longshot and the move to its Rust builder. And from his open pull requests there: when the resolution steps down ([#103](https://github.com/heydemoura/PS5_Longshot/pull/103)), a shader's code let go once its program is made ([#124](https://github.com/heydemoura/PS5_Longshot/pull/124)) and an error's reason in klog ([#127](https://github.com/heydemoura/PS5_Longshot/pull/127)) |
 | [PS5 Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) | groovy2312 | The build Trinity starts from, v0.3.6 |
 | [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan), PS5_Mesa, PS5_PayloadSDK, PS5_Hookshot, [MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) | mihawk-99 | Vulkan on the PS5, the kit it is compiled with, an earlier PS5 port, and frame generation |
 | | KrisEnigma | HDR10 output on the PS5, after punktfunk's PS5 client |
+| | sysophelper | In PS5_Mesa: memory asked for again once the graphics chip has given some back ([#13](https://github.com/mihawk-99/PS5_Mesa/pull/13)) |
+
+The Christmas event's models, textures and places are [omgitsgela](https://git.magicbean.dev/MagicBeanDev/Longshot)'s, from PC Longshot's Christmas mod (CC0 1.0).
 
 **What Trinity took from other ports** (all GPL-3.0; the files and the commits say which part)
 
 | Project | By | What came from it |
 | --- | --- | --- |
-| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon) | rimidalv333 | The frame loop in the console's order with the graphics chip's results read a frame older, the short way for draws in a row and for constants, handles and descriptors, what a barrier asks of the driver, the packed shader code, draws never left out, the faster memory compare, the slower letting go of textures and pipelines, the movies decoded ahead, where a half-size depth picture begins, when the resolution may go up again, the fixes for the Ice Cavern's icicles, Zora's snow and the menus' counts, and that a menu needs Noto Sans CJK here |
+| [RenHDrum](https://github.com/trzz1214/RenHDrum) | Three-Dola | What R2 feels like for each item, the light bar's colours and times, and where the item in Link's hand is read (its patch for Longshot, by way of PC Longshot) |
+| [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon) | rimidalv333, and chulinx for the controller's speaker | The console's port for the controller's speaker; the frame loop in the console's order with the graphics chip's results read a frame older, the short way for draws in a row and for constants, handles and descriptors, what a barrier asks of the driver, the packed shader code, draws never left out, the faster memory compare, the slower letting go of textures and pipelines, the movies decoded ahead, where a half-size depth picture begins, when the resolution may go up again, the fixes for the Ice Cavern's icicles, Zora's snow and the menus' counts, and that a menu needs Noto Sans CJK here |
 | [Grapnel Shot Next](https://github.com/hypnotiqphil/PS5_GrapnelShotNext) | hypnotiqphil | The packed shader code's own memory, room made before an image, faster thread lookups, klog and the shader cache no longer holding the game, one thread for the graphics chip's submissions, a remembered memory pool that answers only for its own addresses, and where drives are mounted |
 | [Grapnel](https://github.com/morpheus302/PS5_Grapnel) | morpheus302 | The DualSense's microphone |
 | [PS5_RetroArch](https://github.com/mihawk-99/PS5_RetroArch), [PS5_Mariachii](https://github.com/mihawk-99/PS5_Mariachii) | mihawk-99 | The microphone and the vibration port, where drives are mounted, and measurements of the console's memory |
@@ -341,9 +410,9 @@ Trinity is mostly other people's work. If you are missing here, or a line about 
 
 **PC Longshot's later changes**, brought to the PS5 one by one, by their authors (their pull requests there):
 siantm (#2030, #2810, #2811, #2899, #2902, #2903, #2920, #2949, #2952, #2968, #2976, #2991, #2997, #3001, #3004, #3048), HumanBean (#2765, #2789, #2839, #2860, #2864, #2893, #2907, #2909,
-#2916, #3059, #3361, #3826, #3903, #4637, #4640), llun (#2779, #2785, #2796, #2863, #2939, #3000, #3474, #3863, #4051, #4280, #4499, #4749), klimovich008 (#2768, #3081, #3328, #3875, #3982,
+#2916, #3059, #3361, #3826, #3903, #4637, #4640, #4816), llun (#2779, #2785, #2796, #2863, #2939, #3000, #3474, #3863, #3913, #3950, #4051, #4280, #4499, #4749), klimovich008 (#2768, #3081, #3328, #3875, #3982, #3984,
 #3986, #4030, #4060, #4240, #4279, #4451), Veix (#2650, #2843, #2900, #4220, #4567, #4698), neotoxic (#3259, #3479, #3679, #3684, #4453, #4454), Jer9 (#2348, #3336, #4733, #4735), cuecuemoar
-(#2929, #3039, #3710), dyst (#2235, #3530), jcabarca (#3214, #3560), charleszard (#4274, #4387), d4nkn3ss (#2293), DuckNintendo (#2457), omgitsgela (#2802), futondestroyer (#2866) and
+(#2929, #3039, #3710), dyst (#2235, #3530), jcabarca (#3214, #3560, #3815), charleszard (#4274, #4387), d4nkn3ss (#2293), DuckNintendo (#2457), omgitsgela (#2802), futondestroyer (#2865, #2866), DanGM (#4366) and
 decohered (#2998).
 
 **And** Eden, Mesa (RADV), FFmpeg, dav1d, zstd, Dear ImGui, Libertinus, Noto Sans CJK and the other projects the title and the builder use ([`third_party`](third_party)), under their own licenses; and everyone who plays it

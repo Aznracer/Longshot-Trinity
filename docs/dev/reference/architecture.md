@@ -350,6 +350,12 @@ program has bound for pointers, and OoT's mesh draws keep the GPU's own counters
 is the pool each word points into, not the word. That file is part of the shaders' stamp and says nothing of what it reads for: a read that names no purpose and is
 at most 256 bytes is taken for its (`early_scan_asks`).
 
+A frame that is recorded whole before its signal goes to the graphics chip as one part, and the game's main thread waits for the end of the frame before it in the console's order: for some
+10 ms then, where the tail alone is 1 to 2. That makes the next signal late too, and the next frame whole again. It is what held songs at 44 to 51 fps (v1.5.1's long run: in the songs that fell 49 to
+277 of 600 frames had been let on at their tail, in those that did not 383 to 448). So a recording that reaches the frame's tail without the signal stops there for it (v2.0.0, `RX_VK_EARLY_TAIL`,
+`TailWait`), 10 ms at most, and not at all for 2 seconds after three waits for nothing (twice as long each time again, up to 32, until one is answered). And the account finds the writes a read goes over by the 64-byte lines they lie in, where it went through all
+of them for every read: 7.7 ms of a song's frame, 0.2 now.
+
 `vk: an early start` says how much earlier the frames begin and what was put right; `what went wrong` counts the frames with a changed word.
 `HOS_AB=RX_VK_EARLY_START=0` measures it within one run. `tests/test_early_start.py` compares the account with a recording made after the signal, and
 runs the render thread's side against a small model of a late game.
@@ -449,9 +455,20 @@ waits for memory half of its time. With the render thread, the thread that prepa
 they took 4.28, and 15.7 % of the frames came late where 21.5 % did. That is the layout in play since v1.6.0 ([`play_cores.h`](../../../gpu/vk/play_cores.h), `RX_VK_PLAY_CORES`); while the game
 loads, its threads have every core but the render thread's.
 
-A warp song reads the next place while this one is still drawn, and in Kakariko it takes the frame rate to 40 to 50 for two seconds. The game's own signal that a frame's data is there comes some 14 ms after the
+A warp song reads the next place while this one is still drawn, and in Kakariko it took the frame rate to 40 to 50 for two seconds. The game's own signal that a frame's data is there comes some 14 ms after the
 renderer could have begun, where it is 1 to 2 ms else; the frame is recorded by then (`RX_VK_EARLY_START`) and goes to the GPU as one. Its decompressing on a core of its own (`kReading`, `RX_VK_PLAY_CORES=2`)
 was tried in turn with the layout of play and is no better: 7.8 % of the frames late and 8.4 %.
+
+The virtual cores are a part of it (v1.5.1, `HOS_VCORE_KEEP`, `host/vcore_keep.h`). The game ties its loading threads to core 1, where `ModuleSystemWorker1` and `BaseProcExecutor1` live too, and the frame waits for
+those at each of its job systems' steps. Windows of 600 frames in which the threads waited 500 to 900 ms for a core have 1 or 2 late frames, those with 4 to 7 s have 8 to 29. A core that a frame's worker leaves for a block stays free for 250 us for it, and the worker looks for a core it has asked for for 20 us before it sleeps. In turn with the cores given out as before
+(`HOS_VCORE_KEEP=2`, `gpu/vk/keep_trial.h`), 2 of 144 frames of two songs were late, and 25 of 216 as before. The rest of play had no difference, turns after an arrival included, and there the loading threads
+only wait longer. So a core is kept while the game reads the next place, and not else: the lowest two seconds of three songs were 58.0 fps in one run then, and 44 to 51 in the next. A test build says what the game does while its word is late (`host/late_signal.h`).
+
+The turns are the textures'. The game's main thread stands at the end of the frame before last then (`nvnSyncWait`), and the render thread is what is late: a turn on Epona brings 100 to 500 textures back in one
+frame, 40 to 100 MB, and putting their block-linear rows in order at some 7 GB a second is nearly all that an upload takes of it, 9 ms of a frame of 23. Three threads do that beside it (v1.5.1,
+[`texel_pool.h`](../../../gpu/vk/texel_pool.h), `RX_VK_TEXEL_THREADS`), into the staging memory that the recorded copies read. What is not done when the frame's commands are sent, the render thread finishes or
+waits for (37 ms in all for 2.5 GB in a run of four minutes): the GPU never reads a texel that is not there, and the game's memory is read before the submission whose end lets the game change it, as before.
+In an arrival's longest frames 100 MB of uploads take the render thread 9.8 ms, 15.7 before.
 
 A movie's pictures are decoded up to eight ahead by a thread of the decoder's own (`host/nn_video.c`, `HOS_VIDEO_AHEAD`), so a picture that takes longer than a frame to decode is not one that is missed.
 
@@ -491,6 +508,40 @@ shader notes it (`vk_work.h`), and a barrier with none of those before it keeps 
 
 The console has one memory for everything, so the textures' budget there is less a size than a wait ([`evict_slide.h`](../../../gpu/vk/evict_slide.h)):
 a texture nothing uses goes after 2 seconds with only the reserve (`HOS_PS5_TEX_RESERVE_MB`) free, and after 10 with 512 MB more.
+From 1.44 GB free on it stays 5 seconds longer, less down to 1.25, if the memory is not falling (v1.5.1, `RX_VK_EVICT_CALM_PRESENTS`): of 31,000 let go in eight minutes of rides and warps,
+7,500 were back within 5 seconds. With it, on a like route, 600 of 10,800 were, and some 130 MB more are held.
+
+What the game gives back comes back in 64 KB units, which are kept for its next commits: 256 MB of them at most, 64 with less than 1 GB free ([`win32_ps5.c`](../../../host/ps5/win32_ps5.c)
+`kept_trim`). The rest goes to the console in aligned runs of 1 to 4 MB, because the driver takes nothing under 2. After many warps there are hardly any such runs left: 450 to 530 MB were kept
+through the second half of a run of twenty minutes, its tightest moments included. The runtime's own heap has a use for short runs, and took 650 MB from the console in that time. So up to 96 MB of them are on
+the list its next segments are made of (v2.0.0, `kept_to_pieces`, `HOS_PS5_KEPT_PIECES_MB`), and more as it takes them. `direct_room_now` counts none of that as free: a texture can't have it.
+
+The render targets' memory is in blocks by size for the same reason: a small one that stays keeps the whole block it lies in. Up to 8 MB apart from the large (`RX_VK_TARGET_SPLIT_MB`), and up to 1 MB
+apart from those, in blocks of 4 MB (v2.0.0, `RX_VK_TARGET_TINY_KB`): the small ones' blocks had held 224 to 288 MB for 51 to 150 MB of images. A test build says who holds the heap and the
+graphics chip's buffers ([`heap_who.h`](../../../gpu/vk/heap_who.h)).
+
+Its first look, 22 minutes into a session, found three things of the driver's ([`0008-kept-once.patch`](../../../ps5/mesa-patches/0008-kept-once.patch)). The pipeline cache's file, 270 MB, was in memory
+whole, and the session had asked for 75 MB of it: its entries stay in the file now, each read when a pipeline asks for it ([`pcache_entries.h`](../../../gpu/vk/pcache_entries.h), `RX_VK_PCACHE_ENTRIES`), with
+a mark of its bytes, so that one that is not what it was is a miss and not a wrong shader (v2.0.0's second test still held all of it: the console gives no second descriptor of an open file, so the file is opened
+again). Every shader's code was there twice, the graphics chip's and a copy for the day a cache is written: 142 MB. And
+a stream of commands kept the largest buffer it ever had: 115 MB in all.
+
+**The Christmas event** (`christmas_event`; [`vk_festive.cpp`](../../../gpu/vk/vk_festive.cpp), [`ps5/christmas`](../../../ps5/christmas/README.md)) is drawn over the picture the
+gameplay upscale wrote and before the game's HUD (`finish_upscale_picture`), so the network never sees snow that has no motion of the game's. The scene is found as the temporal
+upscalers find it, by a draw into the scene's colour with a camera block of its size, but only those few words are read on the CPU: the shaders read the camera itself where the game
+has it. Everything that stands in a map comes from one buffer made of the pack; the snow is a function of the time, the flake's number and the eye's place, wrapped into a box round the
+camera, so nothing is kept from frame to frame. It goes into a layer of twice the picture's size (at most 5120 x 2880), hidden by the scene's depth in the fragment shader with the
+jitter taken into account, and one dispatch lays it over the picture and measures the picture's brightness, which the next frame's props are lit by. The layer and the pack's buffers
+take some 135 MB while it is on, and are given back ten seconds after it is off. `tests/test_festive.py` checks the pack and what it goes by.
+
+Its snow on the ground ([`vk_snow.cpp`](../../../gpu/vk/vk_snow.cpp), [`draw_snow.h`](../../../gpu/vk/draw_snow.h)) is PC Longshot's coat: a lit program's fragment stage with its base colour,
+roughness, normal and ambient turned to the snow's where the surface faces the sky ([`coat_spirv.h`](../../../gpu/vk/coat_spirv.h)), so the snow takes the scene's own sun, shadows and lamps. The PC
+makes a variant of the program; here it is one more pipeline of the draw's own entry, with the same state and descriptors and one set more, so the draws in a row stay in their row. Two
+workers make them while the game draws with its own, and the driver's cache keeps them. The set has the camera's block, made on the graphics chip from the game's own one at the frame's
+first such draw (`snow_block.comp`), a small noise, and the shelter map: what is over each square metre of the 128 around the camera, and the water
+([`snow_shelter.h`](../../../gpu/vk/snow_shelter.h)). The game's own collision says so: its physics' thread looks straight down at some places after each step, for at most 150 us
+([`oot_snow.c`](../../../game/oot_snow.c), the hooks `physics.stepped` and `physics.steppedOther`, off until the event is on). `tests/test_snow.py` runs the map, the patch and the rest that needs no
+console.
 
 The 2.5 to 3 GB that are free in play are not to spare: a warp takes 1 to 2 GB of them within two seconds. v0.8.96 kept unused textures for minutes
 in that room, and each warp then ran short: the governor (`RX_VK_TEX_GOV`) had the new area's textures made at 128 texels, and at their own size

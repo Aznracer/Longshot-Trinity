@@ -17,6 +17,7 @@
 #include <mutex>
 #include <vector>
 #include <condition_variable>
+#include "sweep_part.h"   // (Longshot Trinity v2.0.0: the captures' old page copies let go a few at a time)
 #include "console_order.h"
 #include "vk_menu.h"
 #include <deque>
@@ -4075,16 +4076,12 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     if (!c->pages.empty() && tex_capture_on()) {   // (the texture storage it took: the shadow, as of this submit)
         std::lock_guard sk(shadow_mu);
         shadow_seq++;
-        // (the copies of pages no capture took in the last 256 submits go, over 32 MB of them, every 256 captures: such a page is what guest
-        // memory holds (a write drops its copy), and the cap's sweep below came only at 256 MB)
-        if (shadow_seq % 256 == 0 && shadow_n.load(std::memory_order_relaxed) > 8192)
-            for (auto it = shadow.begin(); it != shadow.end();) {
-                if (it->second.seq + 256 >= shadow_seq) { ++it; continue; }
-                auto r = shadow_regions.find(it->first >> 9);
-                if (r != shadow_regions.end() && --r->second == 0) shadow_regions.erase(r);
-                it = shadow.erase(it);
-                shadow_n--;
-            }
+        // (the copies of pages no capture took in the last 256 submits go, over 32 MB of them, a few a capture: such a page is what guest memory holds (a write drops its copy), and the
+        // cap's sweep below came only at 256 MB. All of them every 256 captures stopped a frame for up to 100 ms: sweep_part.h)
+        if (shadow_n.load(std::memory_order_relaxed) > 8192) {
+            static SweepPart sweep;
+            sweep.run(shadow, 512, 40, [](const ShadowPage& p) { return p.seq + 256 < shadow_seq; }, [](uint32_t page) { shadow_erase(page); });
+        }
         if (!tex_merged.empty()) {
             // (every page written since the last capture: its old copy is stale; the ones copied now replace it)
             // (longshot: those copied now are overwritten in place below, their buffers kept: erasing every written page and

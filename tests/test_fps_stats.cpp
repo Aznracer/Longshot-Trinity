@@ -34,6 +34,8 @@ int main() {
         const uint64_t gb = 1ull << 30;
         fs::vram_line(b, sizeof b, 5 * gb + gb / 5, 8 * gb, true);
         CHECK("VRAM of the budget", !std::strcmp(b, "5.2 of 8.0 GB"));
+        CHECK("the console's memory", !fs::shared_memory_line(b, sizeof b, 3 * gb + gb / 5, gb + gb * 2 / 5) && !std::strcmp(b, "3.2 GB, 1.4 free"));
+        CHECK("the console's memory, short", fs::shared_memory_line(b, sizeof b, 4 * gb, 400ull << 20) && !std::strcmp(b, "4.0 GB, 0.4 free"));
         fs::vram_line(b, sizeof b, 5 * gb + gb / 5, 0, false);
         CHECK("VRAM without a budget", !std::strcmp(b, "5.2 GB"));
         fs::textures_line(b, sizeof b, 1843, 2 * gb + gb / 10);

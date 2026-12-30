@@ -34,6 +34,16 @@ MENU_MODULE(controller_speaker) {
                       "running DS5Dongle (awalol).",
               .kind = menu::Kind::Page,
               .opens = "controller_speaker"}, menu::after("audio_output"));
+#ifdef __PROSPERO__   // (Longshot Trinity v2.0.0: the console's port for the controller's speaker, host/ps5/hos_sdl_ps5.c)
+    menu::page("controller_speaker")
+        .row({.key = "controller_sounds",
+              .label = "Controller sounds",
+              .help = "Plays Navi, pick-ups, the ocarina and other sounds on the controller's speaker. Which ones, and how loud, is below. Over Remote Play they stay with the rest of the game's sound.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.controller_sounds,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::order(5));
+#endif
     menu::page("controller_speaker")
         .row({.key = "pad_speaker_volume",
               .label = "Speaker volume",

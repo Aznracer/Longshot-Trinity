@@ -14,7 +14,11 @@ VK = ROOT / "gpu" / "vk"
 BROKEN = {
     "a changed page's copy left as it was": ("if (!e.left && !h.changed(e.gpu, e.n, e.gen)) break;\n                tmp_.resize((size_t)e.n);   //", "break;\n                tmp_.resize((size_t)e.n);   //"),
     "the stream's updates forgotten": ("if (e.kind == kOverlay) h.updates(e.gpu, tmp_.data(), e.n, e.first, e.lim);", ""),
-    "a write seen by a read before it": ("if (w.at >= upto) return;", ""),
+    "a write seen by a read before it": ("            if (writes_[(size_t)i].at >= upto) return;\n", ""),
+    "the writes over a read in another order": ("std::sort(hits_.begin(), hits_.end());", "std::sort(hits_.rbegin(), hits_.rend());"),
+    "a long write no short read sees": ("hits_.assign(wide_.begin(), wide_.end());", "hits_.clear();"),
+    "a read over two lines that looks at one": ("for (uint64_t line = a; line <= b; line++)\n            for", "for (uint64_t line = a; line <= a; line++)\n            for"),
+    "lines kept from the frame before": ("for (const Node& k : nodes_) heads_[slot(k.line)] = -1;\n        nodes_.clear(), wide_.clear();", "wide_.clear();"),
     "a write not seen by the reads after it": ("if (gpu < w_hi_ && w_lo_ < gpu + n) over(gpu, bytes, n, at_.size());", ""),
     "writes dropped": ("case kWrite: h.write(e.gpu, bytes_.data() + e.bytes, e.n), r.writes++; break;", "case kWrite: r.writes++; break;"),
     "a changed word not told": ("(size_t)e.n)) r.changed++, h.wrong(", "(size_t)e.n)) h.wrong("),
@@ -29,11 +33,15 @@ BROKEN = {
     "pointers taken by their bytes": ("same &= was == is || h.region(was) == h.region(is);", "same &= was == is;"),
     "pointers into another pool let by": ("same &= was == is || h.region(was) == h.region(is);", "same &= true;"),
     "a frame begun with a submission missing": ("now_ == expect_ && frame_ >= rest_until_", "frame_ >= rest_until_"),
-    "no rest": ("rest_until_ = frame_ + kRest", "rest_until_ = 0"),
+    "no rest at a tail": ("weight_ = 0, rest_until_ = now + rest,", "weight_ = 0, rest_until_ = now,"),
+    "a tail's rest that no signal clears": ("else rest_ = kRestNs;", "else (void)0;"),
+    "a tail's wait for nothing never forgotten": ("if (weight_ > 0) weight_--;", "if (weight_ > 0) (void)0;"),
+    "no rest": ("rest_until_ = frame_ + kRest, wrong_", "rest_until_ = 0, wrong_"),
 }
 LOOP_BROKEN = {
     "parts go out before the signal": ("    rec_parts = kMaxParts - 1;   // (no part ends", "    // (no part ends"),
     "the stream's reset undone by the signal": ("!ours || (met && v == early.want)", "!ours || met"),
+    "a tail that waits for ever": ("if (!other && left > 0) {", "if (true) {"),
     "a present before the signal lost": ("early.after.push_back(std::move(j)); continue;", "continue;"),
     "more of the frame forgotten": ("            q.later.push_back({std::move(j.handles), j.value});\n            burst_value", "            burst_value"),
 }

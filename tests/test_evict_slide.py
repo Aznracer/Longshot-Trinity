@@ -41,6 +41,8 @@ int main() {
     CHECK(keep_presents(1780 * MB, lo, hi, 2048 * MB, 2560 * MB, 60, 300, 300, 3600, false) == 300);   // (RX_VK_EVICT_MID_PRESENTS=300: as before)
     CHECK(keep_presents(2304 * MB, lo, hi, 2048 * MB, 2560 * MB, 60, 300, 300, 3600, false) == longer(2304 * MB));
     CHECK(keep_presents(3000 * MB, lo, 3200 * MB, 2048 * MB, 2560 * MB, 60, 300, 900, 3600, false) <= 300);   // (RX_VK_EVICT_KEEP_ROOM_MB over it all)
+    CHECK(!calm_more(1280 * MB, false, 150) && !calm_more(500 * MB, false, 150) && calm_more(1376 * MB, false, 150) == 75 && calm_more(1472 * MB, false, 150) == 150 && calm_more(9000 * MB, false, 150) == 150);
+    CHECK(!calm_more(9000 * MB, true, 150) && !calm_more(9000 * MB, false, 0));   // (while memory is taken fast: none; RX_VK_EVICT_CALM_PRESENTS=0)
     CHECK(scaled(300, rate_scale(60)) == 600 && scaled(300, rate_scale(20)) == 300 && scaled(300, rate_scale(500)) == 1200);
     CHECK(cap_full(64, 0, 64, 64 * MB) && cap_full(1, 64 * MB, 64, 64 * MB) && !cap_full(63, 63 * MB, 64, 64 * MB));
     Rate r;
@@ -58,7 +60,7 @@ def main():
     ap.add_argument("--cxx", default="g++")
     a = ap.parse_args()
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
-    assert "evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, mid_top, far_top, falling)," in tex, "the wait is not asked of evict_slide.h"
+    assert "evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, mid_top, far_top, falling) +\n" in tex and "evict_slide::calm_more(room, falling, calm)," in tex, "the wait is not asked of evict_slide.h"
     with tempfile.TemporaryDirectory() as d:
         c = Path(d) / "t.cpp"
         c.write_text(TEST, encoding="utf-8")

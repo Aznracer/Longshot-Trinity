@@ -1,0 +1,35 @@
+#version 460
+// (Longshot Trinity) The lying snow's block (gpu/vk/vk_snow.cpp; coat_spirv.h Block), made from a scene's camera where the game has it: Longshot PC's coat_view.h
+// block_of, on the GPU, so that nothing waits for the game's words of it. One for each step a pipeline of the snow's comes in over. tests/snow_block_test.cpp
+// holds the two against each other.
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer Camera { float c[76]; };   // (the view at 0, the projection at 0x70, both rows; the picture's size at 0x120)
+layout(std430, set = 0, binding = 1) readonly buffer Asked {
+    vec4 size;     // the target's, how much lies (0 to 1), the shelter map's side in metres
+    vec4 corner;   // the map's: x, its base height, z
+    vec4 colour;   // linear
+};
+layout(std430, set = 0, binding = 2) writeonly buffer Blocks { vec4 blocks[]; };
+const int kFades = 8, kStride = 16;   // (coat_view.h kFades; a block's place, in vec4)
+
+void main() {
+    const vec4 view[3] = vec4[3](vec4(c[0], c[1], c[2], c[3]), vec4(c[4], c[5], c[6], c[7]), vec4(c[8], c[9], c[10], c[11]));
+    const vec4 p0 = vec4(c[28], c[29], c[30], c[31]), p1 = vec4(c[32], c[33], c[34], c[35]), p3 = vec4(c[40], c[41], c[42], c[43]);
+    const bool good = c[72] == size.x && c[73] == size.y && p3 == vec4(0.0, 0.0, -1.0, 0.0) && p0.x != 0.0 && p1.y != 0.0;
+    // (v along the view: view space (x, y, -v), x = v (ndc.x + P02) / P00 and y so; ndc = 2 x / width - 1, 1 - 2 y / height)
+    const float ax = 2.0 / (size.x * p0.x), ay = -2.0 / (size.y * p1.y);
+    const float x0 = (p0.z - 1.0) / p0.x, y0 = (p1.z + 1.0) / p1.y;
+    const vec3 r = view[0].xyz, u = view[1].xyz, back = view[2].xyz;
+    const vec4 across = vec4(r * ax, size.w > 0.0 ? 1.0 / size.w : 0.0), down = vec4(u * ay, 0.0);
+    const vec3 first = r * x0 + u * y0 - back;
+    const vec4 eye = vec4(-(r * view[0].w + u * view[1].w + back * view[2].w) - corner.xyz, 0.0);
+    const vec4 lies = vec4(colour.rgb, dot(colour.rgb, vec3(0.2126, 0.7152, 0.0722)));
+    for (int i = 0; i < kFades; i++) {
+        const int at = i * kStride;
+        blocks[at] = good ? across : vec4(0.0);
+        blocks[at + 1] = good ? down : vec4(0.0);
+        blocks[at + 2] = good ? vec4(first, size.z * float(i + 1) / float(kFades)) : vec4(0.0);   // (no camera of this picture's: none lies)
+        blocks[at + 3] = good ? eye : vec4(0.0);
+        blocks[at + 4] = good ? lies : vec4(0.0);
+    }
+}

@@ -1,4 +1,4 @@
-"""RX_VK_UBO_SSBO_FAST (gpu/vk/ubo_ssbo_fast.h): inline active-UB envelope, grass_reach guard, and O(1) 64x2-way ReadSpanTable.
+"""RX_VK_UBO_SSBO_FAST (gpu/vk/ubo_ssbo_fast.h): inline active-UB envelope and O(1) 64x2-way ReadSpanTable.
 
 Compiles gpu/vk/ubo_ssbo_fast.h verbatim against stub Vulkan/BufferRef types, checks ReadSpanTable
 O(1) bucket indexing, 2-way MRU promotion/eviction, cross-1MB-boundary spans, stamp invalidation,
@@ -599,8 +599,6 @@ def check_source_wiring():
     if "ubo_ssbo_fast_begin_recording();" not in begin_fn:
         raise SystemExit("FAIL: draw_begin_recording missing ubo_ssbo_fast_begin_recording()")
     ur_fn = block(draw, "VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {")
-    if ur_fn.index("rec_grass_reach != 1.0f") > ur_fn.index("grass_words("):
-        raise SystemExit("FAIL: uniform_range calls grass_words before rec_grass_reach != 1.0f guard")
     if ur_fn.index("ub_active_may_overlap(") > ur_fn.rindex("ub_overlay("):
         raise SystemExit("FAIL: uniform_range calls main ub_overlay before ub_active_may_overlap")
     if "fast_read_bind(u.addr, n)" not in ur_fn:

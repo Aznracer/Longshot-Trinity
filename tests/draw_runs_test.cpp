@@ -75,7 +75,8 @@ struct NvnState {
 struct BufferRef { VkBuffer buffer = 0; uint64_t offset = 0, size = 0, address = 0; explicit operator bool() const { return buffer != 0; } };
 struct Stage { int nvn_stage = 0; int vk_stage = 0; Shader::Info info; };
 struct Program { uint64_t key = 0, variant = 0; bool push = true, fallback = false, fallback_task = false, compute = false, uses_push = false; std::vector<Stage> stages; VkPipelineLayout layout = 0; uint32_t push_stages = 0; };
-struct PipeEntry { std::atomic<bool> ready{true}; std::atomic<VkPipeline> pipeline{0}; std::atomic<uint32_t> area{0}; };
+struct SnowPipe { VkPipeline pipeline = 0; VkPipelineLayout layout = 0; uint64_t since = 0; };   // (Longshot Trinity, draw_snow.h: the same with the snow in it)
+struct PipeEntry { std::atomic<bool> ready{true}; std::atomic<VkPipeline> pipeline{0}; std::atomic<uint32_t> area{0}; std::unique_ptr<SnowPipe> snow; };
 struct Texture { uint32_t id = 0, levels = 2; bool gpu_written = false; int format = 0; VkImageLayout layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL; bool twin = false, scene = false; uint32_t touched = 0; };
 Texture depth_a, depth_b, colour_a, colour_b;   // (what is drawn into, and read)
 struct DrawArgs { int prim = 0; bool indexed = false; int itype = 1, count = 3, first = 0, base_vertex = 0, base_instance = 0, instances = 1; uint64_t ibuf = 0, indirect = 0; bool mesh = false; VkQueryPool occ_pool = 0; uint32_t occ_query = 0; };
@@ -90,7 +91,7 @@ struct LastVb { VkBuffer b[16]; VkDeviceSize o[16], z[16], s[16]; };
 struct DynState { uint32_t v[40]; };
 struct IndexBind { uint64_t buffer = 0, offset = 0; uint32_t type = 0; bool on = false; };
 constexpr size_t kPushSize = 64;
-struct CmdBound { VkPipeline pipeline = 0; LastVb vb{}; bool vb_valid = false; struct { bool on = false; } vertex_set; IndexBind ib; DynState dyn{}; bool dyn_valid = false; struct { bool valid = false; } desc; VkPipelineLayout push_layout = 0; uint32_t push_stages = 0; uint8_t push_data[kPushSize]{}; bool push_valid = false; } bound_; CmdBound& bound() { return bound_; }
+struct CmdBound { VkPipeline pipeline = 0; LastVb vb{}; bool vb_valid = false; struct { bool on = false; } vertex_set; IndexBind ib; DynState dyn{}; bool dyn_valid = false; struct { bool valid = false; } desc; VkPipelineLayout push_layout = 0; uint32_t push_stages = 0; uint8_t push_data[kPushSize]{}; bool push_valid = false; VkDescriptorSet snow_set = 0; VkPipelineLayout snow_layout = 0; int snow_slot = -1; } bound_; CmdBound& bound() { return bound_; }
 struct Pushed { VkCommandBuffer cmd = 0; VkPipelineLayout layout = 0; size_t n = 0; size_t packed_n = 0, packed_writes = 0; alignas(32) uint8_t packed[4096]; VkCommandBuffer set_cmd = 0; VkPipelineLayout set_layout = 0; };
 std::array<Pushed, 2> pushed_; std::array<Pushed, 2>& pushed() { return pushed_; }
 struct DescTemplate { VkDescriptorUpdateTemplate push_tpl[2]{}, set_tpl = 0; size_t data_bytes = 0; };
@@ -143,7 +144,6 @@ uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uin
     const uint32_t w = memory_word(u.addr + off / 16);
     return off % 16 == 0 ? (w & 0xffffff0) : off % 16 == 4 ? 1 + (w & 3) : off % 16 == 8 ? (w % 5 ? 0x100 + (w & 0xf0) : 0) : (w >> 5 & 1);
 }
-uint64_t ub_prog_key = 0;
 VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
     if (index == 0 || index == 2) return {cur->stream, (index == 2 ? s.tex_gen : s.ssbo_gen)[st.nvn_stage] * 256 + index, 256};
     if (index == 1) return {cur->stream, w_recording * 64, 64};
@@ -151,7 +151,6 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     if (!u.addr) return {0, 0, VK_WHOLE_SIZE};
     uint64_t reach = 0;
     if (st.info.uses_global_memory) for (const auto& d : st.info.storage_buffers_descriptors) if (d.cbuf_index == index) reach = std::max<uint64_t>(reach, d.cbuf_offset + d.count * 16);
-    CHECK(ub_prog_key);
     const BufferRef b = fast_read_bind(u.addr, std::max<uint64_t>(reach, 64) + u.size % 3);
     return {b.buffer, b.offset, std::max<uint64_t>(reach, 64) + u.size % 3};
 }
@@ -279,9 +278,28 @@ PipeEntry* graphics_pipeline(Program& p, const NvnState& s, const Targets& at, V
     std::string k((const char*)&p.key, 8);
     k.append((const char*)&at.rt_serial, 8), k.append((const char*)s.blend, sizeof s.blend), k.append((const char*)s.vstream, sizeof s.vstream), k.append((const char*)&s.ds, sizeof s.ds);
     PipeEntry& e = pipes[k];
-    if (!e.pipeline) e.pipeline = 0x5000 + pipes.size();
+    if (!e.pipeline) {
+        e.pipeline = 0x5000 + pipes.size();
+        if (pipes.size() % 4) e.snow = std::make_unique<SnowPipe>(SnowPipe{e.pipeline + 0x100000, 0x100000 + e.pipeline});
+    }
     return &e;
 }
+// (the event's snow: on for some recordings; of the programs, some take none and others' pipelines come only at a later recording. A camera has a block once the whole way made one, for the recording)
+bool w_snow = false;
+std::mt19937_64 snow_rng{20261229};   // (its own: the draws are the ones they were without it)
+int64_t w_snowed = 0, w_bare = 0, w_short = 0;
+std::vector<uint64_t> w_cameras;
+namespace snow {
+constexpr int kSteps = 8;
+bool wanted() { return w_snow; }
+int slot_of(uint64_t addr, uint32_t, uint32_t) { for (size_t i = 0; i < w_cameras.size(); i++) if (w_cameras[i] == addr) return (int)i; return -1; }
+VkDescriptorSet set_of(int slot, int step) { return 0xA00000 + (VkDescriptorSet)slot * 8 + (VkDescriptorSet)step; }
+}
+constexpr uint64_t kSnowFrames = 8;
+uint64_t texture_frame_no() { return 1; }
+uint32_t snow_binds = 0;
+const nvn_p_bind_buf& snow_camera(const NvnState& s, const Program&) { return s.ubo[0][0]; }
+SnowPipe* snow_pipe(PipeEntry& e, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology) { return p.key % 3 && at.n ? e.snow.get() : nullptr; }
 enum class ProgramKind { Graphics };
 uint32_t target_write_mask(const Program&, const NvnState& s, int i) { return s.chmask.mask >> 4 * i & 15; }
 bool depth_writes_enabled(const NvnState& s, const Targets& at) { return at.depth && s.ds.v[0]; }
@@ -299,7 +317,9 @@ std::vector<Texture*>& gfx_depth_sampled() { static std::vector<Texture*> v; ret
 uint64_t w_prog_gen = 1; uint64_t state_prog_vattr_gen(const NvnState&) { return w_prog_gen; }
 std::map<const Program*, DescTemplate> templates; const DescTemplate* desc_template_for(const Program& p) { return &templates[&p]; }
 // ---- the command buffer, as the GPU has it ----
-struct Hw { VkPipeline pipeline = 0; std::vector<uint8_t> desc; LastVb vb{}; uint64_t ib = 0, ib_offset = 0; uint32_t ib_type = 0; DynState dyn{}; VkPipelineLayout constants = 0; } hw;
+struct Hw { VkPipeline pipeline = 0; std::vector<uint8_t> desc; LastVb vb{}; uint64_t ib = 0, ib_offset = 0; uint32_t ib_type = 0; DynState dyn{}; VkPipelineLayout constants = 0; uint64_t snow = 0; } hw;   // (snow: the camera whose block is bound at set 1)
+void vkCmdBindDescriptorSets(VkCommandBuffer, int, VkPipelineLayout, uint32_t first, uint32_t n, const VkDescriptorSet* set, uint32_t, const uint32_t*) { CHECK(first == 1 && n == 1); hw.snow = w_cameras[(size_t)(*set - 0xA00000) / 8]; }
+#include "snow_bind.inc"
 uint16_t pass_written = 0, pass_read = 0, pass_alone = 0, draw_writes = 0, draw_reads = 0; std::vector<Slot*> draw_textures;   // (the open pass's targets, as its draws had them; this draw's)
 std::optional<Hw> want; int64_t issued = 0; uint32_t w_first = 0;
 Targets draw_at; bool w_whole = false;   // (what this draw is to draw into; the whole way is on, or a clear)
@@ -321,7 +341,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
     pass_resume_drop(), st_passes++;
 }
 void push_packed_send(VkCommandBuffer, VkDescriptorUpdateTemplate t, Pushed& p) { CHECK(t == templates.begin()->second.push_tpl[0] || t); hw.desc.assign(p.packed, p.packed + p.packed_n); }
-void vkCmdBindPipeline(VkCommandBuffer, int, VkPipeline p) { hw.pipeline = p; }
+void vkCmdBindPipeline(VkCommandBuffer, int, VkPipeline p) { if (hw.pipeline != p) hw.snow = 0; hw.pipeline = p; }   // (another layout's sets: what lay at set 1 is not to be counted on)
 void vkCmdBindVertexBuffers2(VkCommandBuffer, uint32_t f, uint32_t n, const VkBuffer* b, const VkDeviceSize* o, const VkDeviceSize* z, const VkDeviceSize* s) { for (uint32_t i = 0; i < n; i++) hw.vb.b[f + i] = b[i], hw.vb.o[f + i] = o[i], hw.vb.z[f + i] = z[i], hw.vb.s[f + i] = s[i]; }
 DynState dyn_of(const NvnState& s, const Targets& at) { DynState d{}; memcpy(d.v, s.viewport[0], 16), memcpy(d.v + 4, s.scissor, 16), memcpy(d.v + 8, &s.poly, 16), memcpy(d.v + 12, &s.ds, 16), memcpy(d.v + 16, s.poly_offset, 12), d.v[20] = s.color.blend_en & ((1u << at.n) - 1) | s.color.logic_op << 8, d.v[21] = s.chmask.mask & ((1u << 4 * at.n) - 1), d.v[22] = at.n ? s.blend[0].v[0] : 0, d.v[23] = at.n ? s.blend[0].v[1] : 0, d.v[30] = (uint32_t)at.rt_serial, d.v[31] = s.raster_discard; return d; }
 void dynamic_state_of_draw(VkCommandBuffer, const NvnState& s, const Targets& at, VkPrimitiveTopology, bool, const Program&) { hw.dyn = bound().dyn = dyn_of(s, at), bound().dyn_valid = true; }
@@ -332,7 +352,11 @@ void issue(uint32_t first) {
         printf("%s: into its targets %d, passes %lld for %lld, depth held %d for %d, reads %x, writes %x\n", w_whole ? "the whole way" : "the short way", (int)pass_is(pass_, draw_at), (long long)st_passes, (long long)want_passes,
                (int)pass_.depth_layout, (int)want_layout, (unsigned)draw_reads, (unsigned)draw_writes);
     CHECK(pass_is(pass_, draw_at) && st_passes == want_passes && pass_.depth_layout == want_layout && pass_.first_prog);
+    // (draws in a row whose first had no camera to make a block of go on without the snow: until another program is drawn)
+    if (!w_whole && want->snow && hw.pipeline == want->pipeline - 0x100000) want->pipeline = hw.pipeline, want->snow = 0, w_bare++;
     CHECK(hw.pipeline == want->pipeline);
+    CHECK(!want->snow || hw.snow == want->snow);
+    w_short += !w_whole && want->snow;
     CHECK(hw.desc.size() == want->desc.size());
     CHECK(!memcmp(hw.desc.data(), want->desc.data(), hw.desc.size()));
     CHECK(!memcmp(&hw.dyn, &want->dyn, sizeof hw.dyn));
@@ -386,9 +410,10 @@ Hw from_nothing(const DrawArgs& d, Program& p, bool& stand_in) {
     Hw h;
     stand_in = false;
     uint8_t types[8]{};
-    h.pipeline = graphics_pipeline(p, s, draw_at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, types)->pipeline;
+    PipeEntry& entry = *graphics_pipeline(p, s, draw_at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, types);
+    h.pipeline = entry.pipeline;
+    if (SnowPipe* const k = w_snow && s.ubo[0][0].addr ? snow_pipe(entry, p, s, draw_at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) : nullptr) h.pipeline = k->pipeline, h.snow = s.ubo[0][0].addr;
     h.constants = p.uses_push ? p.layout : 0;
-    ub_prog_key = 1;
     for (const Stage& st : p.stages) {
         for (const auto& c : st.info.constant_buffer_descriptors) for (uint32_t k = 0; k < c.count; k++) { const auto b = uniform_range(s, st, c.index + k); put(h.desc, &b, 24); }
         for (const auto& c : st.info.storage_buffers_descriptors) {
@@ -421,7 +446,6 @@ Hw from_nothing(const DrawArgs& d, Program& p, bool& stand_in) {
             put(h.desc, &i, 24);
         }
     }
-    ub_prog_key = 0;
     for (int b = 0; b < 16; b++) {
         h.vb.b[b] = zero_buffer, h.vb.o[b] = 0, h.vb.z[b] = 65536, h.vb.s[b] = 0;
         if (b == 15 || !s.vbuf[b].address) continue;
@@ -567,7 +591,14 @@ void draw(const DrawArgs& d) {
     if (!ps.first_prog) ps.first_prog = p.key;
     ps.sampled_targets |= draw_reads, ps.sampled_alone |= draw_reads & ~draw_writes, ps.written |= draw_writes, ps.prog = p.key;
     const VkPipelineLayout constants = hw.constants;
-    hw = full, hw.constants = constants;
+    const uint64_t snow_at = hw.pipeline == full.pipeline ? hw.snow : 0;
+    hw = full, hw.constants = constants, hw.snow = snow_at;
+    if (full.snow) {   // (as draw() has it: its camera's block, the pipeline, and the set where it is not bound)
+        PipeEntry& entry = *graphics_pipeline(p, s, draw_at, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, nullptr);
+        if (snow::slot_of(full.snow, 64, 64) < 0) w_cameras.push_back(full.snow);
+        if (bound().pipeline != full.pipeline) bound().snow_layout = 0;
+        snow_bind(cmd, *entry.snow, snow::slot_of(full.snow, 64, 64)), w_snowed++;
+    }
     push_constants(cmd, p, nullptr);
     CmdBound& cb = bound();
     cb.pipeline = full.pipeline, cb.vb = full.vb, cb.vb_valid = true, cb.dyn = full.dyn, cb.dyn_valid = true, cb.ib = {full.ib, 0, full.ib_type, d.indexed}, cb.desc.valid = true;
@@ -632,7 +663,8 @@ void change(bool often) {
     case 28: { CmdBound& b = bound(); switch (under(3)) { case 0: b.pipeline = 0, hw.pipeline = 1; break; case 1: b.vb_valid = false, hw.vb.b[0] = 1; break; default: b.dyn_valid = false, hw.dyn.v[0] = ~0u; } break; }   // (a clear of the renderer's own)
     case 29: pushed()[0].cmd = 0, pushed()[0].set_cmd = 0, hw.desc.clear(); break;
     case 30: g_co_tail = !g_co_tail && under(2); break;
-    case 31: cmd++, end_pass(cmd), work_epoch++, bound() = {}, pushed()[0].cmd = 0, pushed()[0].set_cmd = 0, hw = {}, w_recording++, draw_runs_begin_recording(); break;
+    case 31: cmd++, end_pass(cmd), work_epoch++, bound() = {}, pushed()[0].cmd = 0, pushed()[0].set_cmd = 0, hw = {}, w_recording++, draw_runs_begin_recording(), w_snow = snow_rng() % 3 != 0, w_cameras.clear();
+               for (auto& [k, e] : pipes) if (!e.snow && snow_rng() % 2) e.snow = std::make_unique<SnowPipe>(SnowPipe{e.pipeline + 0x100000, 0x100000 + e.pipeline}); break;
     case 35: { Slot& t = slots[40 + under(8)]; if (under(2)) { if (t.depth) { if (under(4)) t.tex->layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; t.tex->twin = under(4) == 0, end_pass(cmd), work_epoch++; } } else t.version++, w_reg++; break; }   // (a shadow map drawn again, or made anew; its twin waits whatever it lies in)
     case 32: s.raster_discard = !s.raster_discard; break;
     case 33: s.ubo[0][3] = s.ubo[0][0]; break;
@@ -845,6 +877,8 @@ int main(int, char**) {
     printf("  after mistakes: a kind off %lld times, a program %lld, one still on %lld\n", (long long)kinds_off, (long long)shapes_off, (long long)shapes_on);
     CHECK(kinds_off > 10 && shapes_off > 10 && shapes_on > 10);
     a_long_walk();
+    printf("  with the event's snow: %lld draws the whole way, %lld the short way, %lld without it for the first of them\n", (long long)w_snowed, (long long)w_short, (long long)w_bare);
+    CHECK(w_snowed > 1000 && w_short > 1000 && w_bare * 5 < w_short);
     CHECK(issued == st_draws && w_scene > 0 && w_follows > 0);
     puts("OK");
 }

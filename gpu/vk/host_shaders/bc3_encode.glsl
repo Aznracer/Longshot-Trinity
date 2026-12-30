@@ -34,6 +34,18 @@ uint fit_indices(uint c0, uint c1) {
     return idx;
 }
 
+// (Longshot Trinity) The summed squared error of the texels against the four colours their indices name
+float color_error(uint c0, uint c1, uint idx) {
+    const vec3 e0 = expand565(c0), third = (expand565(c1) - e0) * (1.0 / 3.0);
+    float err = 0.0;
+    for (uint i = 0u; i < 16u; i++) {
+        const uint code = (idx >> (2u * i)) & 3u;
+        const vec3 d = rgb_of(px[i]) - e0 - third * (code == 0u ? 0.0 : code == 1u ? 3.0 : float(code) - 1.0);
+        err += dot(d, d);
+    }
+    return err;
+}
+
 uvec2 encode_color() {
     vec3 lo = vec3(255.0), hi = vec3(0.0), mean = vec3(0.0);
     for (uint i = 0u; i < 16u; i++) {
@@ -68,6 +80,20 @@ uvec2 encode_color() {
         c0 = quant565(mean + axis * tmax);
         c1 = quant565(mean + axis * tmin);
         idx = fit_indices(c0, c1);
+    }
+    // (Longshot Trinity, after rimidalv333's encoder in Longshot Oberon and PS5_Mariachii's #71) A block with next to no contrast (a
+    // sky, a wall in the shade, a smooth normal map) fell on one 5-6-5 colour, whole steps of 8 (4 in green) from its neighbours': bands.
+    // The pair of colours whose 2/3 point is nearest its mean goes in thirds of a step. Taken where it errs less
+    if (all(lessThanEqual(hi - lo, vec3(8.0)))) {
+        const vec3 top = vec3(31.0, 63.0, 31.0), at = mean * top / 255.0, below = floor(at);
+        const vec3 thirds = floor((at - below) * 3.0 + 0.5);   // (0 to 3 thirds of a step above `below`)
+        const uvec3 a = uvec3(min(below + vec3(greaterThanEqual(thirds, vec3(2.0))), top));   // (weight 2/3)
+        const uvec3 b = uvec3(min(below + vec3(equal(thirds, vec3(1.0))) + vec3(equal(thirds, vec3(3.0))), top));   // (weight 1/3)
+        const uint n0 = a.r << 11u | a.g << 5u | a.b, n1 = b.r << 11u | b.g << 5u | b.b;
+        if (n0 != n1) {
+            const uint near = fit_indices(n0, n1);
+            if (color_error(n0, n1, near) < color_error(c0, c1, idx)) c0 = n0, c1 = n1, idx = near;
+        }
     }
     // (BC3's colour block is always the four-colour one, which needs c0 > c1: swapping the endpoints swaps codes 0 and 1, 2 and 3;
     // equal endpoints decode every code but 0 as something else, so all texels take code 0)

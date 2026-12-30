@@ -118,6 +118,34 @@ MENU_MODULE(controller) {
               .hint = hn_vibration_test,   // (its help line: the same, in words; every one, for the help's height)
               .on_activate = MENU_HOOK(menu_rumble_test),
               .verb = "Test"}, menu::before("@Controls").order(202))
+#ifdef __PROSPERO__
+        // (Longshot Trinity v2.0.0: host/ps5/platform.c haptics_wanted. Felt over Remote Play with a DualSense, December 29, 2026. Off at first: what plays none of it would have no vibration at all)
+        .row({.key = "hd_rumble_remote_play",
+              .label = "HD rumble over Remote Play",
+              .help = "On, HD rumble is sent over Remote Play too: for a DualSense, with a Remote Play app that plays its haptics. If nothing is felt with Test vibration, "
+                      "switch it off: Remote Play has plain vibration then.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.hd_rumble_remote,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::before("@Controls").order(201))
+        // (Longshot Trinity v2.0.0: host/ps5/pad_feel.h)
+        .row({.key = "adaptive_triggers",
+              .label = "Adaptive triggers",
+              .help = "R2 feels like the item Link holds on it: a bow's string, the Hookshot's catch, the Megaton Hammer's weight, a fish on the line. L2 shakes when he is hit. "
+                      "How strong is the console's own Trigger Effect Intensity.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.adaptive_triggers,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::before("@Controls").order(203))
+        .row({.key = "light_bar",
+              .label = "Light bar",
+              .help = "The controller's light. Link's tunic: green, red or blue as he is dressed. Hearts: green to red as he loses them. Both flash red when he is hit and glow "
+                      "orange at his last heart. Off: the console's own colour.",
+              .value = &opts.light_bar,
+              .lo = 0, .hi = 2,
+              .choices = {"Off", "Link's tunic", "Hearts"},
+              .preset_exempt = true}, menu::before("@Controls").order(204))
+#endif
         // (RenHDrum's HD Haptics for a DualSense it plays: host/rumble_renhdrum.c, HOS_OPT_DS_HD_HAPTICS)
         .row({.key = "dualsense_hd_haptics",
               .label = "DualSense HD Haptics",

@@ -18,7 +18,12 @@ and up counted). Checks:
   under 64 MB, and every one of the 3,000 is found again as the same object at the end;
 - HOS_SYNC_TABLE_COMPACT=0: the same churn succeeds and explicitly checks that the table grows past 2^17 slots;
 - growth: 200,000 objects alive at once still make the table grow (at least 2^19 slots, at most half of them used), and
-  each is found again as the same object.
+  each is found again as the same object;
+- sweep (HOS_SYNC_TABLE_SWEEP=1, the PS5's default; 27/12/2026): as on the PS5 after its first places, 190,000 objects alive
+  and 800,000 short-lived ones at new addresses after them, some alive for a while, some made again at their address. Without
+  the sweep the table holds over 400,000 objects and is compacted; with it at most 100,000 more than are alive (two turns of
+  the sweep and 30 s of graves), it is never compacted, an address made again each frame keeps its object but for a few times, and
+  every live one is found again as itself.
 
 python -I -B tests/test_obj_table_bounded.py [--cc COMPILER]   (the compiler as test_obj_cache_size.py picks it)
 """
@@ -90,10 +95,63 @@ static int growth(void) {
     return 0;
 }
 
+/* swept: what is asked of the run with the sweep on */
+static int sweep(int swept) {
+    enum { LIVE = 190000, PER_FRAME = 8, HELD = 4096, AGAIN = 8, FRAMES = 100000 };
+    static Obj *objs[LIVE], *held[HELD], *again[AGAIN];
+    static uint64_t held_keys[HELD];
+    for (int i = 0; i < LIVE; i++) objs[i] = obj_lookup_real(0x4000000000ull + (uint64_t)i * 0x40, K_EVENT);
+    uint64_t key = 0x3000000000ull;
+    int moved = 0;
+    const uint32_t first = obj_count;
+    uint64_t half = 0;
+    for (long f = 0; f < FRAMES; f++) {
+        if (f == FRAMES / 2) half = used;
+        for (int i = 0; i < PER_FRAME; i++, key += 0x40) {
+            Obj *o = obj_lookup_real(key, i & 1 ? K_EVENT : K_MUTEX);
+            require(o && o->key == key && o->kind, "a new object is its address's");
+            if (i) { drop(key); continue; }
+            const int h = f % HELD;   /* (one a frame lives for 4,096 frames) */
+            if (held[h]) {
+                require(obj_lookup_real(held_keys[h], K_MUTEX) == held[h], "one that lived a while is found as itself");
+                drop(held_keys[h]);
+            }
+            held[h] = o, held_keys[h] = key;
+        }
+        for (int i = 0; i < AGAIN; i++) {   /* (an object on a stack: made and finalized each frame) */
+            const uint64_t k = 0x5000000000ull + (uint64_t)i * 0x40;
+            Obj *o = obj_lookup_real(k, K_MUTEX);
+            moved += again[i] && again[i] != o;
+            again[i] = o;
+            drop(k);
+        }
+        clock_ns += 16666667;
+    }
+    for (int i = 0; i < LIVE; i++)
+        require(obj_lookup_real(0x4000000000ull + (uint64_t)i * 0x40, K_EVENT) == objs[i], "a live object is found again as itself");
+    printf("sweep %s: %u objects held for %d alive, %d compactions, %llu of %llu slots used (%llu by half time), an address made again got another object %d times in %d\n", swept ? "on" : "off",
+           obj_count, LIVE + HELD, (int)table_log_compacted, (unsigned long long)used, (unsigned long long)cap, (unsigned long long)half, moved, FRAMES * AGAIN);
+    uint64_t there = 0, live_n = 0;
+    for (uint64_t i = 0; i < cap; i++) {
+        there += table[i] != NULL, live_n += table[i] && table[i]->kind;
+        require(!table[i] || table[i]->key == table_keys[i], "each slot's key is its object's");
+        require(!table[i] || (table[i]->kind ? find_locked(table[i]->key) : find_dead_locked(table[i]->key)) == table[i], "each object in the table is found from its address");
+    }
+    require(obj_count >= first && there == used && live_n == LIVE + HELD, "the slots used are counted right, and nobody is lost");
+    if (swept) {
+        require(obj_count < LIVE + HELD + 100000, "the dead are given back");
+        require(table_log_compacted == 0 && used < LIVE + HELD + 80000 && used < half + 10000, "the table does not fill up");
+        require(moved < 200, "an address made again each frame keeps its object, but for a slot taken by another now and then");
+    } else
+        require(obj_count > 400000 || table_log_compacted > 0, "without the sweep the dead pile up");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "churn")) return churn(0);
     if (argc > 1 && !strcmp(argv[1], "churn-growth")) return churn(1);
     if (argc > 1 && !strcmp(argv[1], "growth")) return growth();
+    if (argc > 1 && !strncmp(argv[1], "sweep", 5)) return sweep(argv[1][5] == '1');
     fprintf(stderr, "usage: churn | churn-growth | growth\n");
     return 2;
 }
@@ -122,12 +180,14 @@ def main():
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
             raise SystemExit("FAIL: the fixture does not build")
-        for mode, compact in (("churn", None), ("growth", None), ("churn-growth", "0")):
+        for mode, compact in (("churn", None), ("growth", None), ("churn-growth", "0"), ("sweep0", None), ("sweep1", None), ("churn", "swept")):
             env = dict(os.environ)
             for name in ("HOS_OBJ_CACHE", "HOS_NO_OBJ_CACHE", "HOS_KEEP_DEAD_OBJECTS", "HOS_SYNC_TABLE_LOCK",
-                         "HOS_MUTEX_GUEST_ID", "HOS_SYNC_TABLE_COMPACT"):
+                         "HOS_MUTEX_GUEST_ID", "HOS_SYNC_TABLE_COMPACT", "HOS_SYNC_TABLE_SWEEP"):
                 env.pop(name, None)   # (each read by the cut code: a developer's own value would change what runs)
-            if compact:
+            if mode == "sweep1" or compact == "swept":
+                env["HOS_SYNC_TABLE_SWEEP"] = "1"
+            elif compact:
                 env["HOS_SYNC_TABLE_COMPACT"] = compact
                 print("HOS_SYNC_TABLE_COMPACT=%s (as before: the table should grow):" % compact)
             r = subprocess.run([exe, mode], capture_output=True, text=True, env=env, timeout=600)

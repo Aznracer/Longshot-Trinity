@@ -99,7 +99,7 @@ def main():
     if "PushU64(ctx, MESH_FALLBACK_" in mesh:
         raise SystemExit("a push constant byte offset is used as the push block's member index")
     # (a started meshlet's map entry is its slot, a u32 word: a bool stored there is invalid SPIR-V, which RADV rejects)
-    if "ctx.mesh_fallback_payload_member_index), index), slot);" not in task:
+    if "payload_base, index), slot);" not in task:
         raise SystemExit("a started meshlet does not write its slot, a u32 word, into the map")
     if "spv::MemoryAccessMask::Aligned, 4U" not in block(mesh, "Id LoadWord(") or \
             "spv::MemoryAccessMask::Aligned, 4U" not in block(mesh, "void StoreWord("):

@@ -7,6 +7,8 @@
     python3 trinity_run.py --log v1.4.7            only the log and its summary (the build is installed already)
     python3 trinity_run.py --install v1.4.7        installs a build made earlier, then the log
     python3 trinity_run.py --sum ~/klog_v147.txt   only the summary of a log there is
+    python3 trinity_run.py --shaders v2.0.0        makes a build's shaders on this computer (some ten minutes; the PS5 takes an hour)
+        and copies them to the console. Made already, they are only copied
     python3 trinity_run.py --fresh <patch>         builds and installs it, then plays once with the settings a new player gets: yours are
         kept on this computer and put back after the run (buttons, debug tools and autosave stay as you have them)
     python3 trinity_run.py --mine                  puts your own settings back, had such a run ended early
@@ -184,6 +186,65 @@ def install(out):
     print("Installed (%d MB)" % (os.path.getsize(path) >> 20))
 
 
+SHADERS = ("cache", "radv-shader-cache")
+
+
+def source_folder():
+    """The source the last build was made from (ls_build.py's), or None"""
+    there = [d for d in (os.path.join(HOME, "LongshotPlus_src_local"), os.path.join(HOME, "Desktop", "LongshotPlus_src"))
+             if os.path.isfile(os.path.join(d, "ps5", "prep", "prepare_shaders.py"))]
+    return max(there, key=lambda d: os.path.getmtime(os.path.join(d, ".git", "HEAD")) if os.path.exists(os.path.join(d, ".git", "HEAD")) else 0) if there else None
+
+
+def shaders_made(title):
+    """Whether the title folder has its shaders, made after it was"""
+    made = os.path.join(title, "cache", "longshot_programs.zst.idx")
+    return (all(os.path.isdir(os.path.join(title, d)) for d in SHADERS) and os.path.isfile(made) and
+            os.path.getmtime(made) >= os.path.getmtime(os.path.join(title, "longshot_shaders.bin")))
+
+
+OWN_LIST = os.path.join("cache", "longshot_pipeline_states.bin")
+
+
+def own_list(title):
+    """The pipelines play on the console met beyond the shipped lists: its own list goes into the preparation, so that they are made here too. Without it (the
+    console off, or none yet) all that the build ships is made"""
+    r = subprocess.run(["/usr/bin/curl", "-sS", "--connect-timeout", "5", "ftp://%s:2121%s%s" % (PS5, FOLDER, OWN_LIST)], capture_output=True)
+    if r.returncode or not r.stdout.startswith(b"HKSTATE"):
+        print("(the console's own list of pipelines was not there to be read: what the build ships is made)")
+        return
+    os.makedirs(os.path.join(title, "cache"), exist_ok=True)
+    with open(os.path.join(title, OWN_LIST), "wb") as f:
+        f.write(r.stdout)
+    print("The console's own list of pipelines goes in too (%d KB)" % (len(r.stdout) >> 10))
+
+
+def shaders(version):
+    """A build's shaders and pipelines: made here (ps5/prep), then copied to the console"""
+    title = os.path.dirname(eboot(os.path.join(HOME, "Desktop", "Trinity-" + short(version))))
+    if shaders_made(title):
+        print("The shaders of %s are made already: they are only copied" % version)
+    else:
+        source = source_folder()
+        if not source:
+            stop("The build's source is not on this computer: build it first.")
+        own_list(title)
+        if subprocess.run([sys.executable, os.path.join(source, "ps5", "prep", "prepare_shaders.py"), "--title", title]).returncode:
+            stop("The shaders were not made. Send the last lines above. The PS5 can make them itself at the game's start.")
+    files = sorted(os.path.relpath(os.path.join(d, f), title) for n in SHADERS for d, _, fs in os.walk(os.path.join(title, n)) for f in fs)
+    total, gone, began = sum(os.path.getsize(os.path.join(title, f)) for f in files), 0, None
+    input("\nClose the game on the PS5 and leave its FTP server on, then press Enter to copy %.1f GB... " % (total / 1e9))
+    began = time.time()
+    for f in files:
+        size = os.path.getsize(os.path.join(title, f))
+        while subprocess.run(["/usr/bin/curl", "-sS", "--ftp-create-dirs", "-T", os.path.join(title, f), "ftp://%s:2121%s%s" % (PS5, FOLDER, f)]).returncode:
+            if input("The console did not take %s. Turn its FTP server on, then press Enter (or type q to stop) " % f).strip().lower() == "q":
+                stop("Stopped after %d%%: the same command copies them again." % (100 * gone // max(1, total)))
+        gone += size
+        print("%3d%%  %s (%d MB)" % (100 * gone // max(1, total), f, size >> 20), flush=True)
+    print("The console has the shaders (%d seconds). The game goes straight in at its next start." % (time.time() - began))
+
+
 KEPT = os.path.join(HOME, ".trinity_my_settings")
 SETTINGS = ("longshot_env.txt", "longshot_env_remote.txt", "longshot_options.ini")
 # (of the player's own menu rows these stay in a run with a new player's settings: how it is played, not how it looks or runs)
@@ -257,6 +318,9 @@ def lines_on(text):
     return re.findall(r"^\s*([A-Z][A-Z0-9_]*)=(.*?)(?:\s+#.*)?\s*$", text, re.M)
 
 
+SHIPPED_BEFORE = {("HOS_OUTPUT_RES", "2560x1440"), ("RX_VK_SHARPNESS", "70")}   # (what the files said before v2.0.0's native 4K: Trinity's, not the player's)
+
+
 def settings_moved(text, new, main=""):
     """The player's env file as the build's own, every line of it behind a #, with the player's lines that say something else than the game does under it. None: nothing to move.
     main: the build's longshot_env.txt, for the values longshot_env_remote.txt says again"""
@@ -264,7 +328,7 @@ def settings_moved(text, new, main=""):
     mine = lines_on(text)
     if lines_on(new) or not shown or not any(shown.get(k) == v for k, v in mine):
         return None
-    kept = [(k, v) for k, v in dict(mine).items() if shown.get(k) != v]
+    kept = [(k, v) for k, v in dict(mine).items() if shown.get(k) != v and (k, v) not in SHIPPED_BEFORE]
     return new.rstrip("\n") + "\n" + ("\n# ---- Yours, kept from the file before ----\n" + "".join("%s=%s\n" % kv for kv in kept) if kept else ""), kept
 
 
@@ -488,9 +552,37 @@ def sampled(path, version):
     return profile(kept, link_map)
 
 
+def holders(what, looks, version):
+    """Who held the heap (or the buffers) at the last look, with what each had at the first, by the build's link map (gpu/vk/vk_heap_who.cpp)"""
+    link_map = os.path.join(HOME, "Desktop", "Trinity-" + short(version).replace("fresh", ""), "longshot-ps5-work", "link", "longshot.map")
+    if not os.path.isfile(link_map):
+        return ["", "(who holds the %s is in the log, and the build's link map is not at %s: it is left out)" % (what, link_map)]
+    starts, names = functions(link_map)
+    passed = re.compile(r"^(?:__wrap_|__real_|ps5_heap_|operator new|std::|void std::|decltype|ralloc_|rzalloc_|linear_|util_dynarray_|_mesa_|vk_z?alloc|vk_default_|VmaMalloc|malloc|calloc|create_buffer|create_device_buffer|\(not named\)|\(the system\))")
+
+    def named(x):
+        if x >= 0x7f0000000:
+            return "(the system)"
+        i = bisect.bisect_right(starts, x) - 1
+        return "(not named)" if i < 0 or x >= starts[i] + names[i][0] else plain(names[i][1])
+
+    def by_chain(look):
+        found = collections.Counter()
+        for stack, mb in look["held"].items():
+            chain = [named(x) for x in stack]
+            kept = [c for c in chain if not passed.match(c)] or chain
+            found[" < ".join(c for i, c in enumerate(kept) if not i or kept[i - 1] != c)[:330]] += mb
+        return found
+
+    first, last = looks[min(looks)], looks[max(looks)]
+    then, now = by_chain(first), by_chain(last)
+    out = ["", "== who holds the %s: MB at the last look (%s, %.0f minutes in) and at the first (%.0f minutes in), of the %d largest each time" % (what, place_name(last["at"]), last["s"] / 60, first["s"] / 60, len(last["held"]))]
+    return out + ["  %6.1f  %6s  %s" % (mb, "%.1f" % then[c] if c in then else "-", c) for c, mb in now.most_common(32)]
+
+
 def read(path):
     """What a log says: a window for each 120 presents, by place, and the lines worth a look"""
-    windows, at, now, out = [], "?", None, {"version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "small": 0, "back_when": [], "haptics": [], "whose": [], "flicker": [], "pictures": [], "seen": {}, "cores": "", "reading": "", "common": "", "copies": "", "hidden": 0, "shown": [0, 0, 0], "loaded": -99.0, "undrawn": None, "targets": None, "compactions": 0, "touched": [], "long": [], "said": {}, "native": [], "steps": [], "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "late_tidy": [0, 0], "back": [], "ahead": 0, "late_at": []}
+    windows, at, now, out = [], "?", None, {"keep": {}, "kept": "", "texels": None, "tails": None, "rests": [], "entries": "", "event": [], "snow": [], "met": [], "left": [], "left_by": {}, "event_on": False, "slim": "", "idle": [], "handed": "", "phases": [], "heap": [], "who": {}, "words": [], "version": "?", "console": "", "units": [], "tried": {}, "display": "", "made": [], "by": "", "parts": [], "low": None, "small": 0, "back_when": [], "haptics": [], "whose": [], "flicker": [], "pictures": [], "seen": {}, "cores": "", "reading": "", "common": "", "copies": "", "hidden": 0, "shown": [0, 0, 0], "loaded": -99.0, "undrawn": None, "targets": None, "compactions": 0, "touched": [], "long": [], "said": {}, "native": [], "steps": [], "ab": "", "passes": [], "stands": [], "clock": [], "slowest": [], "report": [], "late": [], "late_tidy": [0, 0], "back": [], "ahead": 0, "late_at": []}
     seconds, timed, block, left = 0.0, False, None, 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for s in f:
@@ -506,7 +598,7 @@ def read(path):
             if m:
                 fps = float(m.group(1))
                 seconds += 120 / max(fps, 0.1)
-                now = {"at": at, "fps": fps, "draws": int(m.group(2)), "timed": timed}
+                now = {"at": at, "fps": fps, "draws": int(m.group(2)), "timed": timed, "event": out["event_on"]}
                 windows.append(now)
                 continue
             if "vk: the passes are timed " in s:   # (by the game itself, for some seconds: those windows are not counted)
@@ -618,6 +710,75 @@ def read(path):
             m = re.search(r"the threads' cores, while it read: (.*)", s)
             if m:
                 out["cores"] = m.group(1).strip()
+            m = re.search(r"vk: a core kept for the game's workers \(HOS_VCORE_KEEP\), in turn, (while it reads the next place|else), (as before|kept): (.*)", s)
+            if m:   # (v1.5.1: each line has all so far)
+                out["keep"][m.group(1), m.group(2)] = m.group(3).strip()
+            m = re.search(r"vk: a core kept for the game's workers while it reads the next place \(HOS_VCORE_KEEP\): (.*)", s)
+            if m:
+                out["kept"] = m.group(1).strip()
+            m = re.search(r"vk: textures laid out beside the render thread .*?: (\d+) pieces, (\d+) MB, ([\d.]+) ms of the helpers' and ([\d.]+) of its own, ([\d.]+) ms waited for them .*?sent (\d+) MB, the longest at an end ([\d.]+) ms", s)
+            if m:   # (v1.5.1: a line for every 600 frames that had some)
+                k, x = out["texels"] or [0, 0, 0.0, 0.0, 0.0, 0, 0.0], [float(v) for v in m.groups()]
+                out["texels"] = [a + b for a, b in zip(k[:5], x[:5])] + [max(k[5], x[5]), max(k[6], x[6])]
+            m = re.search(r"vk: an early start \(RX_VK_EARLY_START, 600 presents\): (\d+) frames begun", s)
+            if m:   # (v2.0.0: how many frames were begun early, and how many of those waited at their tail)
+                out["tails"] = [a + b for a, b in zip(out["tails"] or [0, 0, 0.0, 0], (int(m.group(1)), 0, 0.0, 0))]
+            m = re.search(r"vk: an early start, the frame's tail .*?: (\d+) frames stopped .*?, ([\d.]+) ms each; (\d+) of them", s)
+            if m and out["tails"]:
+                n = int(m.group(1))
+                out["tails"] = [a + b for a, b in zip(out["tails"], (0, n, n * float(m.group(2)), int(m.group(3))))]
+            m = re.search(r"the signal did not come where frames waited for it at their tails: none waits there for (\d+) s", s)
+            if m:
+                out["rests"].append(int(m.group(1)))
+            m = re.search(r"\] (snow: an enemy here: \w+|snow: this build has no hook.*|grass: .*)", s)
+            if m:
+                out["met"].append(m.group(1).replace("snow: an enemy here: ", ""))
+            m = re.search(r"vk: a draw left out at (frame \d+, its pipeline not there yet.*)", s)
+            if m:
+                out["left"].append("%s: %s" % (place_name(at), m.group(1)))
+            m = re.search(r"vk: a frame: ([\d.]+) draws left out \(not ready\), ([\d.]+) waits for shaders or pipelines \(([\d.]+) ms\)", s)
+            if m and at != "?":
+                was = out["left_by"].get(at, (0, 0.0, 0.0))
+                out["left_by"][at] = (was[0] + 1, was[1] + float(m.group(1)), was[2] + float(m.group(3)))
+            m = re.search(r"vk: Christmas event: (.*)", s)
+            if m:   # (v2.0.0: gpu/vk/vk_festive.cpp. A window it was switched in counts for neither side)
+                if "the console's day" in m.group(1) and m.group(1).endswith(": on") != out["event_on"]:
+                    out["event_on"] = m.group(1).endswith(": on")
+                    now = None
+                if m.group(1).startswith("the snow on the ground, at "):   # (every ten seconds: the last of each kind of number is what counts)
+                    out["snow"].append(m.group(1))
+                elif len(out["event"]) < 40 and m.group(1) not in out["event"]:
+                    out["event"].append(m.group(1))
+                continue
+            m = re.search(r"vk: pipeline cache: (\d+ entries, \d+ MB, stayed in the file) \([^)]*\); (.*)", s)
+            if m:   # (v2.0.0: gpu/vk/pcache_entries.h)
+                out["entries"] = m.group(1) + "; " + m.group(2)
+            m = re.search(r"vk: pipeline cache: (its entries are copied into memory: .*)", s)
+            if m:
+                out["entries"] = m.group(1)
+            m = re.search(r"direct memory: \d+ MiB taken, (\d+) free .*the guest window keeps (\d+) MiB of decommitted units", s)
+            if m:   # (what the game gave back and nobody has yet)
+                out["idle"].append((int(m.group(1)), int(m.group(2)), at))
+            m = re.search(r"vk: that long frame by phase \(ms\): (.*)", s)
+            if m:
+                out["phases"].append({k.strip(): float(v) for k, v in re.findall(r"([a-z ]+) ([\d.]+)", m.group(1))})
+            m = re.search(r"kept units: (\d+ MiB of short runs given to the heap's list so far)", s)
+            if m:
+                out["handed"] = m.group(1)
+            m = re.search(r"vk: programs in play \([^)]*\): (the lowered words of \d+ stages.*)", s)
+            if m:
+                out["slim"] = m.group(1).strip()
+            m = re.search(r"vk: the heap: (\d+) MB mapped, (\d+) of it free in large blocks and (\d+) of those given back; (\d+) MB held", s)
+            if m:   # (v2.0.0, a test build's: gpu/vk/vk_heap_who.cpp)
+                out["heap"].append((seconds, at) + tuple(int(x) for x in m.groups()))
+            m = re.search(r"vk: who holds the (heap|buffers), look (\d+), \d+: ([\d.]+) MB in \d+ noted: ([0-9a-f ]+)", s)
+            if m:
+                out["who"].setdefault(m.group(1), {}).setdefault(int(m.group(2)), {"at": at, "s": seconds, "held": {}})["held"][tuple(int(x, 16) for x in m.group(4).split())] = float(m.group(3))
+            m = re.search(r"the game's word late(?:: (\d+) frames until .*? looks; |, )(.*)", s)
+            if m and m.group(1):   # (v1.5.1, host/late_signal.h: four lines a run of late frames)
+                out["words"].append((int(m.group(1)), place_name(at), [m.group(0)]))
+            elif m and out["words"]:
+                out["words"][-1][2].append(m.group(2))
             m = re.search(r"vk: a load: (\d+ textures \(\d+ MB\) that every place draws stay.*)", s)
             if m:
                 out["common"] = m.group(1).strip()
@@ -853,6 +1014,51 @@ def summary(path, version=None):
         L.append("HDR at Native: " + ", then ".join(dict.fromkeys(log["native"])))
     if log["steps"]:
         L.append("Dynamic resolution, %d steps: %s" % (len(log["steps"]), "; ".join("%s%% in %s (%s fps, the GPU %s ms)" % (r, place_name(at), f, g) for at, r, f, g in log["steps"][:8])))
+    if log["keep"]:
+        L.append("a core kept for the game's workers, and not, in turn:")
+        for r, name in (("while it reads the next place", "while the next place is read"), ("else", "the rest of play")):
+            L += ["    %s, %s: %s" % (name, k, log["keep"][r, k]) for k in ("as before", "kept") if (r, k) in log["keep"]]
+    if log["kept"]:
+        L.append("a core kept for the game's workers while it reads the next place: " + log["kept"])
+    if log["texels"]:
+        L.append("textures laid out beside the render thread: %d pieces, %d MB; %.0f ms by the helpers, %.0f by itself, %.0f waited; at most %d MB before one send, %.1f ms there" % tuple(log["texels"]))
+    if log["tails"]:
+        L.append("frames begun before the game's signal: %d; %d of them waited at their tail, %.1f ms each, %d for nothing" % (log["tails"][0], log["tails"][1], log["tails"][2] / max(log["tails"][1], 1), log["tails"][3]))
+        if log["rests"]:
+            L.append("    none waited for a while after three of those, %d times: %s s" % (len(log["rests"]), ", ".join(map(str, log["rests"][:12]))))
+    if log["left_by"]:
+        L.append("objects missing from a picture, their pipeline not there yet, a frame (and ms waited for pipelines): " + ", ".join(
+            "%s %.2f (%.2f)" % (place_name(k), v[1] / v[0], v[2] / v[0]) for k, v in sorted(log["left_by"].items(), key=lambda i: -i[1][1])))
+        L += ["    " + l for l in log["left"][:12]]
+    if log["event"]:
+        L += ["Christmas event: " + l for l in log["event"]]
+        if log["met"]:
+            L.append("enemies met while the event looked for its hats, and the grass: " + ", ".join(dict.fromkeys(log["met"])))
+        L += ["Christmas event, %s: %s" % (when, l) for when, l in (("its first look", log["snow"][:1]), ("halfway", log["snow"][len(log["snow"]) // 2:][:1]), ("the last", log["snow"][-1:])) for l in l]
+        for at in dict.fromkeys(w["at"] for w in log["windows"]):
+            side = [[w for w in log["windows"] if w["at"] == at and w["event"] == on and not w["timed"] and w.get("gpu")] for on in (True, False)]
+            if all(len(s) >= 2 for s in side):
+                mean = lambda s, k: sum(w[k] for w in s) / len(s)
+                L.append("Christmas event in %s: with it %.1f fps, graphics chip %.1f ms a frame (%d looks); without %.1f fps, %.1f ms (%d)" % (
+                    place_name(at), mean(side[0], "fps"), mean(side[0], "gpu"), len(side[0]), mean(side[1], "fps"), mean(side[1], "gpu"), len(side[1])))
+    if log["entries"]:
+        L.append("the pipeline cache: " + log["entries"])
+    if log["slim"]:
+        L.append("programs: " + log["slim"])
+    if log["phases"]:
+        of = log["phases"]
+        L.append("the %d long frames' work by phase, ms on average: %s" % (len(of), ", ".join("%s %.1f" % (k, sum(x.get(k, 0) for x in of) / len(of)) for k in sorted(of[0], key=lambda k: -sum(x.get(k, 0) for x in of)))))
+    if log["idle"]:
+        idle, tight = sorted(x[1] for x in log["idle"]), min(log["idle"])
+        L.append("memory the game gave back and nobody used: %d MB in the middle of the run's %d looks, %d at most, %d where the least was free (%d MB, %s)%s" % (
+            idle[len(idle) // 2], len(idle), idle[-1], tight[1], tight[0], place_name(tight[2]), "; " + log["handed"] if log["handed"] else ""))
+    if log["heap"]:
+        step = max(1, len(log["heap"]) // 8)
+        L.append("the heap, MB in use (minutes in): " + ", ".join("%d (%.0f)" % (mapped - given, s / 60) for s, _, mapped, _, given, _ in log["heap"][::step] + log["heap"][-1:]))
+    if log["words"]:
+        L.append("the game's word that a frame's data is there came late in %d runs of frames, the longest:" % len(log["words"]))
+        for frames, place, lines in sorted(log["words"], key=lambda x: -x[0])[:6]:   # (who was on the cores then: in the log itself)
+            L += ["    %s: %s" % (place, lines[0].split("; the main thread:")[0])]
     for k, name in (("reading", "the next place read in play"), ("cores", "    the threads' cores meanwhile"), ("common", "kept over loads"), ("copies", "sounds")):
         if log[k]:
             L += ["%s: %s" % (name, log[k])]
@@ -874,6 +1080,8 @@ def summary(path, version=None):
     P = []
     for at, draws, block in log["passes"]:
         P += ["", "== the graphics chip in %s, %d draws a frame:" % (place_name(at), draws)] + block
+    for what in log["who"]:
+        P += holders(what, log["who"][what], version)
     P += sampled(path, version)
     text = "\n".join(L + P) + "\n"
     out = os.path.join(HOME, "trinity_%s.txt" % version)
@@ -902,6 +1110,8 @@ def main():
     elif a[0] in ("--profile", "--profile-take") and len(a) == 2:
         out, version = with_profile(a[1], a[0] == "--profile-take")
         install(out)
+    elif a[0] == "--shaders" and len(a) == 2:
+        return shaders(a[1] if a[1].startswith("v") else "v" + a[1])
     elif a == ["--mine"]:
         input("Close the game on the PS5, then press Enter... ")
         return mine_back()

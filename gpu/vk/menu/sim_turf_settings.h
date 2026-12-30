@@ -37,6 +37,10 @@ constexpr uint64_t vtable = 0x84b43228;
 constexpr int one = 10, max_factor = 100;
 constexpr char area_note[] = "Each area has its own preset. Visit an area to tune its simulated turf. Changes save automatically.";
 
+// (Longshot Trinity v2.0.0) The Grass distance row's times, 1 the game's: an area without a preset of its own, the global multipliers off, keeps this grass full as many times as far,
+// and as many times its least blades from there on. The row moved the short blades alone, and in a field, where a player looks for it, nothing was seen of it (December 29, 2026)
+float distance = 1.0f;
+
 int global = 0;
 std::array<int, count> multipliers{one, one, one, one};
 std::array<int, count> values{};
@@ -257,10 +261,18 @@ void flush_config() {
 
 bool matches() { return ready && observe() == location; }
 
+std::array<double, count> factors() {
+    if (!global) return {distance, 1.0, distance, 1.0};
+    std::array<double, count> f{};
+    for (size_t i = 0; i < count; ++i) f[i] = double(multipliers[i]) / one;
+    return f;
+}
+
 std::array<double, count> scaled(const std::array<double, count>& base) {
-    const auto factor = [](size_t i) { return double(multipliers[i]) / one; };
+    const auto by = factors();
+    const auto factor = [&](size_t i) { return by[i]; };
     // TurfDensity divides the shader's density terms. A large finite divisor is the zero-density approximation.
-    const double density = multipliers[1] == 0 ? std::max(base[1], 1'000'000.0) : std::max(1.0, base[1] / factor(1));
+    const double density = by[1] == 0.0 ? std::max(base[1], 1'000'000.0) : std::max(1.0, base[1] / factor(1));
     return {std::clamp(base[0] * factor(0), 0.0, 64.9), density,
             std::clamp(std::round(base[2] * factor(2)), 0.0, 128.0),
             std::clamp(base[3] * factor(3), 0.0, 20.0)};
@@ -279,12 +291,14 @@ void apply() {
     auto& resource = resources.at(location.scene.address);
     const auto& preset = area_preset();
     const auto adjusted = scaled(resource.baseline);
+    const auto by = factors();
+    const bool times = global || (!preset.changed && distance > 1.0f);   // (the row: an area the player has set is left as set)
     for (size_t i = 0; i < count; ++i) {
         const auto& field = fields[i];
         auto target = resource.original[i];
-        const bool edit = global ? multipliers[i] != one : (preset.changed & (1u << i)) != 0;
-        const double value = global ? adjusted[i] : double(preset.values[i]) / field.scale;
-        if (edit && std::isfinite(value) && (!global || (std::isfinite(resource.baseline[i]) && (i != 1 || resource.baseline[i] > 0)))) {
+        const bool edit = times ? by[i] != 1.0 : (preset.changed & (1u << i)) != 0;
+        const double value = times ? adjusted[i] : double(preset.values[i]) / field.scale;
+        if (edit && std::isfinite(value) && (!times || (std::isfinite(resource.baseline[i]) && (i != 1 || resource.baseline[i] > 0)))) {
             if (field.integer) target.value = static_cast<uint32_t>(value);
             else {
                 const float real = static_cast<float>(value);
@@ -359,6 +373,13 @@ void mode_changed() {
     mark_dirty();
     apply();
     menu_redraw();
+}
+
+void distance_changed(float times) {   // (the Grass distance row, each frame: at once)
+    if (times == distance) return;
+    distance = times;
+    apply();
+    if (matches()) logf("simulated turf: Grass distance %gx: %s", (double)times, global ? "the global multipliers stay" : area_preset().changed ? "this area's own preset stays" : "the field's grass follows");
 }
 
 void multiplier_changed() {

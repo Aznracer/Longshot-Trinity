@@ -35,8 +35,8 @@ int platform_is_pro(void);   /* (host/ps5/platform.c) */
 #endif
 static inline void hos_output_default(uint32_t sw, uint32_t sh, uint32_t *w, uint32_t *h) {
 #ifdef __PROSPERO__
-    if (platform_is_pro() == 1) {   /* (Longshot Trinity v1.5.0: a PS5 Pro's 1440p on any screen, a 1080p display and Remote Play too: menu/preset_ps5.h's first) */
-        *w = 2560, *h = 1440;
+    if (platform_is_pro() == 1) {   /* (Longshot Trinity v2.0.0: a PS5 Pro's native 4K on any screen, menu/preset_ps5.h's first; over Remote Play 1440p, by HOS_OUTPUT_RES: ps5/preset_start.h) */
+        *w = 3840, *h = 2160;
         return;
     }
     *w = 1920, *h = 1080;

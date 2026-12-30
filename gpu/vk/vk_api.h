@@ -102,6 +102,12 @@ enum { HOS_OPT_NATIVE_ZSTD = 65 };
    its voice coils only, as before. host/pad_sdl.c reads it by its number each poll. The existing option callback: no new
    member. 93: 62 to 70, 80, 88 and 90 are taken by open pull requests */
 enum { HOS_OPT_DS_HD_HAPTICS = 93 };
+/* (Longshot Trinity v2.0.0) Controls' HD rumble over Remote Play, on the PS5 alone: 0 plain vibration while Remote Play is connected (the default), 1 the
+   voice coils' port there too. host/pad_sdl.c asks each poll. 190: far from the numbers PC Longshot goes on from */
+enum { HOS_OPT_HD_RUMBLE_REMOTE = 190 };
+/* (Longshot Trinity v2.0.0) the PS5's too: Controls' Adaptive triggers (0, 1) and Light bar (0 Off, 1 Link's tunic, 2 his hearts), host/ps5/pad_feel.h; the Controller speaker page's
+   Controller sounds (0, 1), host/ps5/hos_sdl_ps5.c hos_ps5_pad_speaker_on */
+enum { HOS_OPT_ADAPTIVE_TRIGGERS = 191, HOS_OPT_LIGHT_BAR = 192, HOS_OPT_CONTROLLER_SOUNDS = 193 };
 /* (longshot) the Controller speaker page (host/pad_speaker.c), a block of its own from 140 (the numbers below are taken by
    main or by open pull requests). HOS_OPT_PAD_SPEAKER_VOLUME, 140: its volume in percent; HOS_OPT_PAD_SPEAKER_CLASS + n,
    141 to 149: where the n-th kind of sound plays, host/audio_source.h's classes from Navi's voice (class n + 1): 0 Off,

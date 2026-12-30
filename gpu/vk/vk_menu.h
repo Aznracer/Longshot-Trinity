@@ -143,6 +143,9 @@ struct Options {
     int rumble = 100;     // Vibration strength: percent of what the game asks for, 25 to 200 (host/pad_sdl.c; rumble_strength=)
     int vibration = 0;    // (longshot) Vibration: 0 Auto, 1 Basic (the motors), 2 Off (host/vibration.h)
     int ds_hd_haptics = 1;   // (longshot) DualSense HD Haptics: its speaker and triggers too, 1 on (HOS_OPT_DS_HD_HAPTICS)
+    int christmas = 1, christmas_snow = 2, christmas_lights = 1, christmas_ground = 1;   // (Longshot Trinity) the Christmas event: off, on Christmas days, always; its falling snow; its lights and props (vk_festive.h)
+    int hd_rumble_remote = 0;  // (Longshot Trinity) HD rumble while Remote Play is connected too (HOS_OPT_HD_RUMBLE_REMOTE)
+    int adaptive_triggers = 1, light_bar = 1, controller_sounds = 1;   // (Longshot Trinity, the PS5) the DualSense's triggers by the item in Link's hand, its light bar (0 off, 1 his tunic, 2 his hearts), its speaker (HOS_OPT_ADAPTIVE_TRIGGERS, _LIGHT_BAR, _CONTROLLER_SOUNDS)
     int stick_dead_zone = 0;  // circular stick cutoff: 0 XInput's 7849 (~24%), 1..5 5% to 30% (host/nn_hid.c)
     int stick_range = 100;    // a pad's stick counts as fully tilted at this percent of its own range, 70 to 100 (100: as the
                               // pad reports it; host/nn_hid.c hos_stick_range: HOS_OPT_STICK_RANGE, 77)
@@ -231,7 +234,6 @@ bool output_preview_answer(bool keep);
 uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
-int menu_grass_distance();   // renderer's atomic snapshot of the live row
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
 bool scene_tonemap_on();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)

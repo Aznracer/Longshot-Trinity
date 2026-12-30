@@ -12,8 +12,8 @@ inline const char* help(const char* key) {
     static constexpr struct {
         const char *key, *help;
     } t[] = {
-        {"quality_preset", "Sets the Output resolution, the scaling and detail rows and the frame rate cap for a PS5. The first one is what Longshot Trinity comes with. "
-                           "The Upscaler becomes the game's own; Frame generation and HDR stay yours. A new Output resolution applies at the next start."},
+        {"quality_preset", "Sets the Output resolution, the Upscaler, the scaling and detail rows and the frame rate cap for a PS5. The first one is what Longshot Trinity comes with. "
+                           "The two for a PS5 Pro set Frame generation too. A new Output resolution applies at the next start."},
         {"ultrawide", "The picture's shape: your TV's own, the game's 16:9, or another. The Output resolution lists that shape's sizes. Applies after a restart."},
         {"output_res", "The size the game draws its whole picture at, before it is scaled to the TV's. Higher is sharper, and takes more memory and GPU time. Applies after a restart."},
         {"@Custom output size", "An Output resolution of your own, as width x height, such as 2816x1584. Each side is rounded down to a multiple of 8. Empty: none. Applies after a restart."},
@@ -34,19 +34,23 @@ inline const char* help(const char* key) {
         {"disable_camera_centering", "Stops the camera gradually turning toward the direction you move. Off keeps the game's standard behavior. Manual camera controls and recentering still "
                                      "work."},
         {"camera_speed", "How fast the right stick turns the camera, in percent of the game's own speed. The game's own camera speed setting still applies."},
-        {"vibration", "How the controller vibrates. Auto plays the game's HD rumble on the DualSense's voice coils (over Remote Play, as plain vibration). Basic is plain "
+        {"vibration", "How the controller vibrates. Auto plays the game's HD rumble on the DualSense's voice coils (over Remote Play, as plain vibration, unless the row below says so). Basic is plain "
                       "vibration. Off stops it."},
+        {"@Controller speaker", "Navi, pick-ups, the ocarina and other game sounds on the DualSense's own speaker: which ones, and how loud. Headphones in the controller take them too."},
+        {"pad_speaker_volume", "How loud the controller's speaker plays, over the console's own volume for it. A short tone plays on it when you change this."},
         {"motion_controls", "Aims and looks with the DualSense's gyroscope where the game uses motion, as on the Switch."},
         {"sprint", "With Sprint On, click the left stick while moving: Link runs without rolling, talking or picking things up, and moves as before once you click it again. The Controls "
                    "page changes the button, and its Sprint Toggle cell whether you hold it."},
     };
     for (const auto& r : t)
         if (key && !std::strcmp(r.key, key)) return r.help;
+    if (key && !std::strncmp(key, "pad_speaker_", 12) && std::strcmp(key, "pad_speaker_sync"))
+        return "Where this kind of sound plays. Off: with the rest of the game's sound. Controller only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.";
     return nullptr;
 }
 /// A row for what only a PC has: a window, a mouse, a keyboard, more than one graphics card or screen, RenHDrum's and the USB sound card's ways to a DualSense
 inline bool hidden(const char* key) {
-    static constexpr const char* t[] = {"fullscreen", "fullscreen_monitor", "gpu_device", "mute_in_background", "output_device", "@Controller speaker", "controller_in_background",
+    static constexpr const char* t[] = {"fullscreen", "fullscreen_monitor", "gpu_device", "mute_in_background", "output_device", "pad_speaker_headphones", "pad_speaker_headphone_volume", "controller_in_background",
                                         "mouse_camera", "mouse_sensitivity", "invert_mouse_vertical", "invert_mouse_horizontal", "dualsense_hd_haptics", "walk_mode", "walk_speed",
                                         "menu_shortcut", "compact_menu_key", "scan_tag"};
     for (const char* k : t)

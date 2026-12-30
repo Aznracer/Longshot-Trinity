@@ -995,9 +995,7 @@ const uint8_t* run_whole_packed(const Program& p, uint32_t n, uint8_t* space) {
     const auto r = std::make_unique<DrawRun>();
     r->p = const_cast<Program*>(&p), r->shape = const_cast<RunShape*>(&sh), r->n = sh.n;
     run_gens_set(*r, RunGens{~0ull, 0, 0, 0});
-    ub_prog_key = p.key;
     const bool ok = run_buffers(s, *r, RunGens::now()) >= 0;
-    ub_prog_key = 0;
     std::memcpy(&out, r->packed + i * 24, 24);
     return ok;
 }
@@ -1382,9 +1380,7 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
         for (bool again = false;; again = true) {
             RunWhy why = kRunFirst;
             const Program* other = nullptr;
-            ub_prog_key = r->p->key;
             restate = run_renew(cmd, s, d, bk, *r, ps, why, other, opens ? &(opening = {}) : nullptr);
-            ub_prog_key = 0;
             if (restate) {
                 run_st.other_ways += again;
                 break;
@@ -1407,8 +1403,19 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     RunShape& sh = *r->shape;
     Program& p = *r->p;
     PipeEntry* const entry = restate ? restate : r->entry;
-    const VkPipeline pl = jump || restate ? entry->pipeline.load(std::memory_order_acquire) : r->pipeline;
+    VkPipeline pl = jump || restate ? entry->pipeline.load(std::memory_order_acquire) : r->pipeline;
     if (jump && (!pl || !entry->ready.load(std::memory_order_acquire))) return run_no(bk, kRunState);
+    SnowPipe* snowed = nullptr;   // (draw_snow.h: the Christmas event's snow on the ground)
+    int snow_slot = -1;
+    if (snow::wanted()) [[unlikely]] {
+        const auto slot = [&] { return snow::slot_of(snow_camera(s, p).addr, cached_targets.width, cached_targets.height); };
+        if (!jump && !restate) {
+            if (pl != entry->pipeline.load(std::memory_order_relaxed) && slot() != cb.snow_slot) return run_no(bk, kRunCall);   // (another camera than the one bound)
+        } else if ((snowed = snow_pipe(*entry, p, s, cached_targets, r->topo))) {
+            if ((snow_slot = slot()) < 0) return run_no(bk, kRunCall);   // (its camera's block is made by the whole way, before the pass)
+            pl = snowed->pipeline;
+        }
+    }
     std::optional<SkinnedDraw> skinned;   // (a moving model's, for frame generation and the upscalers: as draw() has it)
     if (draw_overhead_lean::skin_check_needed(env_temporal_or_fg(), opts.dlss, opts.framegen, upscaler_rows::OFF)) [[unlikely]] {
         if (temporal_wanted()) return run_no(bk, kRunCall);   // (NVIDIA's and FSR 4's passes come between draws)
@@ -1421,7 +1428,6 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     const uint64_t index_bytes = (uint64_t)d.count * unit;
     if (g_co_tail) run_gens_set(*r, RunGens{~0ull, 0, 0, 0});   // (all of it is asked for anew)
     const RunGens gens = RunGens::now();
-    ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     RunWhy unlike = kRunTexture;
     int images = !renewed && sh.textures && (sh.from_memory || std::memcmp(s.tex_gen, r->tex_gen, sizeof r->tex_gen)) ? run_textures(cmd, s, d, *r, gens == run_gens(*r), unlike) : 0;   // (its textures may be others)
     if (sh.tables && images >= 0) {   // (and its tables')
@@ -1430,7 +1436,6 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     }
     const int buffers = images < 0 ? -1 : run_buffers(s, *r, gens);
     if (g_co_tail) run_gens_set(*r, RunGens{~0ull, 0, 0, 0});   // (nor does what is bound there stand for the next)
-    ub_prog_key = 0;
     if (buffers < 0 || (!opens && (!ps.open || st_passes != bk.pass))) return run_no(bk, images < 0 ? unlike : kRunBuffer);
     BufferRef ib;
     if (d.indexed && !(ib = geometry_bind(d.ibuf, index_bytes))) return run_no(bk, kRunBuffer);
@@ -1461,9 +1466,10 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
             if (entry->area.load(std::memory_order_relaxed) != a) entry->area.store(a, std::memory_order_relaxed);
         }
         if (pl != cb.pipeline) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), cb.pipeline = pl;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), cb.pipeline = pl, cb.snow_layout = VK_NULL_HANDLE;
             if (cb.push_valid && p.push_stages != cb.push_stages) cb.push_valid = false;   // (as draw() has it)
         }
+        if (snowed) [[unlikely]] snow_bind(cmd, *snowed, snow_slot);
         dynamic_state_of_draw(cmd, s, cached_targets, r->topo, false, p);
         if (renewed) {
             run_st.renewed++;

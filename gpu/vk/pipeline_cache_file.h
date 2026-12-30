@@ -24,6 +24,13 @@
 #include <unistd.h>
 #endif
 
+// (Longshot Trinity v2.0.0) The PS5's way to write one: into memory, then with write(). In a year of logs no play file was ever saved there, so what play compiled was compiled again at
+// the next start, and each generation that could not be written stayed in memory. A shared, writable map of a file, the space reserved ahead (posix_fallocate), the lock and the file's time are
+// what a PC's system has and the console's may refuse, and any of them ended it without a word. None is needed there: one title, one writer, and a name beside the file until it is whole.
+#if defined(__PROSPERO__) && !defined(PIPELINE_CACHE_BUFFERED)
+#define PIPELINE_CACHE_BUFFERED 1
+#endif
+
 namespace mkwvk {
 // File-backed, contiguous Vulkan cache bytes. Published files are replaced, never
 // truncated. Read views retain the opened file/inode across atomic replacement.
@@ -51,6 +58,15 @@ class PipelineCacheFile {
 #else
     int file_ = -1;
 #endif
+#ifdef PIPELINE_CACHE_BUFFERED
+    bool buffered_ = false;   // (bytes_ is memory, written by publish)
+#endif
+    // What the last writing on this thread stopped at, "" when nothing did; for the log
+    static bool stopped(const char* at) {
+        const int error = errno;
+        last_stop() = std::string(at) + ": " + std::strerror(error);
+        return false;
+    }
     bool resize(size_t n) {
 #if defined(_WIN32)
         LARGE_INTEGER length{}; length.QuadPart = (LONGLONG)n;
@@ -111,6 +127,9 @@ class PipelineCacheFile {
     }
     bool unmap() {
         bool ok = true;
+#ifdef PIPELINE_CACHE_BUFFERED
+        if (buffered_) std::free(bytes_), bytes_ = nullptr, buffered_ = false;
+#endif
         if (bytes_) {
 #if defined(_WIN32)
             ok = UnmapViewOfFile(bytes_) != 0;
@@ -156,14 +175,33 @@ class PipelineCacheFile {
         return false;
 #else
         if (path.empty() || path.find('\0') != std::string::npos) return false;
+#ifdef PIPELINE_CACHE_BUFFERED
+        static std::atomic<uint32_t> sequence{0};
+        for (int attempt = 0; attempt < 32; ++attempt) {   // (cleanup_temporaries' other form of name: digits, a dash, digits)
+            std::string candidate = path + ".tmp-" + std::to_string((unsigned long long)time(nullptr)) + "-" + std::to_string(sequence++);
+            file_ = open(candidate.c_str(), O_RDWR | O_CREAT | O_EXCL, 0644);
+            if (file_ >= 0) {
+                (void)flock(file_, LOCK_EX | LOCK_NB);   // (for cleanup_temporaries, where the console has it)
+                temporary_ = std::move(candidate);
+                return true;
+            }
+            if (errno != EEXIST) break;
+        }
+        return stopped("a file beside it could not be made");
+#else
         std::string name = path + ".tmp-XXXXXX";
         file_ = mkstemp(name.data());
         if (file_ < 0) return false;
         temporary_ = std::move(name);
         return fcntl(file_, F_SETFD, FD_CLOEXEC) == 0 && flock(file_, LOCK_EX | LOCK_NB) == 0;
 #endif
+#endif
     }
 public:
+    static std::string& last_stop() {
+        static thread_local std::string at;
+        return at;
+    }
     PipelineCacheFile() = default;
     PipelineCacheFile(const PipelineCacheFile&) = delete;
     PipelineCacheFile& operator=(const PipelineCacheFile&) = delete;
@@ -177,6 +215,9 @@ public:
         std::swap(rejected_, other.rejected_);
         temporary_.swap(other.temporary_); destination_.swap(other.destination_);
         std::swap(file_, other.file_);
+#ifdef PIPELINE_CACHE_BUFFERED
+        std::swap(buffered_, other.buffered_);
+#endif
 #if defined(_WIN32)
         std::swap(mapping_, other.mapping_);
         temporary_wide_.swap(other.temporary_wide_);
@@ -253,7 +294,12 @@ public:
             int f = open(filename.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
             if (f < 0) continue;
             struct stat info{}, named{};
-            if (flock(f, LOCK_EX | LOCK_NB) == 0 && fstat(f, &info) == 0 && S_ISREG(info.st_mode) &&
+#ifdef PIPELINE_CACHE_BUFFERED   // (a drive without locks: the age says it)
+            const bool free_of_writers = flock(f, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK;
+#else
+            const bool free_of_writers = flock(f, LOCK_EX | LOCK_NB) == 0;
+#endif
+            if (free_of_writers && fstat(f, &info) == 0 && S_ISREG(info.st_mode) &&
                 info.st_uid == geteuid() && info.st_nlink == 1 && now >= info.st_mtime &&
                 (uint64_t)(now - info.st_mtime) >= age_seconds && lstat(filename.c_str(), &named) == 0 &&
                 info.st_dev == named.st_dev && info.st_ino == named.st_ino && unlink(filename.c_str()) == 0) ++removed;
@@ -264,8 +310,15 @@ public:
     }
     static PipelineCacheFile writable(const std::string& path, size_t capacity) {
         PipelineCacheFile result;
+        last_stop().clear();
         if (!capacity || capacity > (uint64_t)INT64_MAX || !result.create_temporary(path)) return {};
         result.size_ = capacity;
+#ifdef PIPELINE_CACHE_BUFFERED
+        result.bytes_ = std::malloc(capacity);
+        if (!result.bytes_) return stopped("no memory for it"), PipelineCacheFile{};
+        result.buffered_ = true;
+        return result;
+#endif
         if (!result.resize(capacity)) return {};
 #if !defined(_WIN32)
         // ftruncate can leave sparse holes. Reserve backing storage before the
@@ -312,8 +365,39 @@ public:
 #endif
         return result;
     }
+#if !defined(_WIN32)
+    // (Longshot Trinity v2.0.0) The file before this one can be open for the session (pcache_entries.h). Where a drive's file system does not have it
+    // replaced then, it goes aside first, under a temporary's name, which cleanup_temporaries removes at a start a day later.
+    bool replace() {
+        if (rename(temporary_.c_str(), destination_.c_str()) == 0) return true;
+        if (errno != EBUSY && errno != ETXTBSY && errno != EEXIST && errno != EPERM && errno != EACCES) return false;
+        const std::string aside = destination_ + ".tmp-before";
+        unlink(aside.c_str());
+        if (rename(destination_.c_str(), aside.c_str())) return false;
+        if (rename(temporary_.c_str(), destination_.c_str()) == 0) return true;
+        (void)rename(aside.c_str(), destination_.c_str());
+        return false;
+    }
+#endif
     bool publish(size_t actual) {
         if (!bytes_ || temporary_.empty() || !actual || actual > size_) return false;
+#ifdef PIPELINE_CACHE_BUFFERED
+        if (buffered_) {
+            for (size_t at = 0; at < actual;) {   // (in parts: one long write holds the drive from the game's own reads)
+                const ssize_t n = write(file_, data() + at, std::min<size_t>(actual - at, 1 << 20));
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) return stopped("not all of it could be written");
+                at += (size_t)n;
+            }
+            (void)preserve_permissions();   // (the file's before, where the drive has such)
+            (void)fsync(file_);   // (not on the drive yet when the power goes: a file cut short, which its header's check and the driver's refuse)
+            if (!close()) return stopped("it could not be closed");
+            if (!replace()) return stopped("it could not be put in place");
+            unmap();
+            temporary_.clear(); destination_.clear(); size_ = 0;
+            return true;
+        }
+#endif
 #if defined(_WIN32)
         if (!FlushViewOfFile(bytes_, actual)) return false;
 #else
@@ -327,7 +411,7 @@ public:
         auto from = wide(temporary_), to = wide(destination_);
         if (from.empty() || to.empty() || !MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return false;
 #else
-        if (fsync(file_) || !close() || rename(temporary_.c_str(), destination_.c_str())) return false;
+        if (fsync(file_) || !close() || !replace()) return false;
 #endif
         temporary_.clear(); destination_.clear(); size_ = 0;
         return true;

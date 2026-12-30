@@ -23,7 +23,9 @@
 
 #include "../hos.h"
 #include "../hos_sdl.h"
+#include "pad_feel.h"
 #include "platform.h"
+#include "../../gpu/vk/vk_api.h"   /* (HOS_OPT_*: the menu's rows) */
 
 PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);   /* (RADV, linked in) */
 
@@ -192,16 +194,103 @@ static void audio_fill(int16_t *frames, int count, void *user) {
 }
 /* (one output, the console's: no device to choose, and its token is the stream's handle) */
 static int audio_token;
+/* ---- (Longshot Trinity v2.0.0) the controller's own speaker, for host/pad_speaker.c: its stream of four channels, the speaker's two first, on the console's port for it, which reaches the
+   DualSense by cable or without. The port's type (4, one channel of 16 bits) is as Longshot Oberon 4.6.0 (chulinx's port, GPL-3.0) found it takes sound; what plays there, how loud and the ring
+   are PC Longshot's. The console does the rest: its own volume for the controller, and headphones in the controller's jack. Not over Remote Play, which sends none of it: the sounds stay on the
+   TV's output then (hos_ps5_pad_speaker_on) ---- */
+int sceAudioOutInit(void);
+int sceAudioOutOpen(int32_t user, int32_t type, int32_t index, uint32_t grain, uint32_t rate, uint32_t format);
+int sceAudioOutOutput(int32_t port, const void *samples);
+int sceAudioOutClose(int32_t port);
+int sceAudioOutSetMixLevelPadSpk(int32_t port, uint32_t level);
+int hos_ps5_remote_play_now(void);   /* (host/ps5/win32_ps5.c) */
+int rx_option(int id, int otherwise);
+enum { PAD_SPEAKER_DEVICE = 1000, PAD_SPEAKER_PORT = 4, PAD_SPEAKER_MONO = 0, PAD_SPEAKER_GRAIN = 256, PAD_SPEAKER_FAILURES = 40 };
+static struct {
+    pthread_t thread;
+    int32_t port;
+    int stop, failed;
+    void (*pull)(void *user, uint8_t *out, int len);
+    void *user;
+} pad_speaker;
+/* The menu's Controller sounds, and no Remote Play: asked once a second by host/pad_speaker.c */
+int hos_ps5_pad_speaker_on(void) {
+    static double next;
+    static int remote = -1;
+    if (!rx_option(HOS_OPT_CONTROLLER_SOUNDS, 1)) return 0;
+    if (remote < 0 || now_seconds() >= next) {
+        const int was = remote;
+        remote = hos_ps5_remote_play_now();
+        next = now_seconds() + 4.0;
+        if (remote != was) hos_log("pad speaker: %s", remote ? "Remote Play is connected: the controller's sounds stay with the rest of the game's" : "the controller's sounds go to its speaker");
+    }
+    return !remote;
+}
+static void *pad_speaker_main(void *unused) {
+    (void)unused;
+    static float four[PAD_SPEAKER_GRAIN * 4];
+    static int16_t grain[2][PAD_SPEAKER_GRAIN] __attribute__((aligned(64)));   /* (two in turn: the port may still read the last) */
+    int turn = 0, refused = 0;
+    platform_raise_sound_thread("the controller's speaker");
+    while (!__atomic_load_n(&pad_speaker.stop, __ATOMIC_RELAXED)) {
+        pad_speaker.pull(pad_speaker.user, (uint8_t *)four, sizeof four);
+        int16_t *const out = grain[turn ^= 1];
+        for (int i = 0; i < PAD_SPEAKER_GRAIN; i++) {
+            const float v = (four[i * 4] + four[i * 4 + 1]) * 0.5f * 32767.0f;
+            out[i] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);
+        }
+        const int r = sceAudioOutOutput(pad_speaker.port, out);   /* (waits for the grain before: it paces the thread) */
+        refused = r < 0 ? refused + 1 : 0;
+        if (r < 0) {
+            const struct timespec t = {0, 5000000};
+            nanosleep(&t, NULL);
+        }
+        if (refused >= PAD_SPEAKER_FAILURES) {
+            hos_log("pad speaker: the port refused %d grains (0x%08x)", refused, (unsigned)r);
+            __atomic_store_n(&pad_speaker.failed, 1, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+    return NULL;
+}
+static void *pad_speaker_open(void (*pull)(void *user, uint8_t *out, int len), void *user) {
+    const int32_t of = pad_user();
+    if (of < 0) return NULL;
+    (void)sceAudioOutInit();
+    const int32_t port = sceAudioOutOpen(of, PAD_SPEAKER_PORT, 0, PAD_SPEAKER_GRAIN, 48000, PAD_SPEAKER_MONO);
+    static int said;
+    if (port < 0) {
+        if (said++ < 3) hos_log("pad speaker: no port for the controller's speaker (0x%08x, user %d)", (unsigned)port, (int)of);
+        return NULL;
+    }
+    const int level = sceAudioOutSetMixLevelPadSpk(port, 32768);   /* (all of it: the volume is host/pad_speaker.c's and the console's) */
+    pad_speaker.port = port, pad_speaker.stop = pad_speaker.failed = 0, pad_speaker.pull = pull, pad_speaker.user = user;
+    if (pthread_create(&pad_speaker.thread, NULL, pad_speaker_main, NULL) != 0) {
+        (void)sceAudioOutClose(port);
+        return NULL;
+    }
+    hos_log("pad speaker: the controller's port %d for user %d, 48 kHz, %d frames at a time (its level answered 0x%x)", (int)port, (int)of, PAD_SPEAKER_GRAIN, (unsigned)level);
+    return &pad_speaker;
+}
+static void pad_speaker_close(void) {
+    __atomic_store_n(&pad_speaker.stop, 1, __ATOMIC_RELAXED);
+    pthread_join(pad_speaker.thread, NULL);
+    (void)sceAudioOutClose(pad_speaker.port);
+}
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames,
                          void (*pull)(void *user, uint8_t *out, int len), void *user) {
-    (void)device, (void)frames;   /* (the block's size is the console's audio port's) */
+    (void)frames;   /* (the block's size is the console's audio port's) */
+    if (device == PAD_SPEAKER_DEVICE) return freq == 48000 && channels == 4 && !s16 ? pad_speaker_open(pull, user) : NULL;
     if (freq != 48000) hos_log("ps5: the game's sound is %d Hz, played as 48000", freq);
     if (channels < 1 || channels > 8) return NULL;
     audio_pull = pull, audio_user = user, audio_channels = channels, audio_s16 = s16;
     return audio_start(audio_fill, NULL) ? &audio_token : NULL;
 }
-void hos_sdl_audio_close(void *audio) { if (audio) audio_stop(); }
-int hos_sdl_audio_alive(void *audio) { return audio != NULL; }
+void hos_sdl_audio_close(void *audio) {
+    if (audio == &pad_speaker) pad_speaker_close();
+    else if (audio) audio_stop();
+}
+int hos_sdl_audio_alive(void *audio) { return audio == &pad_speaker ? !__atomic_load_n(&pad_speaker.failed, __ATOMIC_RELAXED) : audio != NULL; }
 int hos_sdl_audio_channels(void) { return 2; }
 /* (upstream v3.1.0's DualSense sound, fine haptics and HID writes, and a pad's transport and product: none through
    this layer on the console, each answer the one that means so) */
@@ -214,8 +303,8 @@ int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int na
 }
 int hos_sdl_output_resolve(const char *id) { (void)id; return -1; }
 int hos_sdl_output_channels(int index) { (void)index; return 0; }
-int hos_sdl_pad_audio_endpoint(void *pad) { (void)pad; return -1; }
-int hos_sdl_pad_headphones(void *pad) { (void)pad; return -1; }
+int hos_sdl_pad_audio_endpoint(void *pad) { return pad && pad_user() >= 0 ? PAD_SPEAKER_DEVICE : -1; }
+int hos_sdl_pad_headphones(void *pad) { (void)pad; return -1; }   /* (the console sends the port to them by itself) */
 uint16_t hos_sdl_pad_product(void *pad) { (void)pad; return 0; }
 int hos_sdl_pad_wireless(void *pad) { (void)pad; return -1; }
 /* (a virtual pad is another program's on a PC: the console's pad is the DualSense itself) */
@@ -349,7 +438,7 @@ void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms) {
     pad_vibrate(low / 65535.0f, high / 65535.0f);
 }
 /* (Longshot Trinity v1.5.0) the DualSense's voice coils (host/ps5/platform.c haptics_*, pad_haptics.h), for host/pad_sdl.c's VIB_PS5 */
-int hos_ps5_haptics_wanted(void) { return haptics_wanted(); }
+int hos_ps5_haptics_wanted(int remote_too) { return haptics_wanted(remote_too != 0); }
 int hos_ps5_haptics_open(void) { return haptics_open(); }
 int hos_ps5_haptics_alive(void) { return haptics_alive(); }
 void hos_ps5_haptics_close(void) { haptics_close(); }
@@ -357,7 +446,69 @@ void hos_ps5_haptics_push(int side, const float value[4]) { haptics_push(side, v
 void hos_ps5_haptics_tick(int test, float gain) { haptics_tick(test != 0, gain); }
 int hos_sdl_pad_type(void *pad) { (void)pad; return 0; }
 int hos_sdl_pad_has_effect(void) { return 0; }
-int hos_sdl_pad_effect(void *pad, const void *data, int size) { (void)pad, (void)data, (void)size; return 0; }
+/* (host/pad_speaker.c's report alone comes here, which sends a PC's DualSense its sound card's channels: the console's port needs none, and that is no failure) */
+int hos_sdl_pad_effect(void *pad, const void *data, int size) { (void)pad, (void)data, (void)size; return 1; }
+
+/* ---- (Longshot Trinity v2.0.0) the triggers and the light bar as Link plays (pad_feel.h), from the pads' poll. triggers, light: the menu's rows; rumble: the game's strongest vibration now ---- */
+void hos_oot_pad_feel_now(PadFeelGame *g);   /* (game/oot_pad_feel.c) */
+static PadFeel feel;
+static PadTrigger feel_sent[2];
+static int feel_opening, feel_lit, feel_plainer, feel_told;
+static uint8_t feel_rgb[3];
+static void pad_feel_send(const PadTrigger want[2], int which) {
+    PadTriggers all;
+    memset(&all, 0, sizeof all);
+    all.which = (uint8_t)which;
+    memcpy(all.side, want, sizeof all.side);
+    int r = pad_trigger_effects(&all);
+    if (r < 0 && want[1].mode == PAD_TRIGGER_PULL_EACH && !feel_plainer) {
+        feel_plainer = 1;
+        hos_log("pad: the console does not take a strength for each place of a trigger (0x%08x): the bow's pull is even", (unsigned)r);
+        all.side[1] = pad_trigger_plainer(want[1]);
+        r = pad_trigger_effects(&all);
+    }
+    if ((r < 0 && feel_told < 6) || !feel_told) feel_told++, hos_log("pad: trigger effects L2 %u, R2 %u: the console answered 0x%x", want[0].mode, want[1].mode, (unsigned)r);
+}
+void hos_ps5_pad_feel_tick(int triggers, int light, float rumble) {
+    static int64_t next, next_light;
+    const int64_t now = hos_now_ns();
+    if (now < next) return;
+    next = now + 8000000;
+    const int opening = pad_opening();
+    if (!opening) return;
+    if (opening != feel_opening) {   /* (a pad just opened has the console's own colour and free triggers) */
+        feel_opening = opening, feel_lit = 0;
+        memset(feel_sent, 0, sizeof feel_sent);
+    }
+    PadFeelGame g;
+    hos_oot_pad_feel_now(&g);
+    if (rx_option(1, 0)) g.play = 0;   /* (Trinity's menu is open) */
+    pad_feel_look(&feel, &g, now);
+    PadTrigger want[2];
+    memset(want, 0, sizeof want);
+    if (triggers) pad_feel_triggers(&feel, &g, rumble, now, want);
+    if (feel_plainer) want[1] = pad_trigger_plainer(want[1]);
+    const int which = (memcmp(&want[0], &feel_sent[0], sizeof want[0]) ? 1 : 0) | (memcmp(&want[1], &feel_sent[1], sizeof want[1]) ? 2 : 0);
+    if (which) {
+        pad_feel_send(want, which);
+        memcpy(feel_sent, want, sizeof want);
+    }
+    if (now < next_light) return;
+    next_light = now + 33000000;
+    uint8_t rgb[3];
+    if (pad_feel_light(&feel, &g, light, now, rgb)) {
+        if (!feel_lit || memcmp(rgb, feel_rgb, sizeof rgb)) pad_light_bar(rgb[0], rgb[1], rgb[2]), memcpy(feel_rgb, rgb, sizeof rgb), feel_lit = 1;
+    } else if (feel_lit && light == PAD_LIGHT_OFF) {
+        pad_light_bar_own(), feel_lit = 0;
+    }
+}
+/* The game closes or starts again: both triggers let go, the console's own colour */
+void hos_ps5_pad_feel_end(void) {
+    static const PadTrigger none[2];
+    if (feel_sent[0].mode || feel_sent[1].mode) pad_feel_send(none, 3);
+    memset(feel_sent, 0, sizeof feel_sent);
+    if (feel_lit) pad_light_bar_own(), feel_lit = 0;
+}
 /* The DualSense's motion sensors to the motion controls (host/pad_sdl.c, host/hos_motion.h): the game's gyro aiming, as on
    a PC with a DualSense through SDL. platform.c turns them on (pad_motion) and reads them with each sample (acceleration in
    G, angular velocity in rad/s); they are taken here as SDL's axes (+X right, +Y out of the face buttons, +Z toward the

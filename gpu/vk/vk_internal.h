@@ -364,6 +364,9 @@ int memory_sums_take(uint64_t at, uint64_t through, uint32_t out[4]);
 bool memory_sums_apart(uint64_t guest);   // (whether the block at guest is read from its copies)
 enum CoWhy { kCoPointers, kCoBare, kCoWritten, kCoTexels, kCoRead, kCoLarge, kCoGpuOwn, kCoChanged, kCoNoRoom, kCoWhyCount };
 extern bool g_co_on;     // (the console's order is in use: set once, before anything is recorded)
+void heap_who_log();   // (vk_heap_who.cpp, a test build's: nothing in a release)
+void heap_who_buffer(const void* buffer, uint64_t bytes);
+void heap_who_buffer_gone(const void* buffer);
 extern bool g_co_tail;   // (the frame being recorded is in its tail; the render thread's)
 extern uint64_t g_co_writes;   // (the GPU's writes noted so far where copies are made: one made before, or descriptors that hold it, are not used after it)
 /// Work being recorded reads (or a storage buffer of it writes) the game's memory where it lies: why, and the program or address

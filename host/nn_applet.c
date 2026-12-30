@@ -8,6 +8,7 @@
 #include "options_path.h"
 #ifdef __PROSPERO__
 #include "ps5/env_menu.h"
+#include "ps5/preset_start.h"
 #endif
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -217,6 +218,19 @@ int hos_output_parse(const char *text, uint32_t *w, uint32_t *h) {   /* (an expl
 static uint32_t output_w, output_h;   /* (the explicit size; 0: the game's own) */
 #ifdef __PROSPERO__
 static const char *env_text(const char *name) { return getenv(name); }
+/* (Longshot Trinity v2.0.0) Whether this run plays what Trinity comes with, native 4K, at 1440p with the game's own upscaler, because Remote Play was connected as the title started: what is
+   sent is 1080p at most. The menu's rows are those for the run, and the file keeps the player's (gpu/vk/vk_menu.cpp menu_init). ps5/preset_start.h */
+int hos_ps5_shipped_at_1440(void) {
+    extern int hos_ps5_remote_start;   /* (host/hos_main.c load_remote_env) */
+    static int at = -1;
+    if (at < 0) {
+        PresetStart start;
+        preset_start_read(&start, hos_options_file());
+        at = hos_ps5_remote_start && platform_is_pro() == 1 && !getenv("HOS_OUTPUT_RES") && preset_start_number(&start, env_menu_has_rows(env_text)) == PRESET_SHIPPED;
+        if (at) hos_log("oe: Remote Play is connected: the PS5 Pro's native 4K is played at 2560x1440 with the game's own upscaler for this run");
+    }
+    return at;
+}
 #endif
 static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
     static int read;
@@ -225,8 +239,10 @@ static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
         char text[80] = "";
         const char *e = getenv("HOS_OUTPUT_RES");
 #ifdef __PROSPERO__   /* (Longshot Trinity v1.5.0: an options file from before, whose size longshot_env.txt went over at every start: ps5/env_menu.h env_menu_has_rows) */
-        char since[8];
-        const int real = platform_is_pro() != 1 || ini_text("ps5_presets", since, sizeof since) || env_menu_has_rows(env_text);
+        PresetStart start;   /* (and v2.0.0: what v1.5.0 came with goes on as what Trinity comes with now, ps5/preset_start.h) */
+        uint32_t start_w = 0, start_h = 0;
+        preset_start_read(&start, hos_options_file());
+        const int real = platform_is_pro() != 1 || !preset_start_rows(&start, env_menu_has_rows(env_text), &start_w, &start_h);
 #else
         const int real = 1;
 #endif
@@ -239,10 +255,15 @@ static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
         const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
         const int fresh = !handheld() && !chosen;
         if (fresh) hos_output_default(sw > 0 ? (uint32_t)sw : 0, sh > 0 ? (uint32_t)sh : 0, &output_w, &output_h);
+#ifdef __PROSPERO__
+        if (fresh && !real) output_w = start_w, output_h = start_h;
+        if (!handheld() && hos_ps5_shipped_at_1440()) output_w = 2560, output_h = 1440;
+#endif
         if (output_w == 2048 && output_h == 1152) output_w = output_h = 0;
         if (output_w)
             hos_log("oe: output resolution %ux%u%s", output_w, output_h,
-                    !fresh ? "" : output_w == 2560 && output_h == 1440 ? " (none chosen: the game's)"
+                    !fresh ? "" : output_w == 3840 && output_h == 2160 ? " (none chosen: native 4K)"
+                             : output_w == 2560 && output_h == 1440 ? " (none chosen: the game's)"
                                                                        : " (none chosen: the screen's, smaller than the game's 2560x1440)");
         else hos_log("oe: output resolution 2048x1152 (the game's at graphics scale 1)");
     }

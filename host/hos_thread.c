@@ -8,7 +8,9 @@
 #include "hos_crash_record.h"
 #include "hos_report_prefixes.h"
 #include "log_redact.h"
+#include "late_signal.h"
 #include "stand_watch.h"
+#include "vcore_keep.h"
 #include "test_build.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -71,6 +73,7 @@ struct HosThread {
     HANDLE handle;
     int started;
     int serial;   /* one of the frame's serial threads (hos_thread_serial), set with the name */
+    int frame_worker;   /* one of those or of the game's job systems' workers (host/vcore_keep.h), set with the name */
     /* the kernel side (hos_svc.c): this thread's Horizon handle and the event it blocks on */
     uint32_t kernel_handle;
     HANDLE wake;
@@ -826,6 +829,7 @@ int64_t hos_spin_ns(void) {
 void hos_thread_set_name(HosThread *t, const char *name) {
     snprintf(t->name, sizeof t->name, "%s", name);
     __atomic_store_n(&t->serial, serial_name(t->name), __ATOMIC_RELAXED);   /* (atomic: SetThreadName may name another thread) */
+    __atomic_store_n(&t->frame_worker, serial_name(t->name) || vc_keep_worker(t->name), __ATOMIC_RELAXED);
 #ifdef TRACY_ENABLE
     if (t == cur) HT_THREAD_NAME(t->name);   /* (another thread's: Tracy shows the system's name, set below) */
 #endif
@@ -1911,6 +1915,21 @@ static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
 static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
+/* (Longshot Trinity v1.5.1) HOS_VCORE_KEEP: a core kept for the frame's worker that left it (host/vcore_keep.h); what each way was worth. All under vc_lock */
+static VcKeep vc_keep[8];
+static int vc_keep_on;
+static int64_t vc_keep_count[2][VCK_N];
+void hos_vcore_keep(int on) {
+    AcquireSRWLockExclusive(&vc_lock);
+    vc_keep_on = on != 0;
+    memset(vc_keep, 0, sizeof vc_keep);
+    ReleaseSRWLockExclusive(&vc_lock);
+}
+void hos_vcore_keep_counts(int64_t out[2][VCK_N]) {
+    AcquireSRWLockExclusive(&vc_lock);
+    memcpy(out, vc_keep_count, sizeof vc_keep_count);
+    ReleaseSRWLockExclusive(&vc_lock);
+}
 
 int hos_vcores_on(void) {
     static int on = -1;
@@ -1964,21 +1983,28 @@ static int vc_better(HosThread *a, HosThread *b) {
     if (!a->vc_starved && a->priority != b->priority) return a->priority < b->priority;
     return a->vc_since < b->vc_since;
 }
+/* core c is free, and not kept from t for a better one that will want it back at once (host/vcore_keep.h) */
+static int vc_barred(HosThread *t, int c) {
+    if (!vc_keep_on || !vc_keep[c].until || t->frame_worker || t->vc_starved) return 0;
+    const int64_t now = hos_now_ns();
+    return vc_keep_bars(&vc_keep[c], t->priority, t->vc_queued ? t->vc_since : now, now);
+}
+static int vc_open(HosThread *t, int c) { return !vc_owner[c] && !vc_barred(t, c); }
 /* a free core t may run on (its last one, its ideal one, then the lowest), or -1; holding vc_lock */
 static int vc_free_for(HosThread *t) {
     const unsigned m = vc_allowed(t);
     if (t->core_mask == 0 && t->mask_set) {
         const int pref = vc_pref_core(t);
-        if (pref >= 0 && !vc_owner[pref]) return pref;
+        if (pref >= 0 && vc_open(t, pref)) return pref;
         for (int c = 0; c < vc_cores(); c++)
-            if (!vc_owner[c]) return c;
+            if (vc_open(t, c)) return c;
         return -1;
     }
-    if (t->vc_last > 0 && (m >> (t->vc_last - 1) & 1) && !vc_owner[t->vc_last - 1]) return t->vc_last - 1;
+    if (t->vc_last > 0 && (m >> (t->vc_last - 1) & 1) && vc_open(t, t->vc_last - 1)) return t->vc_last - 1;
     const int ideal = hos_thread_core(t);
-    if ((m >> ideal & 1) && !vc_owner[ideal]) return ideal;
+    if ((m >> ideal & 1) && vc_open(t, ideal)) return ideal;
     for (int c = 0; c < vc_cores(); c++)
-        if ((m >> c & 1) && !vc_owner[c]) return c;
+        if ((m >> c & 1) && vc_open(t, c)) return c;
     return -1;
 }
 /* the guest's TLS core cell follows the core the thread actually holds; a multi-bit mask has none */
@@ -2037,7 +2063,7 @@ static void vc_set_affinity(HosThread *t, int ideal, uint64_t mask) {
 }
 static void vc_take(HosThread *t, int c) {
     vc_owner[c] = t;
-    t->vc_held = c + 1;
+    __atomic_store_n(&t->vc_held, c + 1, __ATOMIC_RELAXED);   /* (atomic: vc_look reads it with no lock) */
     t->vc_last = c + 1;
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     t->vc_starved = 0;
@@ -2060,7 +2086,7 @@ static uint64_t vc_chain_key(HosThread *t) { return 1ULL << 63 | (uint64_t)(uint
 static void vc_grant(int c, HosThread *by) {
     HosThread *best = NULL;
     for (int i = 0; i < vc_nq; i++)
-        if ((vc_allowed(vc_queue[i]) >> c & 1) && (!best || vc_better(vc_queue[i], best))) best = vc_queue[i];
+        if ((vc_allowed(vc_queue[i]) >> c & 1) && (!best || vc_better(vc_queue[i], best)) && !vc_barred(vc_queue[i], c)) best = vc_queue[i];
     if (!best) return;
     vc_st.boosts += best->vc_starved;
     vc_dequeue(best);
@@ -2134,6 +2160,37 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
     hos_profiling_event("vcore_wait %.1f ms from %lld: %s (priority %d) waited for a core: %s; the cores it may use now:%s",
                         waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
 }
+/* One look's sleep of a waiter: 1 ms at most, and no longer than a core free but kept from it stays so (nobody else gives it then) */
+static void vc_doze(HosThread *t, unsigned m) {
+#ifdef __PROSPERO__
+    int64_t ns = 1000000;
+    for (int c = 0; vc_keep_on && c < vc_cores(); c++)
+        if ((m >> c & 1) && !vc_owner[c] && vc_barred(t, c)) {
+            const int64_t left = vc_keep_left(&vc_keep[c], t->vc_since, hos_now_ns());
+            if (left < ns) ns = left > 1000 ? left : 1000;
+        }
+    if (ns < 1000000) {
+        hos_posix_cv_srw_ns(&t->vc_cv, &vc_lock, ns);
+        return;
+    }
+#else
+    (void)m;
+#endif
+    SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
+}
+/* The frame's worker looks for the core it has asked for before it sleeps: the holder lets it go within microseconds, and the system takes longer to wake a thread. vc_lock is let go
+   meanwhile; 1: it has a core */
+static int vc_look(HosThread *t) {
+    ReleaseSRWLockExclusive(&vc_lock);
+    const int64_t end = hos_now_ns() + VC_SPIN_NS;
+    while (!__atomic_load_n(&t->vc_held, __ATOMIC_RELAXED) && hos_now_ns() < end) {
+#if defined(__x86_64__) || defined(_M_X64)
+        __builtin_ia32_pause();
+#endif
+    }
+    AcquireSRWLockExclusive(&vc_lock);
+    return t->vc_held != 0;
+}
 static void vc_acquire(HosThread *t) {
     static int64_t esc_better = -1, esc_eq, slice, starve;
     if (esc_better < 0) {
@@ -2144,7 +2201,8 @@ static void vc_acquire(HosThread *t) {
     }
     AcquireSRWLockExclusive(&vc_lock);
     vc_st.takes++;
-    int c = vc_free_for(t);
+    vc_keep_count[vc_keep_on][VCK_TAKES] += t->frame_worker != 0;
+    int c = vc_free_for(t), looked = 0;
     if (c >= 0) {
         vc_take(t, c);
         ReleaseSRWLockExclusive(&vc_lock);
@@ -2192,7 +2250,7 @@ static void vc_acquire(HosThread *t) {
             }
             vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
         }
-        SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
+        if (!(worst && vc_keep_on && t->frame_worker && !looked++ && vc_look(t))) vc_doze(t, m);
         if (t->vc_held) {   /* granted by a release */
             how = 0;
             break;
@@ -2235,6 +2293,12 @@ static void vc_acquire(HosThread *t) {
     vc_st.wait_ns += waited;
     if (waited > vc_st.max_ns) vc_st.max_ns = waited;
     if (vc_log_ns() && waited >= vc_log_ns()) vc_long_wait(t, waited, how, vc_allowed(t));
+    int64_t *const kept = vc_keep_count[vc_keep_on];
+    if (!t->frame_worker) kept[VCK_OTHER_WAITS]++, kept[VCK_OTHER_NS] += waited;
+    else {
+        kept[VCK_WAITS]++, kept[VCK_WAIT_NS] += waited;
+        if (how == 0 && t->vc_by[0] && t->vc_by_asked >= 0) kept[VCK_ASKS]++, kept[VCK_LET_NS] += t->vc_by_asked, kept[VCK_RUN_NS] += hos_now_ns() - t->vc_held_at;
+    }
     if (hos_fps_timing || t->serial) t->vc_wait_total += waited;
     vc_stats_locked(hos_now_ns());
     ReleaseSRWLockExclusive(&vc_lock);
@@ -2246,9 +2310,11 @@ static void vc_release_locked(HosThread *t) {
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     vc_grant(c, t);
 }
+/* t gives its core up for a block; a frame's worker will want it back in a moment (host/vcore_keep.h) */
 static void vc_release(HosThread *t) {
     if (!t->vc_held) return;
     AcquireSRWLockExclusive(&vc_lock);
+    if (vc_keep_on && t->frame_worker) vc_keep[t->vc_held - 1] = (VcKeep){hos_now_ns() + VC_KEEP_NS, t->priority};
     vc_release_locked(t);
     ReleaseSRWLockExclusive(&vc_lock);
 }
@@ -2435,6 +2501,76 @@ static DWORD WINAPI stand_main(void *arg) {
         Sleep(4);
     }
     return 0;
+}
+/* (Longshot Trinity v1.5.1) The late watch (host/late_signal.h): the renderer says when it begins to wait for the game's word that a frame's data is there, and when it has it */
+static volatile int64_t late_since;
+void hos_late_signal(int waits) { __atomic_store_n(&late_since, waits ? hos_now_ns() : 0, __ATOMIC_RELEASE); }
+static LateSeen *late_add(LateLook *l, int kind) {
+    if (l->n == (int)(sizeof l->seen / sizeof *l->seen)) return NULL;
+    LateSeen *s = &l->seen[l->n++];
+    memset(s, 0, sizeof *s), s->kind = kind;
+    return s;
+}
+static void late_look(LateLook *l) {
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads; i++) {   /* (those that stand: their registers and stacks are as they left them) */
+        HosThread *t = threads[i];
+        if (!t->frame_worker || t->vc_held || t->vc_queued) continue;
+        const int main_one = !strcmp(t->name, "sead::MainThread");
+        LateSeen *s = late_add(l, main_one ? LATE_MAIN : LATE_STANDS);
+        if (!s) break;
+        snprintf(s->name, sizeof s->name, "%.40s", main_one ? "stands" : t->name);
+        if (!main_one)   /* (all of a system's workers as one) */
+            for (size_t n = strlen(s->name); n && s->name[n - 1] >= '0' && s->name[n - 1] <= '9';) s->name[--n] = 0;
+        stand_code(t->run_ctx ? t->run_ctx : &t->ctx, s->code, LATE_CODES, 0, 0);
+    }
+    ReleaseSRWLockShared(&threads_lock);
+    AcquireSRWLockExclusive(&vc_lock);
+    for (int k = 0; k < vc_cores(); k++) {
+        HosThread *o = vc_owner[k];
+        LateSeen *s = o ? late_add(l, LATE_ON) : NULL;
+        if (!s) continue;
+        snprintf(s->name, sizeof s->name, "%d %.40s", k, o->name);
+        if (!o->run_ctx && o->stack && o->stack_size > 64) stand_code(&o->ctx, s->code, LATE_CODES, o->stack, o->stack + o->stack_size);   /* (as stand_look's) */
+    }
+    for (int i = 0; i < vc_nq; i++) {
+        HosThread *t = vc_queue[i];
+        if (!t->frame_worker) continue;
+        LateSeen *s = late_add(l, LATE_WANTS);
+        if (!s) break;
+        const int c = __builtin_ctz(vc_allowed(t));
+        snprintf(s->name, sizeof s->name, "%.30s for %d, which %.30s has", t->name, c, vc_owner[c] ? vc_owner[c]->name : "nobody");
+    }
+    ReleaseSRWLockExclusive(&vc_lock);
+}
+static DWORD WINAPI late_main(void *arg) {
+    static LateWatch w;
+    static LateLook l;
+    static char line[LATE_LINE];
+    const int64_t began = hos_now_ns();
+    (void)arg;
+    for (;;) {
+        const int64_t now = hos_now_ns();
+        l.since = __atomic_load_n(&late_since, __ATOMIC_ACQUIRE), l.n = 0;
+        if (l.since && now - l.since >= LATE_FROM_NS) late_look(&l);
+        if (late_watch_step(&w, &l, now)) {
+            for (int k = 0; k < LATE_KINDS; k++)
+                for (int again = 0; again < (k == LATE_ON ? 3 : 1) && (late_watch_line(&w, k, (now - began) / 1e9, line, sizeof line) || !k); again++) hos_log("%s", line);
+            late_watch_clear(&w);
+        }
+        Sleep(1);
+    }
+    return 0;
+}
+void hos_late_watch_start(void) {
+#ifdef __PROSPERO__
+    const int normal = TRINITY_TEST_BUILD && TRINITY_TEST_LATE;
+#else
+    const int normal = 0;
+#endif
+    if (!hos_vcores_on() || !env_on_or("HOS_LATE_WATCH", normal)) return;
+    const HANDLE h = CreateThread(NULL, 0, late_main, NULL, 0, NULL);
+    if (h) CloseHandle(h);
 }
 void hos_stand_watch_start(void) {
 #ifdef __PROSPERO__

@@ -105,6 +105,8 @@ template <class Log> int report(const char* const* env, Log log) {
             set += (n_set++ ? ", " : "") + name + "=" + value + " (" + kind_name(r->kind) + ")";
         } else if (!ours(name.c_str(), name.size())) {
             continue;   // (a LONGSHOT_ name that is no switch of the game's)
+        } else if (!name.compare(0, 8, "HOS_PS5_") || name == "RX_VK_FG_AUTO_ROOM_MB" || name == "RX_VK_PIPE_AREAS") {   // (Longshot Trinity v2.0.0: the console's own, host/ps5/pro_settings.h: no rows)
+            set += (n_set++ ? ", " : "") + name + "=" + std::string(eq + 1).substr(0, 48) + " (ps5)";
         } else if (const Gone* g = find_gone(name.c_str())) {
             strangers++;
             log(("vk: " + name + " is set, and is no longer a switch (since " + g->since + "): " + g->became).c_str());

@@ -117,6 +117,9 @@ BROKEN = {
     # (every program in one list: the numbers of the test's few would hardly ever share one)
     "another program's way (v1.4.4's list)": [ONE_LIST, ("if (bk.state_of[i] != is || bk.serial_of[i] != s.prog.serial || bk.prim_of[i] != prim) continue;", "if (bk.state_of[i] != is) continue;"), ("h.add(&s.prog, sizeof s.prog), ", "")],
     "whose way was drawn last": ("cur = r, cur_serial = r->prog.serial, cur_gen = r->prog_gen, cur_prim = r->prim;", "cur = r; if (!cur_serial) cur_serial = r->prog.serial, cur_gen = r->prog_gen; cur_prim = r->prim;"),
+    "the snow's set after another program (Longshot Trinity)": ("cb.pipeline = pl, cb.snow_layout = VK_NULL_HANDLE;", "cb.pipeline = pl;"),
+    "the snow's pipeline of a jump": ("            pl = snowed->pipeline;\n", ""),
+    "the snow of another camera": (" && slot() != cb.snow_slot) return run_no(bk, kRunCall);", " && false) return run_no(bk, kRunCall);"),
     "a set not to be had": ("    if (!set) return false;\n    const RunShape& sh = *r.shape;\n    cur->pool_sets++", "    if (!set) return true;\n    const RunShape& sh = *r.shape;\n    cur->pool_sets++"),
 }
 
@@ -206,6 +209,7 @@ def main():
         w = Path(d) / name
         w.mkdir()
         (w / "draw_runs.h").write_text(changed(name, change), encoding="utf-8")
+        (w / "snow_bind.inc").write_text(block((ROOT / "gpu/vk/draw_snow.h").read_text(encoding="utf-8"), "void snow_bind("), encoding="utf-8")
         exe = w / ("t.exe" if sys.platform == "win32" else "t")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-w", "-I", str(w), str(ROOT / "tests/draw_runs_test.cpp"), "-o", str(exe)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True, timeout=600)

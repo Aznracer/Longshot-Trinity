@@ -1766,6 +1766,18 @@ bool program_modules_dropped(const Program& p) {
     return it != module_remake::dropped.end() && it->second.program == &p;
 }
 
+bool program_cache_stage_code(const Program& prog, size_t stage, std::vector<uint32_t>& spirv) {
+    if (stage >= prog.stages.size()) return false;
+    const Stage& st = prog.stages[stage];
+    if (lazy_module_code(st.module, spirv)) return true;
+    if (!st.code_words || !st.code_at) return false;
+    spirv.resize((size_t)st.code_words);
+    if (st.code_at & kInStore) return read_code(nullptr, nullptr, st.code_at, st, spirv);
+    FILE* const in = !disk_path.empty() ? fopen(disk_path.c_str(), "rb") : nullptr;
+    const bool ok = in && _fseeki64(in, st.code_at, SEEK_SET) == 0 && fread(spirv.data(), 4, spirv.size(), in) == spirv.size();
+    if (in) fclose(in);
+    return ok;
+}
 bool program_cache_complete_graphics(const Program& prog) {
     if (prog.failed) return false;
     if (!module_remake::any.load(std::memory_order_acquire)) return true;

@@ -116,7 +116,15 @@ project() {   # name revision [clone options]
 }
 project PS5_Mesa "$MESA_REV" --no-checkout   # (its revision is exported by PS5_Vulkan's build: no files of its own)
 project PS5_PayloadSDK "$SDK_REV" --no-checkout
+# (Longshot Trinity) ps5/mihawkgen-patches over that revision: the files they change are made afresh from it each time
+mihawkgen_patches=("$root"/ps5/mihawkgen-patches/*.patch)
+mapfile -t mihawkgen_files < <(sed -n 's|^+++ b/||p' "${mihawkgen_patches[@]}" | sort -u)
+[[ ! -d $projects/PS5_MihawkGen/.git ]] || git -C "$projects/PS5_MihawkGen" checkout -q -- "${mihawkgen_files[@]}"
 project PS5_MihawkGen "$MIHAWKGEN_REV"
+for patch in "${mihawkgen_patches[@]}"; do
+    git -C "$projects/PS5_MihawkGen" apply "$patch" || die "$patch does not apply to PS5_MihawkGen ${MIHAWKGEN_REV:0:11}"
+    note "$(basename "$patch")"
+done
 # (PS5_Vulkan looks for its forks beside itself: these name where they are here)
 export PS5_PAYLOAD_SDK_FORK="$projects/PS5_PayloadSDK" PS5_MESA_FORK="$projects/PS5_Mesa"
 

@@ -45,6 +45,8 @@
 
 #include "vk_paths.h"
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
+#include "lazy_modules.h"
+#include "pcache_entries.h"
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
 #include "ahead.h"       // (v1.4.0: a second thread that finds the next draws' programs and pipelines)
@@ -58,10 +60,12 @@
 #include "page_table_census.h"
 #include "flat_map.h"
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
-#include "grass_distance.h"
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
+#include "vk_festive.h"   // (Longshot Trinity: the Christmas event)
+#include "vk_snow.h"      // (Longshot Trinity: its snow on the ground)
+#include "vk_progcache.h" // (make_module: draw_snow.h)
 #include "vk_temporal.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
@@ -137,6 +141,16 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "../../host/ps5/env_menu.h"
 #endif
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
+
+#ifdef __PROSPERO__
+// (ps5/mesa-patches/0008-kept-once.patch: src/vulkan/runtime/vk_pipeline_cache.h. Another driver has none)
+struct vk_pipeline_cache_file {
+    uint64_t (*at)(const void* data, size_t size, uint32_t* mark);
+    bool (*read)(uint64_t at, uint32_t mark, void* data, size_t size);
+};
+extern "C" struct vk_pipeline_cache_file vk_pipeline_cache_file __attribute__((weak));
+extern "C" int platform_is_pro(void);   // (host/ps5/platform.h: 1 on a PS5 Pro)
+#endif
 
 namespace mkwvk {
 static bool route_scene_format(VkFormat f);   // (the FPS counter footer's, below upscale_stub)
@@ -1277,6 +1291,7 @@ struct PlayCache {
     std::atomic<int64_t> built{0};   // (pipelines put into it)
     // (of play's pipelines while it was the generation: from the driver's own cache, compiled, from pcache)
     std::atomic<int64_t> from_driver{0}, compiled{0}, from_start{0};
+    int failed = 0;                  // (play_cache_save's: so many times not written)
 };
 std::atomic<PlayCache*> play_cache{nullptr};   // (null before play, and without pipelineCreationCacheControl)
 uint32_t play_seq = 0;                         // (the highest play file number read or written)
@@ -1284,21 +1299,82 @@ constexpr size_t kPlayFilesKept = 16;
 std::string play_path(uint32_t n) {
     return pcache_dir + "longshot_vk_pipelines_play_" + std::to_string(n) + ".bin";
 }
+#ifdef __PROSPERO__
+/// (v2.0.0, pcache_entries.h) pcache's entries as they are in its file
+pcache_entries::File& pcache_entry_file() {
+    static auto* const file = new pcache_entries::File;   // (never deleted: the driver asks for as long as there is a cache)
+    return *file;
+}
+struct PcacheEntriesStay {
+    PcacheEntriesStay(const PipelineCacheFile& data, const std::string& path) {
+        static const bool on = env_on_or("RX_VK_PCACHE_ENTRIES", true);
+        if (!on || data.empty()) return;
+        if (!&vk_pipeline_cache_file) {
+            logf("vk: pipeline cache: its entries are copied into memory: this driver can not leave them in the file");
+            return;
+        }
+        if (!pcache_entry_file().begin(path.c_str(), data.data(), data.size())) {
+            logf("vk: pipeline cache: its entries are copied into memory: its file was not had a second time (%s)", errno ? strerror(errno) : "there is one already");
+            return;
+        }
+        vk_pipeline_cache_file.read = [](uint64_t at, uint32_t mark, void* to, size_t n) { return pcache_entry_file().read(at, mark, to, n); };
+        vk_pipeline_cache_file.at = [](const void* from, size_t n, uint32_t* mark) { return pcache_entry_file().at(from, n, mark); };
+    }
+    ~PcacheEntriesStay() {
+        if (&vk_pipeline_cache_file && vk_pipeline_cache_file.at) vk_pipeline_cache_file.at = nullptr, pcache_entry_file().end();
+    }
+};
+/// All of pcache's data is fetched while this is there; good(): and none of it was missing, or what is written would hold less than the file did
+struct PcacheWhole {
+    explicit PcacheWhole(VkPipelineCache cache) : on(cache == pcache), failed(pcache_entry_file().failed()) {
+        if (on) pcache_entry_file().whole(true);
+    }
+    ~PcacheWhole() {
+        if (on) pcache_entry_file().whole(false);
+    }
+    bool good() const { return !on || pcache_entry_file().failed() == failed; }
+    const bool on;
+    const int64_t failed;
+};
+void pcache_entries_log() {
+    const auto s = pcache_entry_file().stats();
+    if (s.left_n)
+        logf("vk: pipeline cache: %lld entries, %lld MB, stayed in the file (RX_VK_PCACHE_ENTRIES); %lld asked for since, %.1f MB, %.3f ms each, the longest %.2f ms since the last line; %lld "
+             "not to be read again", (long long)s.left_n, (long long)(s.left_bytes >> 20), (long long)s.reads, (double)s.read_bytes / 1048576, s.reads ? (double)s.read_ns / 1e6 / (double)s.reads : 0.0,
+             (double)s.longest_ns / 1e6, (long long)s.failed);
+}
+#else
+struct PcacheEntriesStay {
+    template <class T> PcacheEntriesStay(const T&, const std::string&) {}
+};
+struct PcacheWhole {
+    explicit PcacheWhole(VkPipelineCache) {}
+    bool good() const { return true; }
+};
+void pcache_entries_log() {}
+#endif
 /// A cache's data written whole to path, through a .tmp moved over it: its size, 0 when it is not in place (also when the
 /// fetch lock was not had within wait_ms, PcacheFetch: the file's write is outside it)
 size_t play_file_write(VkPipelineCache cache, const std::string& path, int wait_ms = -1, bool queue = true) {
+    PcacheWhole whole(cache);
     size_t n = 0;
     {
         PcacheFetch fetch(wait_ms, queue);
         if (!fetch.held() || vkGetPipelineCacheData(dev.device, cache, &n, nullptr) != VK_SUCCESS || !n) return 0;
     }
+    const auto said = [&](const char* what) {   // (Longshot Trinity v2.0.0: a file not written was never told)
+        static std::atomic<int> told{0};
+        if (told++ < 6) logf("vk: pipeline cache: %s not written (%zu KB): %s%s", path.c_str(), n >> 10, what, PipelineCacheFile::last_stop().c_str());
+        return (size_t)0;
+    };
     auto data = PipelineCacheFile::writable(path, n);
-    if (data.empty()) return 0;
+    if (data.empty()) return said("");
     {   // (a cache grown since its size was asked does not fit: not written, tried again at the next save)
         PcacheFetch fetch(wait_ms, queue);
-        if (!fetch.held() || vkGetPipelineCacheData(dev.device, cache, &n, data.data()) != VK_SUCCESS) return 0;
+        if (!fetch.held()) return 0;
+        if (vkGetPipelineCacheData(dev.device, cache, &n, data.data()) != VK_SUCCESS || !whole.good()) return said("it grew meanwhile, or a part of it was not read");
     }
-    return data.publish(n) ? n : 0;
+    return data.publish(n) ? n : said("");
 }
 extern bool pcache_no_save;   // (pcache_init, below: the file not read, RX_VK_PCACHE_LOAD or pcache_load.h)
 /// (pcache_init, before any other thread has pcache) the play files the last starts wrote, merged into pcache; at kPlayFilesKept
@@ -1310,6 +1386,11 @@ size_t play_files_merge() {
     if (pcache_no_save) return 0;
     std::vector<std::string> merged;
     size_t merged_kb = 0;
+#ifdef __PROSPERO__   // (Longshot Trinity v2.0.0: a session leaves some thirty files; the next start makes them one, without writing the 270 MB file again: play_files_as_one)
+    VkPipelineCache all = VK_NULL_HANDLE;
+    VkPipelineCacheCreateInfo empty{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    if (vkCreatePipelineCache(dev.device, &empty, nullptr, &all) != VK_SUCCESS) all = VK_NULL_HANDLE;
+#endif
     std::error_code ec;
     static const std::string pre = "longshot_vk_pipelines_play_", suf = ".bin";
     for (const auto& e : std::filesystem::directory_iterator(pcache_dir, ec)) {
@@ -1334,10 +1415,25 @@ size_t play_files_merge() {
             continue;
         }
         if (vkMergePipelineCaches(dev.device, pcache, 1, &tmp) == VK_SUCCESS) merged.push_back(path), merged_kb += part.size() >> 10;
+#ifdef __PROSPERO__
+        if (all && !merged.empty() && merged.back() == path && vkMergePipelineCaches(dev.device, all, 1, &tmp) != VK_SUCCESS) vkDestroyPipelineCache(dev.device, all, nullptr), all = VK_NULL_HANDLE;
+#endif
         vkDestroyPipelineCache(dev.device, tmp, nullptr);
     }
     if (!merged.empty()) logf("vk: pipeline cache: %zu play files merged (%zu KB)", merged.size(), merged_kb);
+#ifdef __PROSPERO__
+    constexpr size_t kPlayKeptApartKb = 96 << 10;   // (their entries are copied into memory, those of the one file stay in it: past this they go into that)
+    size_t one = 0;
+    if (all && merged.size() >= 4 && merged_kb < kPlayKeptApartKb && (one = play_file_write(all, play_path(play_seq + 1)))) {
+        play_seq++;
+        for (const std::string& path : merged) remove(path.c_str());
+        logf("vk: pipeline cache: they are one play file now (%zu KB)", one >> 10);
+    }
+    if (all) vkDestroyPipelineCache(dev.device, all, nullptr);
+    if (merged_kb >= kPlayKeptApartKb) {
+#else
     if (merged.size() >= kPlayFilesKept) {   // (into the one file, here at the start, and out of the play files)
+#endif
         if (const size_t wrote = play_file_write(pcache, pcache_path)) {
             for (const std::string& path : merged) remove(path.c_str());
             logf("vk: pipeline cache: the play files written into it (%zu KB)", wrote >> 10);
@@ -1415,6 +1511,13 @@ void play_cache_save(int wait_ms = -1, bool queue = true) {
                  play_seq, wrote >> 10, (long long)old->built.load(), (long long)old->from_driver.load(), (long long)old->compiled.load(),
                  (long long)old->from_start.load());
             predicted_use_log();
+            vkDestroyPipelineCache(dev.device, old->cache, nullptr);
+            old->cache = VK_NULL_HANDLE;
+            it = unsaved.erase(it);
+        } else if (++old->failed >= 3) {   // (Longshot Trinity v2.0.0: written three times over and not taken: let go, or it and each one after it stay in memory to the end)
+            static std::atomic<int> told{0};
+            if (told++ < 4) logf("vk: pipeline cache: a play generation let go, three times not written: %lld pipelines, %lld from the driver's cache, %lld compiled", (long long)old->built.load(),
+                                 (long long)old->from_driver.load(), (long long)old->compiled.load());
             vkDestroyPipelineCache(dev.device, old->cache, nullptr);
             old->cache = VK_NULL_HANDLE;
             it = unsaved.erase(it);
@@ -1631,11 +1734,15 @@ void pcache_init() {
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     ci.initialDataSize = data.size();
     ci.pInitialData = data.empty() ? nullptr : data.data();
-    if (vkCreatePipelineCache(dev.device, &ci, nullptr, &pcache) != VK_SUCCESS) {
-        ci.initialDataSize = 0, ci.pInitialData = nullptr;
-        vkCreatePipelineCache(dev.device, &ci, nullptr, &pcache);
+    {
+        const PcacheEntriesStay stay(data, pcache_path);   // (gone before the file's view is)
+        if (vkCreatePipelineCache(dev.device, &ci, nullptr, &pcache) != VK_SUCCESS) {
+            ci.initialDataSize = 0, ci.pInitialData = nullptr;
+            vkCreatePipelineCache(dev.device, &ci, nullptr, &pcache);
+        }
     }
     logf("vk: pipeline cache %s (%zu KB)", pcache_path.c_str(), data.size() >> 10);
+    pcache_entries_log();
     data = {};
     if (pcache && !off) play_files_merge();
     // (what it holds as read, the play files too: a save of data that size has nothing to add to the files)
@@ -1690,6 +1797,8 @@ VkPrimitiveTopology pipeline_topology(const Program& p, VkPrimitiveTopology draw
 }
 
 /// A graphics pipeline: built on a worker (vk_jobs.h); ready once pipeline is set (null: it failed)
+struct SnowPipe;   // (Longshot Trinity, draw_snow.h: the same with the Christmas event's snow in it)
+struct SnowPipeGone { void operator()(SnowPipe* k) const; };
 struct PipeEntry {
     std::atomic<bool> ready{false};
     std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};   // (a fast-linked one first, the worker's full build over it)
@@ -1697,6 +1806,7 @@ struct PipeEntry {
     std::atomic<uint8_t> quick{0};   // (longshot: quick_pipeline's, before the full build: quick_pipe.h's kNone, kMaking, kTried)
     std::atomic<uint32_t> area{0};       // (grapnel, PR1: the area it was last drawn in, pr_area)
     std::atomic<bool> job_open{false};   // (grapnel, PR1: a worker's build of it is queued or running: not let go)
+    std::unique_ptr<SnowPipe, SnowPipeGone> snow;   // (the replay thread's: null until a draw asked for it)
 };
 std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the replay thread's)
 // (grapnel, from rimidalv333's Longshot Oberon, PR1) Pipelines of areas left behind let go (pipe_areas.h says how an area is
@@ -2596,6 +2706,18 @@ uint64_t notes_stamp() {
 }
 bool notes_stamp_ok(uint64_t stamp) { return stamp == notes_stamp() || pipelines_stamp_ok(stamp); }
 /// A notes file read with a stamp from before notes_stamp: its head stamped anew, so that the next translator change keeps it
+/// (PS5) Whether the notes of a whole preparation stay for play (precompile_run says why)
+bool prepared_notes_kept() {
+    static const bool kept = [] {
+        const char* e = getenv("RX_VK_PS5_KEEP_NOTES");
+#ifdef __PROSPERO__
+        return e && *e ? atoi(e) != 0 : platform_is_pro() == 1;
+#else
+        return !e || atoi(e) != 0;
+#endif
+    }();
+    return kept;
+}
 void notes_restamp(const std::string& path, uint64_t had) {
     if (had == notes_stamp()) return;
     if (FILE* f = fopen(path.c_str(), "r+b")) {
@@ -4932,19 +5054,7 @@ void ub_snap_check(UbSnap* memo, bool hit, uint64_t addr, uint8_t* dst, uint64_t
         memo->bytes.assign(now.begin(), now.end());
     }
 }
-// (longshot) The Grass distance row (opts.grass_distance): how far the short decorative blades reach (Kokiri Forest's
-// tufts, the moss on its stones). The game draws them from patches that a compute program picks around Link (383a566958350efe), its
-// scene buffer's word 75 the radius (22 m); where 383a doesn't run (Zora's Domain) the game's GPU culling, b612216258832b9c,
-// hands them out within the same word 75 (30 m there), so both programs' copy is scaled: with b612's left alone, the fades
-// moved past its radius and whole patches popped in at its edge. Each blade goes through a random cut by its distance in the task stage of
-// both programs that draw it: 43ec86f35fd937b9 (the colour) and 8a8304edb7bdf4bf (a pass over the same blades), words 46 and
-// 47 of their scene buffer (the shaders' c3) giving a fade from 12 to 22 m. At n times the reach the radius is n times as
-// large and both fades n times as far: the copy the GPU reads is changed, never the game's memory. Only a positive value of
-// those words is changed (the same buffer slot has other numbers in other stages). Large-scale flowing simulated turf is
-// controlled separately by Simulated turf; its demand is served by the adaptive private lists above.
-// RX_VK_GRASS_DISTANCE=<n> (1 to 8) over the row for a run
 thread_local int ubo_ssbo_fast_mode = 1;
-thread_local float rec_grass_reach = 1.0f;
 thread_local int draw_overhead_lean_mode = 1;
 thread_local uint32_t tl_gp_log_div = 0;
 thread_local draw_overhead_lean::CheckStats draw_lean_stats{};
@@ -5078,25 +5188,11 @@ thread_local ReadSpan tl_geometry_span{};
     return geometry_bind_at(addr, size);
 }
 
-thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
-float grass_reach() {
-    static const char* const env = getenv("RX_VK_GRASS_DISTANCE");
-#ifdef __PROSPERO__   // (as RX_VK_ANISO's)
-    static const float forced = env && *env && env_menu_grass_row(atof(env)) == ENV_MENU_NO_ROW ? std::clamp((float)atof(env), 1.0f, 8.0f) : 0.0f;
-#else
-    static const float forced = env && *env ? std::clamp((float)atof(env), 1.0f, 8.0f) : 0.0f;
-#endif
-    if (forced > 0.0f) return forced;
-    static const float times[] = {1.0f, 2.0f, 3.0f, 4.0f};
-    const int v = menu_grass_distance();
-    return v >= 0 && v < 4 ? times[v] : 1.0f;
-}
 void ubo_ssbo_fast_begin_recording() {
     static const int env = parse_ubo_ssbo_fast_env();
     // (HOS_AB=RX_VK_UBO_SSBO_FAST=<v>: each recording runs one way whole)
     const int v = host && host->ab_value ? host->ab_value("RX_VK_UBO_SSBO_FAST", env) : env;
     ubo_ssbo_fast_mode = std::clamp(v, 0, 2);
-    rec_grass_reach = grass_reach();
 }
 void span_heat_plain_begin_recording() {
     static const int env = draw_overhead_lean::parse_mode(getenv("RX_VK_SPAN_HEAT_PLAIN"));
@@ -5197,42 +5293,6 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
         const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
                                               dev.props.limits.maxUniformBufferRange);
-        if (index == 3 && ub_prog_key && (ubo_ssbo_fast_mode != 1 || rec_grass_reach != 1.0f)) {   // (the Grass distance row: grass_reach)
-            uint16_t words[2];
-            int power[2];
-            const int nw = grass_words(ub_prog_key, words, power);
-            const float live_reach = (nw && ubo_ssbo_fast_mode != 1) ? grass_reach() : rec_grass_reach;
-            if (ubo_ssbo_fast_mode == 2 && nw) {
-                ubo_ssbo_fast_checks++;
-                if (live_reach != rec_grass_reach) {
-                    ubo_ssbo_fast_mismatches++;
-                    if (ubo_ssbo_fast_mismatches <= 20)
-                        logf("vk: ubo_ssbo_fast grass_reach mismatch (prog=%016llx): cached=%g live=%g",
-                             (unsigned long long)ub_prog_key, (double)rec_grass_reach, (double)live_reach);
-                }
-                ubo_ssbo_fast_log_summary_if_due();
-            }
-            const float reach = nw ? live_reach : 1.0f;
-            if (nw && reach != 1.0f && stream_reserve(n, align)) {
-                const EarlyWholeReads whole;   // (early_start.h: changed below)
-                uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
-                if (at == UINT64_MAX) {
-                    at = stream_alloc(n, align);
-                    if (at == UINT64_MAX) return bi;
-                    memory_read_as_submitted(u.addr, cur->mapped + at, n);
-                }
-                early_read(u.addr, cur->mapped + at, n);   // (early_start.h: changed below, so not a copy that can be made again: a word gone by)
-                grass_patch(ub_prog_key, index, cur->mapped + at, n, reach, [&](uint16_t word, float was, float v) {
-                    static std::mutex told_mu;   // (once for each program and word: what the row changes)
-                    static std::set<std::pair<uint64_t, uint16_t>> told;
-                    std::lock_guard<std::mutex> lk(told_mu);
-                    if (told.insert({ub_prog_key, word}).second)
-                        logf("vk: Grass distance %gx: program %016llx word %u %g -> %g", (double)reach,
-                             (unsigned long long)ub_prog_key, (unsigned)word, (double)was, (double)v);
-                });
-                return {cur->stream, at, n};
-            }
-        }
         // (updates the stream made to this range in this submission or ones still in flight: a copy with them in)
         // (room first: the overlay copies into the stream's mapping, which a move to a bigger stream in the middle would change)
         const bool ub_may_overlap = ubo_ssbo_fast_mode == 0 || ub_active_may_overlap(u.addr, n);
@@ -5328,7 +5388,6 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     if (index >= 3) {
         const nvn_p_bind_buf& u = s.ubo[st.nvn_stage][index - 3];
         if (!u.addr) return *out = {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE}, true;
-        if (index == 3 && ub_prog_key && rec_grass_reach != 1.0f) return false;   // (the Grass distance row)
         const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
         const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want), dev.props.limits.maxUniformBufferRange);
         if (ub_active_may_overlap(u.addr, n)) return false;   // (updates the stream made to it: an overlay)
@@ -5342,6 +5401,21 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     if (c.at == UINT64_MAX || c.bind_gen != (index == 2 ? s.tex_gen : s.ssbo_gen)[st.nvn_stage] || c.size < n || c.checked < n) return false;
     return *out = {c.buf, c.at, n}, true;
 }
+
+}  // namespace
+/// (vk_festive.h) A uniform block of the game's as a draw binds it: uniform_range's plain way, with no program's say in it
+BufferRef uniform_bind(uint64_t addr, uint64_t n) {
+    const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
+    if (stream_reserve(n, align))
+        if (const uint64_t at = ub_overlay(addr, n, cur->mapped, stream_alloc, align); at != UINT64_MAX) return {cur->stream, at, n};
+    if (const BufferRef b = fast_read_bind(addr, n); b && !(b.offset & (align - 1))) return {b.buffer, b.offset, n};
+    const uint64_t at = stream_alloc(n, align);
+    if (at == UINT64_MAX) return {};
+    read_for_copy(addr, cur->mapped + at, n);
+    early_copied(addr, cur->mapped + at, n);
+    return {cur->stream, at, n};
+}
+namespace {
 
 struct DescWriter {
     struct DepthSample {
@@ -7857,11 +7931,15 @@ struct CmdBound {
     VkShaderStageFlags push_stages = 0;
     uint8_t push_data[kPushSize]{};
     bool push_valid = false;
+    VkDescriptorSet snow_set = VK_NULL_HANDLE;   // (draw_snow.h: set 1, and the layout it was bound with)
+    VkPipelineLayout snow_layout = VK_NULL_HANDLE;
+    int snow_slot = -1;
     /// Commands recorded by something else bound a pipeline and set state of their own, but no index buffer (a masked
     /// clear): the next draw binds its pipeline, vertex streams and descriptors and sets its dynamic state again
     void reset_keeping_index() {
         dyn_valid = false, desc.valid = false, vb_valid = false, pipeline = VK_NULL_HANDLE;
         push_valid = false, push_layout = VK_NULL_HANDLE, push_stages = 0;
+        snow_set = VK_NULL_HANDLE, snow_layout = VK_NULL_HANDLE, snow_slot = -1;
         vertex_set.on = false;   // (the next draw binds its vertex streams again, as vb_valid above asks)
     }
     /// A new command buffer, or commands recorded by something else that may have bound anything (an upscaler's stand-in):
@@ -10580,6 +10658,8 @@ struct FallbackBuffers {
 TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
 thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;   // (the last fallback_record's: its header is the draw's command)
 
+/// The task workgroups of a direct draw's batch (draw() splits a longer one): the slots, so that a batch whose every thread
+/// starts a meshlet still fits the map. An indirect draw, which the CPU cannot split, keeps more, MeshFallbackTaskGroups
 uint32_t fallback_task_groups(const Program& p) {
     return Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY / std::max(1u, p.fallback_task_threads);
 }
@@ -10592,7 +10672,6 @@ uint64_t fallback_buffer_address(VkBuffer buffer) {
 
 bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     if (!p.fallback_vertices_per_workgroup || !p.fallback_record_words) return false;
-    const uint64_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
     // (the header, the draw's command, the allocator and the mesh dispatch, and then a fixed area every program takes records
     // from, a primitive's corners at a time: only the primitives the mesh workgroups output, not a slot's worst case each.
     // Slots a primitive could fill were ~650 MB for the floor grass's ~13900 slots; it outputs ~17 MB)
@@ -10607,9 +10686,9 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     // (the most a recording thread's records buffer takes: its size follows the switches only, and emit_spirv.h's static_assert
     // keeps every layout under it)
     if (records > Shader::Backend::SPIRV::MESH_FALLBACK_RECORDS_LIMIT) return false;
-    // (the map, a slot a started mesh workgroup, and a payload a task workgroup, its threads' meshlets sharing it)
-    const uint64_t threads = std::max(1u, p.fallback_task_threads);
-    const uint64_t payload = p.fallback_task ? capacity * 4 + (capacity + threads - 1) / threads * (uint64_t)p.fallback_payload_words * 4 : 0;
+    // (the map, a slot a started mesh workgroup, and a payload for each task workgroup a draw keeps, its
+    // threads' meshlets sharing it: emit_spirv.h MeshFallbackTaskGroups, more than the slots' 65535 / threads)
+    const uint64_t payload = p.fallback_task ? Shader::Backend::SPIRV::MeshFallbackPayloadBytes(p.fallback_task_threads, p.fallback_payload_words) : 0;
     auto& sets = fallback_buffers();
     for (auto it = sets.rbegin(); it != sets.rend(); ++it) {
         if (it->records && it->records_bytes >= records && (!payload || (it->payload && it->payload_bytes >= payload))) {
@@ -10829,10 +10908,17 @@ bool fallback_pipelines_ready(Program& p) {
         if (serial) jobs_push_serial(std::move(build), failed);
         else jobs_push(std::move(build), true, nullptr, failed);
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    while (fresh && p.compute_state.load(std::memory_order_acquire) != 2 &&
-           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
-        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    // (Longshot Trinity v2.0.0: at most 6 ms a frame in all, not 50 for each of them. A build out of a cache is there in one or two; one that is compiled is not there after 50
+    // either, and its draw was left out after the wait. v2.0.0's second test, its shaders new from the computer: about a hundred frames of 62 to 65 ms, 12 of them the frame's)
+    static thread_local uint64_t waited_in = ~0ull;
+    static thread_local double wait_left = 0;
+    if (const uint64_t frame = texture_frame_no(); frame != waited_in) waited_in = frame, wait_left = 6.0;
+    if (fresh && p.compute_state.load(std::memory_order_acquire) != 2) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto gone = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+        while (p.compute_state.load(std::memory_order_acquire) != 2 && gone() < wait_left) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        wait_left -= gone();
+    }
     if (p.compute_state.load(std::memory_order_acquire) != 2) {
         static std::atomic<int> told{0};
         if (told++ < 40) logf_at(log_debug, "vk: fallback draw of %016llx left out: its compute pipelines are still compiling", (unsigned long long)p.key);
@@ -11529,6 +11615,8 @@ static inline void draw_scene_notes(const NvnState& s, const Targets& at) {
     if (draw_overhead_lean::fsr3_note_scene_needed(env_fsr3_inputs(), opts.dlss, opts.framegen, upscaler_rows::FSR3)) [[unlikely]]
         fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
     if (upscale_route::wanted_fast() && route_scene_format(at.color[0]->format) && upscale_route::wanted()) [[unlikely]] upscale_route::note_scene(at.width, at.height);
+    if (festive::wanted()) [[unlikely]]   // (Longshot Trinity: the Christmas event)
+        festive::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
 }
 /// A plain indexed draw's index buffer bound: at its buffer's start, with the draw's own place given back as its first index
 static inline uint32_t bind_index_at(VkCommandBuffer cmd, const BufferRef& ib, uint32_t unit, VkIndexType itype) {
@@ -11541,6 +11629,7 @@ static inline uint32_t bind_index_at(VkCommandBuffer cmd, const BufferRef& ib, u
     bind_index(cmd, ib.buffer, ib.offset, itype);
     return 0;
 }
+#include "draw_snow.h"   // (Longshot Trinity: the Christmas event's snow on the ground)
 #include "draw_runs.h"   // (v0.8.96: draws in a row)
 /// How many dispatches waited for none since the last call (dispatch_runs.h)
 void dispatch_runs_log(double frames) {
@@ -11645,6 +11734,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                     fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
                 if (upscale_route::wanted_fast() && route_scene_format(at.color[0]->format) && upscale_route::wanted()) [[unlikely]]
                     upscale_route::note_scene(at.width, at.height);
+                if (festive::wanted()) [[unlikely]]
+                    festive::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
             }
         } else if (lean_mode == 2) {
             const bool ubo_ok = draw_overhead_lean::scene_draw_ubo_ready(s.ubo[0][0].addr, s.ubo[0][0].size);
@@ -11924,15 +12015,26 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                     },
                     now_ms);
                 if (waited >= 0) st_waits++, st_wait_ms += waited;
-                if (!ready) return use.skipped(), void(st_pending_skips++);
+                if (!ready) {
+#if TRINITY_TEST_BUILD
+                    // (Longshot Trinity v2.0.0: what was missing from a picture in play, not from the first ones of a place)
+                    static int told = 0;
+                    if (told < 80 && texture_frame_no() > area_entered_frame() + 180)
+                        told++, logf("vk: a draw left out at frame %llu, its pipeline not there yet (%.1f ms waited): program %016llx, %ux%u, %d colours%s, %d vertices",
+                                     (unsigned long long)texture_frame_no(), std::max(waited, 0.0), (unsigned long long)p.key, at.width, at.height, at.n, at.depth ? " and depth" : "", d.count);
+#endif
+                    return use.skipped(), void(st_pending_skips++);
+                }
             } else {
                 wait_for(pe->ready);
             }
         }
     }
     if (use.on) use.pipeline_made(pe->how.load(std::memory_order_relaxed));
-    const VkPipeline pl = pe->pipeline;
+    VkPipeline pl = pe->pipeline;
     if (!pl) SKIP_HERE();
+    int snow_slot = -1;
+    SnowPipe* const snowed = snow_of_draw(cmd, *pe, p, s, at, topo, snow_slot, pl);   // (Longshot Trinity, draw_snow.h: the Christmas event's snow on what faces the sky)
     static const bool kHasDlssTrace = getenv("RX_VK_DLSS_TRACE") && atoi(getenv("RX_VK_DLSS_TRACE")) > 0;
     if (lean_mode != 1 || kHasDlssTrace) [[unlikely]]
     dlss_trace_draw(s, p, d, at);
@@ -12065,17 +12167,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         PROF_HOT(PROF_DESC);
         dirty_ubo_writes.clear();
         const UbReadsScope ub_reads;
-        ub_prog_key = p.key;
         update_ubo_descriptors(s, p, dirty_ubo_writes);
-        ub_prog_key = 0;
     } else if (!same_desc) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
-        ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
         draw_of_character = character_draw(s, d);   // (its new textures are not put off: texture_stage)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
-        ub_prog_key = 0;
         if (twin_to_read) [[unlikely]] end_pass(cmd), depth_twin_read(cmd, twin_to_read), twin_to_read = 0;
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
@@ -12264,6 +12362,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_BINDPL);
         FINE_N(FC_BIND_PIPE, 1);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), cb.pipeline = pl;
+        cb.snow_layout = VK_NULL_HANDLE;   // (another program's descriptors come between: the snow's set is to be bound again, draw_snow.h)
         if (cb.push_valid && p.push_stages != cb.push_stages) cb.push_valid = false;
         if (p.fallback) {
             // A static-stride pipeline invalidates the dynamic strides, even with no vertex bindings.
@@ -12290,6 +12389,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     } else {
         st_desc_reused++;
     }
+    if (snowed) [[unlikely]] snow_bind(cmd, *snowed, snow_slot);
     {
         FINE_SCOPE(FT_PUSHC);
         push_constants(cmd, p, &at);
@@ -13169,7 +13269,7 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
 /// HUD mark (vk_framegen.h framegen_hud_before: copied once the upscale wrote it, whichever drew it). Null unless AMD FSR
 /// 3.1's frame interpolation is asked for, or for any other dispatch
 static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* level) {
-    if (p.stages.empty() || (!framegen_hud_wanted() && !reshade::enabled.load(std::memory_order_relaxed))) return nullptr;
+    if (p.stages.empty() || (!framegen_hud_wanted() && !reshade::enabled.load(std::memory_order_relaxed) && !festive::wanted())) return nullptr;
     const Stage& st = p.stages[0];
     const bool known = gameplay_network(p.key);
     if (!known && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
@@ -13213,6 +13313,10 @@ static void route_network_drawn(const NvnState& s, const Program& p) {
 static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
     if (picture && reshade::enabled.load(std::memory_order_relaxed) &&
         reshade::record(cmd, picture, level, dev.hdr && opts.hdr == 2)) bound().reset();
+    if (picture && festive::wanted()) [[unlikely]] {   // (Longshot Trinity: the Christmas event, under the HUD, and in frame generation's picture before it)
+        festive::note_output(std::max(1u, picture->width >> level), std::max(1u, picture->height >> level));
+        if (festive::draw(cmd, picture, level)) bound().reset();
+    }
     framegen_hud_before(cmd, picture, level);
 }
 /// (longshot) The same for an upscale network that did not translate on this GPU (upscale_stub found its input, the largest
@@ -14279,8 +14383,12 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         // (the whole game's notes go: what they name is in the driver's disk cache now. Kept, a load at a create call built every
         // pipeline any part of the game uses with that program: 2,240 loads queued at the title of a base console, the longest
         // first use waiting 6.7 s and the safety net putting every program back before the title. Play notes what it draws again,
-        // and a pipeline it then asks for comes from that cache. RX_VK_PS5_KEEP_NOTES=1: kept)
-        if (!prepare_only && !env_on("RX_VK_PS5_KEEP_NOTES")) {
+        // and a pipeline it then asks for comes from that cache.)
+        // (Longshot Trinity v2.0.0: kept on a PS5 Pro. Without them the first run after a preparation learns the game anew: each program and pipeline is
+        // read from its cache as it is first drawn, by the thread that draws. v2.0.0's second test, its shaders made on a Mac: 217 of 349 long frames were
+        // that, 27 s in 24 minutes and one of 4.6 s, where the runs with their notes have 14 to 18 such frames. A run that learnt its notes queues as many
+        // loads at the title, 2,318, done in 5.3 s by two threads with nothing waiting for them. RX_VK_PS5_KEEP_NOTES=0 or 1: as said, on either console)
+        if (!prepare_only && !prepared_notes_kept()) {
             std::lock_guard lk(note_mu);
             note_pend_flush_locked();
             if (note_file) fclose(note_file), note_file = nullptr;
@@ -15808,9 +15916,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     end_pass(cmd);
     grid_patch_want = indirect, grid_patch_at = UINT64_MAX;
     sim_turf_bound().clear();
-    ub_prog_key = p.key;   // (the Grass distance row: uniform_range)
     build_descriptors(s, p);
-    ub_prog_key = 0;
     if (twin_to_read) [[unlikely]] depth_twin_read(cmd, twin_to_read), twin_to_read = 0;
     for (const auto& ds : dw().depth_samples)
         texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
@@ -16016,13 +16122,14 @@ void pipeline_sweep() {
         PipeEntry* e = it->second.get();
         const VkPipeline pl = e->pipeline.load(std::memory_order_acquire);
         if (!pipe_areas::let_go(e->area.load(std::memory_order_relaxed), g, keep, pl != VK_NULL_HANDLE,
-                                e->ready.load(std::memory_order_acquire), e->job_open.load(std::memory_order_acquire),
+                                e->ready.load(std::memory_order_acquire), e->job_open.load(std::memory_order_acquire) || snow_making(e),
                                 e->quick.load(std::memory_order_relaxed) == quick_pipe::kMaking)) {
             ++it;
             continue;
         }
         try {
             out.push_back({pl, after});
+            if (const VkPipeline with = snow_pipeline_of(e)) out.push_back({with, after});
             if (pr_gone.size() < 400000) pr_gone.insert(it->first);
         } catch (const std::exception&) {
             break;   // (no memory for the list: what is left stays, as before)
@@ -16371,6 +16478,11 @@ void pipeline_cache_close() {
 }
 /// What play made since the last save, into a play file now (vk_fsr4.cpp: its tuned layers, minutes to build the first time,
 /// kept even when the game does not close normally)
+void pcache_entries_report() {
+#ifdef __PROSPERO__
+    pcache_entries_log();
+#endif
+}
 void pipeline_cache_save_play() {
     try {
         if (play_cache.load()) play_cache_save();
@@ -16462,8 +16574,9 @@ void pipeline_cache_save(bool force) {
                          (n - std::min<size_t>(n, pcache_saved_size)) >> 10, play_grown >> 20);
             }
             if (write) {
+                PcacheWhole whole(pcache);
                 auto data = PipelineCacheFile::writable(pcache_path, n);
-                const bool fetched = !data.empty() && fetch(&n, data.data());
+                const bool fetched = !data.empty() && fetch(&n, data.data()) && whole.good();
                 if (fetched && data.publish(n)) {
                     pcache_saved_size = n;
                     pcache_save_outcome.what = Outcome::kWritten, pcache_save_outcome.bytes = n;

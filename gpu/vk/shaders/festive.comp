@@ -1,0 +1,27 @@
+#version 460
+// (Longshot Trinity) The Christmas event's layer over the picture the upscale just wrote (gpu/vk/vk_festive.cpp), before the game's HUD goes on it; and that picture's
+// mean brightness, eased from frame to frame, which the next frame's props and snow are lit by (festive.vert lit).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, r11f_g11f_b10f) uniform image2D picture;
+layout(set = 0, binding = 1) uniform sampler2D layer;
+layout(std430, set = 0, binding = 2) buffer Light { vec4 light; };
+layout(push_constant) uniform P { ivec2 size; } pc;
+
+void main() {
+    if (gl_GlobalInvocationID.xy == uvec2(0)) {
+        float sum = 0.0;
+        for (int y = 0; y < 9; y++)
+            for (int x = 0; x < 16; x++)
+                sum += min(dot(imageLoad(picture, (ivec2(x, y) * 2 + 1) * pc.size / ivec2(32, 18)).rgb, vec3(0.2126, 0.7152, 0.0722)), 1.0);
+        const float now = sum / 144.0;
+        light = vec4(light.y > 0.0 ? mix(light.x, now, 0.04) : now, 1.0, 0.0, 0.0);
+    }
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= pc.size.x || at.y >= pc.size.y) return;
+    // (the layer has from one to two texels a pixel each way: four looks between its texels, as far apart as cover the pixel and no more; at one, all four are its own texel)
+    const vec2 texels = vec2(textureSize(layer, 0)), apart = max(texels / vec2(pc.size) - 1.0, 0.0) * 0.5 / texels, middle = (vec2(at) + 0.5) / vec2(pc.size);
+    const vec4 over = 0.25 * (textureLod(layer, middle - apart, 0.0) + textureLod(layer, middle + apart, 0.0) + textureLod(layer, middle + vec2(apart.x, -apart.y), 0.0) +
+                              textureLod(layer, middle + vec2(-apart.x, apart.y), 0.0));
+    if (max(over.a, max(over.r, max(over.g, over.b))) < 0.002) return;
+    imageStore(picture, at, vec4(imageLoad(picture, at).rgb * (1.0 - over.a) + over.rgb, 1.0));
+}

@@ -35,7 +35,7 @@ def main():
             bad.append(f"{k}: the console's default is {console.get(k)}, ps5/prep/prep_main.c has {prep.get(k)}")
     asked = set()
     for p in (ROOT / "gpu" / "vk").rglob("*"):
-        if p.suffix in (".cpp", ".h"):
+        if p.suffix in (".cpp", ".h") and p.name != "vk_heap_who.cpp":   # (the console's heap alone: not compiled for a computer)
             asked |= set(re.findall(r"\b(hos_ps5_\w+)\s*\(", no_comments(p.read_text(encoding="utf-8", errors="replace"))))
     host = no_comments(read("ps5/prep/prep_host.cpp"))
     here = set(re.findall(r"^[\w ]+[ *]+(hos_ps5_\w+)\(", host, re.M))

@@ -1,0 +1,42 @@
+How far the GPU is, counted so that it stays right (Longshot Trinity).
+
+The driver numbers its submissions, and the GPU writes the number of the last one it is done with into 32 bits of memory. radv_ps5_queue_poll
+makes 64 bits of them with the number of the newest submission, and read that number first and the GPU's after it. A thread that loses its
+processor between the two can meet a GPU's number past the one it holds: the difference wraps, "done" becomes a number near 2^64, and, as the
+driver keeps the highest it has seen, stays there. From then on, to the end of the session, every submission counts as done once it is handed
+over: memory is written again and given back while the GPU still reads it. Single frames flash, a frame has no interface, at last the title ends.
+
+The GPU's number first now, the driver's after it, which is raised before a submission is handed over and so is never behind.
+
+Found by rimidalv333 (Longshot Oberon 4.6.0, SEQ1, GPL-3.0, which puts it right from outside the driver).
+
+Compiled shaders: the same.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0008, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+index 78e1869a16f..3aca468ac07 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+@@ -59,12 +59,18 @@ radv_ps5_queue_get(void)
+ uint64_t
+ radv_ps5_queue_poll(struct radv_ps5_queue *queue)
+ {
+-   const uint64_t submitted = p_atomic_read(&queue->submitted_seq);
+    /* The marker holds the low 32 bits of the newest sequence the GPU has run.
+     * Its CPU cache line may hold an older value, so it is evicted before the
+     * read, as ps5vk's marker poll does. */
+    radv_ps5_cpu_flush((const void *)queue->marker, sizeof(*queue->marker));
+-   const uint32_t marker = *queue->marker;
++   const uint32_t marker = p_atomic_read(queue->marker);
++   /* The submitted sequence after the marker, never before it: a submission
++    * raises it before it goes to the GPU, so it is not behind a marker already
++    * read. The other way round, a thread that lost its processor between the
++    * two could meet a marker past the number it held; the difference below
++    * wrapped, the completed sequence became one near 2^64 and stayed there,
++    * and from then on memory was used again while the GPU still read it. */
++   const uint64_t submitted = p_atomic_read(&queue->submitted_seq);
+    /* The GPU never lags the CPU by 2^32 submissions, so the newest sequence
+     * with these low bits that is not past the submitted one is the one. */
+    const uint64_t completed = submitted - (uint32_t)((uint32_t)submitted - marker);

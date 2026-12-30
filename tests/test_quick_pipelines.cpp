@@ -12,6 +12,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <memory>
+
+struct SnowPipe {};   // (Longshot Trinity, draw_snow.h: the same with the Christmas event's snow; none here)
+struct SnowPipeGone { void operator()(SnowPipe* p) const { delete p; } };
 
 #include "quick_pipe.h"
 

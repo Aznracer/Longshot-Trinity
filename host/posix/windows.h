@@ -206,6 +206,7 @@ static inline void InitializeConditionVariable(CONDITION_VARIABLE *cv) {
 void WakeConditionVariable(CONDITION_VARIABLE *cv);
 void WakeAllConditionVariable(CONDITION_VARIABLE *cv);
 BOOL SleepConditionVariableSRW(CONDITION_VARIABLE *cv, SRWLOCK *l, DWORD ms, ULONG flags);
+void hos_posix_cv_srw_ns(CONDITION_VARIABLE *cv, SRWLOCK *l, int64_t ns);   /* (v1.5.1: for less than a millisecond, the lock taken alone) */
 BOOL SleepConditionVariableCS(CONDITION_VARIABLE *cv, CRITICAL_SECTION *cs, DWORD ms);
 BOOL WaitOnAddress(volatile void *addr, void *compare, SIZE_T size, DWORD ms);
 int hos_posix_wait_atomic32(volatile uint32_t *word, uint32_t expected, DWORD ms);

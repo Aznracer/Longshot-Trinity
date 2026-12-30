@@ -15,6 +15,8 @@
 using VkPipeline = uint64_t;
 constexpr VkPipeline VK_NULL_HANDLE = 0;
 using VkPrimitiveTopology = unsigned;
+struct SnowPipe {};   // (Longshot Trinity, draw_snow.h: the same with the snow in it; none here)
+struct SnowPipeGone { void operator()(SnowPipe* p) const { delete p; } };
 #include "pipe_entry.inc"
 static thread_local bool note_locked = false;
 struct CacheMutex {

@@ -75,6 +75,7 @@ static struct { bool memory_budget = true; } dev;
 struct Tiers { float rest = 0.5f; };
 static Tiers memory_tiers() { return {}; }
 static void buffer_count(VmaAllocation, bool) {}
+static void heap_who_buffer(const void*, uint64_t) {}
 static bool budget_switch = true;
 static bool buffer_budget_on() { return budget_switch; }
 static int calls = 0;

@@ -122,6 +122,8 @@ static void burst_end() {
     if (rec_cur) part_out(), rec_cur = nullptr;
 }
 void early_start_op(uint32_t op);
+void early_start_tail();
+static int64_t tails_apart = 0, tails_whole = 0;
 static bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, bool memory_work, int cb, const uint8_t* p) {
     std::lock_guard lk(replay_mu);
     if (memory_work) submit_memory_work(value);
@@ -140,6 +142,14 @@ static bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t 
                 return false;
             }
             if (o->k == Op::Signal) { ev_values[o->ev] = o->value; continue; }
+            if (o->value == 1) {   // (the frame's tail begins: replay(), co_tail_split)
+                if (g_early_on) {
+                    early_start_tail();
+                    (g_early_on ? tails_whole : tails_apart)++;
+                    if (!g_early_on) CHECK(rec_parts == 0);
+                }
+                if (rec_parts + 1 < kMaxParts && part_work) part_out(), rec_parts++, part_end_wanted = false;
+            }
             drawn.push_back(o->id), part.push_back(o->id), part_work++;
             std::this_thread::sleep_for(std::chrono::microseconds(5));
             if (part_work >= 6 && rec_parts + 1 < kMaxParts) part_out(), rec_parts++;
@@ -177,6 +187,7 @@ static void update_blocked() {
     blocked_n = n;
     if (!n) released += (int)held_tex_releases.size() + (int)held_prog_releases.size(), held_tex_releases.clear(), held_prog_releases.clear();
 }
+int64_t st_word_n = 0, st_word_ns = 0;   // (v1.5.1: keep_cores_tick's)
 @EARLY@
 static std::vector<std::pair<int, size_t>> shown;   // (a present, and how many draws were sent before it)
 static std::atomic<bool> over{false};
@@ -286,6 +297,7 @@ int main(int argc, char** argv) {
         b1.push_back({Op::Wait, kA, 0, v}), draws(b1, 4 + R(20)), b1.push_back({Op::Signal, kB, 0, v});
         a2.push_back({Op::Wait, kB, 0, v}), draws(a2, 3 + R(9)), a2.push_back({Op::Signal, kA, 0, 1000000 + v});
         b2.push_back({Op::Wait, kA, 0, 1000000 + v}), draws(b2, 3 + R(9));
+        b2[2].value = 1;   // (its second draw: where the tail begins)
         if (R(2)) submit(1, a1), submit(2, b1); else submit(2, b1), submit(1, a1);
         submit(1, a2), submit(2, b2);
         for (int i = 0; i < more; i++) {
@@ -326,6 +338,9 @@ int main(int argc, char** argv) {
     over = true, q_cv.notify_all(), render.join();
     printf("mode %d: %lld frames of %d began early, %lld draws before the signal, %lld recorded whole before it, %lld without it, %lld waits forced\n", mode, (long long)starts, frames,
            (long long)early.lead_works, (long long)early.late, (long long)early.lost, (long long)lost);
+    printf("  %lld frames waited at their tail, %.2f ms each, %lld for nothing; %lld went out in two, %lld whole\n", (long long)early.tails, (double)early.tail_ns / 1e6 / (double)std::max<int64_t>(1, early.tails),
+           (long long)early.tails_missed, (long long)tails_apart, (long long)tails_whole);
+    CHECK(!early.tails || early.tail_ns / early.tails < early_start::TailWait::kMostNs + 20000000);
     CHECK((int)drawn.size() == id && drawn == sent);
     std::vector<int> all = drawn;
     std::sort(all.begin(), all.end());
@@ -337,6 +352,6 @@ int main(int argc, char** argv) {
     if (!mode) {
         for (int f = 0; f < frames; f++) CHECK(shown[(size_t)f].second == want_shown[(size_t)f]);   // (a frame's draws all sent before it is shown, and none of the next's)
     }
-    if (starts <= frames / 3 || early.lead_works <= 200 || !early.late || (mode && !early.lost)) return puts("too little of it"), 3;   // (a busy machine: run again)
+    if (starts <= frames / 3 || early.lead_works <= 200 || !early.late || (mode && !early.lost) || tails_apart < 20) return puts("too little of it"), 3;   // (a busy machine: run again)
     puts("OK");
 }

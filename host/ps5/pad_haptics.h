@@ -5,8 +5,8 @@
    The game sends a value for each hand every 5 ms: a low and a high band, an amplitude and a frequency each. The motors got one strength each of that. A DualSense has a voice coil in
    each grip instead, and the console has a sound port for them (host/ps5/platform.c haptics_*): 48 kHz, the left channel the left grip. Here both bands of each hand are played as they
    are, each at the game's own frequency: the waves go on where they were as the values change (no clicks), an amplitude moves over the part of the grain its value has, and values that
-   came since the last grain share it in their order, so a tap shorter than a grain is not lost. The amplitudes are the ones a Switch controller's HD rumble gets
-   (host/hd_rumble.h hd_rumble_felt_amp): the game asks for 0.02 to 0.2 for most effects.
+   came since the last grain share it in their order, so a tap shorter than a grain is not lost. The amplitudes are twice the ones a Switch controller's HD rumble gets
+   (host/hd_rumble.h hd_rumble_felt_amp, PAD_HAPTICS_STRONGER): the game asks for 0.02 to 0.2 for most effects.
 
    Pure, no console: tests/test_ps5_pad_haptics.py. */
 #pragma once
@@ -48,9 +48,13 @@ static inline float pad_haptics_hz(float hz, float otherwise) {   /* (a wave of 
     if (!(hz > 0.0f)) return otherwise;
     return hz < 30.0f ? 30.0f : hz > 1000.0f ? 1000.0f : hz;
 }
+/* (v2.0.0) How much stronger than on a Switch controller, at the menu's 100%: a DualSense's coil moves a whole grip, and the game's usual 0.02 to 0.1, 0.14 to 0.27 on that curve, was hardly felt
+   in play (December 28, 2026). A loud one stops at what the coil has */
+#define PAD_HAPTICS_STRONGER 2.0f
 /* One hand's grain into every second sample of out (its channel). gain: the menu's Vibration strength, 1 the game's. Answers whether anything moved */
 static inline int pad_haptics_render(PadHapticsSide *s, float value[][4], int n, float gain, int frames, int16_t *out) {
     int moved = 0;
+    gain *= PAD_HAPTICS_STRONGER;
     for (int k = 0, at = 0; k < n; k++) {
         const int end = frames * (k + 1) / n, count = end - at;
         float to[2] = {hd_rumble_felt_amp(value[k][0]) * gain, hd_rumble_felt_amp(value[k][2]) * gain};

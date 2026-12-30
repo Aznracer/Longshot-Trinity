@@ -41,6 +41,8 @@ int scePadClose(int32_t handle);
 int scePadSetVibrationMode(int32_t handle, int32_t mode);
 int scePadSetVibration(int32_t handle, const void *vibration);
 int scePadSetLightBar(int32_t handle, const void *color);
+int scePadResetLightBar(int32_t handle);
+int scePadSetTriggerEffect(int32_t handle, const void *effects);
 int scePadSetMotionSensorState(int32_t handle, bool enabled);
 int scePadSetTiltCorrectionState(int32_t handle, bool enabled);
 int scePadSetAngularVelocityDeadbandState(int32_t handle, bool enabled);
@@ -198,6 +200,8 @@ pad_rest(struct pad_player_state *state)
    state->last.left_x = state->last.left_y = state->last.right_x = state->last.right_y = 128;
 }
 
+static int pad_openings; /* (player 0's pad opened so many times: pad_opening) */
+
 static bool
 pad_player_open(int player, int32_t user, int attempts)
 {
@@ -221,6 +225,8 @@ pad_player_open(int player, int32_t user, int attempts)
    }
    state->user = user;
    state->handle = handle;
+   if (player == 0)
+      pad_openings++;
    say("pad: player %d opened for user %d, rumble mode %d", player, (int)user,
        scePadSetVibrationMode(handle, PAD_VIBRATION_COMPATIBLE));
    return true;
@@ -443,6 +449,34 @@ pad_player_light_bar(int player, uint8_t r, uint8_t g, uint8_t b)
       return;
    const uint8_t color[4] = {r, g, b, 0};
    (void)scePadSetLightBar(state->handle, color);
+}
+
+void
+pad_light_bar_own(void)
+{
+   const struct pad_player_state *state = pad_state(0);
+   if (state != NULL)
+      (void)scePadResetLightBar(state->handle);
+}
+
+int
+pad_trigger_effects(const void *effects)
+{
+   const struct pad_player_state *state = pad_state(0);
+   return state == NULL ? -1 : scePadSetTriggerEffect(state->handle, effects);
+}
+
+int
+pad_opening(void)
+{
+   return pad_state(0) == NULL ? 0 : pad_openings;
+}
+
+int32_t
+pad_user(void)
+{
+   const struct pad_player_state *state = pad_state(0);
+   return state == NULL ? -1 : state->user;
 }
 
 void
@@ -690,11 +724,11 @@ haptics_main(void *unused)
 }
 
 bool
-haptics_wanted(void)
+haptics_wanted(bool remote_too)
 {
-   /* HOS_PS5_HAPTICS=0: the motors, as before. 1: over Remote Play too. Unset: not while Remote Play is connected (asked every 5 s), where a game's
-    * vibration port (GTA VI's) reached no controller while the motors' vibration does */
-   static int forced = -1, remote = -1;
+   /* HOS_PS5_HAPTICS=0: the motors, as before. 1: over Remote Play too. Unset: while Remote Play is connected (asked every 5 s) only with the menu's row
+    * for it on (remote_too), where a game's vibration port (GTA VI's) reached no controller while the motors' vibration does */
+   static int forced = -1, remote = -1, too = -1;
    static double next;
    if (forced < 0) {
       const char *e = getenv("HOS_PS5_HAPTICS");
@@ -711,10 +745,15 @@ haptics_wanted(void)
       remote = hos_ps5_remote_play_now();
       next = now + 5.0;
       if (remote != was)
-         say("haptics: %s", remote ? "Remote Play is connected: plain vibration (HOS_PS5_HAPTICS=1: the voice coils there too)"
-                                   : "the game's HD rumble goes to the DualSense's voice coils (HOS_PS5_HAPTICS=0: plain vibration)");
+         too = -1;
    }
-   return !remote;
+   if (too != remote_too) { /* (at first, when Remote Play comes or goes, and when the menu's row changes) */
+      too = remote_too;
+      say("haptics: %s", !remote      ? "the game's HD rumble goes to the DualSense's voice coils (HOS_PS5_HAPTICS=0: plain vibration)"
+                         : remote_too ? "Remote Play is connected: the voice coils there too (the menu's HD rumble over Remote Play)"
+                                      : "Remote Play is connected: plain vibration (the menu's HD rumble over Remote Play: the voice coils there too)");
+   }
+   return !remote || remote_too;
 }
 
 bool

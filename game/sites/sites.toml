@@ -1578,3 +1578,39 @@ at = "return"
 shape = "event"
 thread = "worker"
 require = false
+
+# The Christmas event (game/oot_snow.c; from Longshot PC's table): what is over the snow, looked at in the game's collision once a step is done, and where its actors are
+[[site]]
+name = "physics.stepped"
+doc = "The physics manager's step has ended: the world stepped (x0 the world's lock, about to be released)"
+at = "after"
+shape = "event"
+thread = "worker"
+require = false
+args = ["x0:ptr:lock"]
+
+[[site]]
+name = "physics.steppedOther"
+doc = "The same in the manager's other step (x0 the world's lock, about to be released)"
+at = "after"
+shape = "event"
+thread = "worker"
+require = false
+args = ["x0:ptr:lock"]
+
+[[site]]
+name = "actors.update"
+doc = "An actor's frame begins (x0 the actor)"
+shape = "event"
+thread = "worker"
+require = false
+args = ["x0:ptr:actor"]
+
+# Grass distance (game/oot_grass.c; Longshot PC's #4325): where the game makes the short blades' reach
+[[site]]
+name = "foliage.grassReach"
+doc = "The foliage view has made the short blades' radius (sp+0x204) and the reciprocals of their fades (sp+0x190, sp+0x194), before it copies them to the view's constants"
+at = "before"
+shape = "data"
+thread = "worker"
+require = false

@@ -61,6 +61,12 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertLess(pool.index("&target_image_pool)"), pool.index("&target_small_pool)"))
         self.assertIn("bytes && bytes <= target_split_bytes() ? target_small_pool : target_image_pool", block(vma, "VmaPool target_pool_of(uint64_t bytes)"))
         self.assertIn("pool = target_pool_of(mr ? mr->size : 0);", image)
+        # (v2.0.0: and the smallest apart from those, whoever makes them; what frees or counts a target's memory knows all three)
+        self.assertLess(pool.index("&target_small_pool)"), pool.index("&target_tiny_pool)"))
+        of = block(vma, "VmaPool target_pool_of(uint64_t bytes)")
+        self.assertLess(of.index("bytes <= target_tiny_bytes()) return target_tiny_pool;"), of.index("target_small_pool && bytes"))
+        self.assertIn("p == target_image_pool || p == target_small_pool || p == target_tiny_pool", vma)
+        self.assertIn("for (VmaPool p : {target_small_pool, target_tiny_pool}) one(p, gsb, gsi)", vma)
         self.assertIn("ai.pool = target_pool_of(cls);", block(vma, "bool create_image_in_class("))
 
     def test_the_dead_targets_are_swept_every_present_after_one_unused(self):

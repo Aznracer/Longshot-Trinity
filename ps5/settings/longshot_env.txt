@@ -4,13 +4,13 @@
 
 # ---- Rows of the game's menu: change them there. A line here goes over the menu, until you change that row in the menu ----
 # Output resolution
-#HOS_OUTPUT_RES=2560x1440
+#HOS_OUTPUT_RES=3840x2160
 # Render resolution: 0 is 100%, 1 is the game's dynamic resolution
 #HOS_DYNRES=0
 # Window scaling filter: 0 off, 1 Catmull-Rom, 2 Lanczos, 3 FSR 1
 #RX_VK_UPSCALE=3
 # Sharpness, 0 to 100
-#RX_VK_SHARPNESS=70
+#RX_VK_SHARPNESS=0
 # Game frame rate cap
 #HOS_FPS_MAX=60
 # Anisotropic filtering: 0, 2, 4, 8 or 16
@@ -26,6 +26,7 @@
 #HOS_PS5_HAPTICS=1
 
 # ---- Frame generation, once it is on ----
+# (Lossless Scaling's: 0.75 at 1440p and 0.5 at 4K by itself; a line here is for both)
 #RX_VK_LSFG_FLOW=0.75
 #RX_VK_FG_AUTO_ROOM_MB=400
 
@@ -43,12 +44,13 @@
 #RX_VK_TEX_GOV_HIGH_MB=800
 #RX_VK_TEX_RESTORE_FALL_MB=48
 #RX_VK_EVICT_MIN_UNUSED=60
-#RX_VK_PIPE_AREAS=2
+#RX_VK_PIPE_AREAS=3
 
 # ---- The rest ----
 #RX_VK_AUTO_PRESET=0
 #HOS_PS5_ZERO_FIRST=1
 #RX_VK_COMPILE_SHADERS=most
+#RX_VK_PIPE_WAIT_MS=3
 #RX_VK_EXACT_STALE=1
 #RX_VK_IMPORT_CHUNK_MB=4
 #RX_VK_IMPORT_SPAN_MB=16

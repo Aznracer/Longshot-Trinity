@@ -19,6 +19,14 @@ def main():
                         "-I" + str(ROOT / "gpu/vk"), str(ROOT / "tests/pipeline_cache_file_test.cpp"),
                         "-o", str(executable)], check=True, timeout=60)
         subprocess.run([str(executable), str(path)], check=True, timeout=30)
+        # (Longshot Trinity v2.0.0: the console's way, into memory and then with write(), keeps to the same rules)
+        buffered_area = path / "buffered"
+        buffered_area.mkdir()
+        buffered = buffered_area / "check.exe"
+        subprocess.run([args.cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-DPIPELINE_CACHE_BUFFERED=1",
+                        "-I" + str(ROOT / "gpu/vk"), str(ROOT / "tests/pipeline_cache_file_test.cpp"),
+                        "-o", str(buffered)], check=True, timeout=60)
+        subprocess.run([str(buffered), str(buffered_area)], check=True, timeout=30)
         fault_area = path / "native-faults"
         fault_area.mkdir()
         fault_executable = fault_area / "check.exe"

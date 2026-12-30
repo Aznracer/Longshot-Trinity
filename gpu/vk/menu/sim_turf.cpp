@@ -14,11 +14,15 @@
 #include <array>
 #include <string>
 
+#ifndef MENU_LAYOUT_ONLY
+extern "C" float rx_grass_reach(void);   // (vk_menu.cpp: the Grass distance row's times)
+#endif
+
 namespace mkwvk {
 namespace {
 constexpr char sim_turf_about[] =
     "Simulated turf is the broad field grass animated by the game's fluid simulation: the dense carpet that bends and "
-    "ripples around Link. Grass distance controls separate short decorative blades.";
+    "ripples around Link. Grass distance keeps it full farther out too, in the areas without a setting of their own here.";
 
 std::string sim_turf_decimal_text(int value, int scale, int decimals, bool multiplier = false) {
 #ifndef MENU_LAYOUT_ONLY
@@ -34,6 +38,7 @@ std::string sim_turf_decimal_text(int value, int scale, int decimals, bool multi
 #ifndef MENU_LAYOUT_ONLY
 void sim_turf_settings_init() { sim_turf_settings::load_config(); }
 void sim_turf_settings_tick(int64_t now) {
+    sim_turf_settings::distance_changed(rx_grass_reach());   // (Longshot Trinity v2.0.0)
     if (sim_turf_settings::tick(now)) menu_redraw();
 }
 void sim_turf_settings_flush() { sim_turf_settings::flush_config(); }

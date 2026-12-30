@@ -203,6 +203,12 @@ def stamped(rel):
     return rel.startswith(tuple("gpu/vk/%s/" % d for d in DIRS)) or rel in tuple("gpu/vk/" + f for f in FILES)
 
 
+# (Longshot Trinity) The same translator under another stamp: a change to a stamped file that no translated program can differ by, and every player would make every shader again for. Of
+# exactly this state of the files: the next change to any of them has a stamp of its own again
+SAME_AS = {
+}
+
+
 def stamp(vk):
     """LONGSHOT_SHADER_STAMP's 16 hex digits for the translator below gpu/vk (vk)"""
     h = hashlib.sha1(usedforsecurity=False)
@@ -210,4 +216,5 @@ def stamp(vk):
         rel = os.path.relpath(f, vk).replace("\\", "/")
         with open(_long(f), "rb") as src:
             h.update(rel.encode() + normal(rel, src.read().replace(b"\r\n", b"\n")))
-    return h.hexdigest()[:16]
+    own = h.hexdigest()[:16]
+    return SAME_AS.get(own, own)

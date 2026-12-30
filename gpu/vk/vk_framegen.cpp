@@ -688,7 +688,7 @@ bool mihawk_hud_wanted() {
 // RX_VK_LSFG_DIR=<folder>: where Lossless.dll is (default /app0/lossless, the title folder's; then Longshot Trinity's own,
 // /data/longshottrinity/lossless and /data/longshottrinity, beside the game's oot.nup; then /data/prosperoeden/user/lossless,
 // where ProsperoEden keeps the player's). The name is matched without regard to case. RX_VK_LSFG_FLOW=<0.25 to 1>: the optical flow's
-// share of the frame's size (default 0.5 above 1920x1080, else 1).
+// share of the frame's size (default 0.5 above 1920x1080, else 1; on the PS5 0.75, and 0.5 at 3840x2160).
 struct Lsfg {
     lsfg::Backend* be = nullptr;
     bool tried = false;
@@ -738,7 +738,12 @@ bool lsfg_ready() {   // (after ensure_size: the chain is made for the frames' s
             return false;
         }
     }
+#ifdef __PROSPERO__   // (Longshot Trinity v2.0.0: 0.75, what a PS5 Pro plays with at 1440p, and never more texels than that is: 0.5 at 3840x2160. At 0.75 there the flow alone took 2.25 times as long,
+                      // and the game fell to 50 fps under it (a player's test, December 29, 2026))
+    float flow = std::min(0.75f, (float)std::sqrt(1920.0 * 1080.0 / std::max<double>(1.0, (double)fg.w * fg.h)));
+#else
     float flow = (uint64_t)fg.w * fg.h > 1920ull * 1080ull ? 0.5f : 1.0f;
+#endif
     if (const char* e = getenv("RX_VK_LSFG_FLOW")) flow = std::clamp((float)atof(e), 0.25f, 1.0f);
     std::string error;
     lsfg::Backend* be = new lsfg::Backend;

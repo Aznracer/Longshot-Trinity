@@ -69,6 +69,7 @@ typedef struct Obj {
     int nlinks, caplinks;
     struct Obj *mw;    /* holder -> the multi-wait it is linked to */
     int spin_misses, spin_waits;
+    int swept;   /* (a tombstone the sweep has met once: sweep_locked) */
     int64_t sig_ns;      /* (HOS_WAKE_LAT: when it was last signaled / sent to) */
     struct Obj *spare;   /* (on the spare list: see spares) */
 } Obj;
@@ -174,6 +175,45 @@ static void bury_locked(Obj *o) {
     grave_count++;
 }
 
+/* (Longshot Trinity v2.0.0, from Grapnel Shot Next by hypnotiqphil, 9bb63145; HOS_SYNC_TABLE_SWEEP=0: as before, 1: elsewhere than on the console too) A tombstone keeps its whole object, 392 bytes, until the table is half full: 25 minutes into a run on the PS5 that was half a
+   million slots, 193,000 of them live, and 125 MB in objects nobody had; then the compaction held every thread up for 83 ms. So each insert looks at the next few slots in turn, and what it meets dead
+   for the second time is buried and its slot closed: what lies behind it and was put there for want of this slot moves up, and the last one of the run is empty. (The second time: an address made again
+   every frame takes its own tombstone, and a turn round the table takes minutes.) What moves is in both slots for a moment; a lookup without the lock finds it or misses it, and the locked one answers a miss */
+static int sweep_slots(void) {
+    static int n = -1;
+    if (n < 0) {
+#ifdef __PROSPERO__
+        n = env_on_or("HOS_SYNC_TABLE_SWEEP", 1) ? 32 : 0;
+#else
+        n = env_on_or("HOS_SYNC_TABLE_SWEEP", 0) ? 32 : 0;
+#endif
+    }
+    return n;
+}
+static void sweep_locked(void) {
+    static uint64_t at;
+    const uint64_t mask = cap - 1;
+    for (int k = table ? sweep_slots() : 0; k > 0; k--) {
+        uint64_t hole = --at & mask;
+        Obj *o = table[hole];
+        if (!o || o->kind) continue;
+        if (!o->swept) {
+            o->swept = 1;
+            continue;
+        }
+        for (uint64_t j = (hole + 1) & mask; table[j]; j = (j + 1) & mask) {
+            const uint64_t home = slot_of(table_keys[j], cap);
+            if (((hole - home) & mask) >= ((j - home) & mask)) continue;   /* (its probe does not come through the hole) */
+            __atomic_store_n(&table_keys[hole], table_keys[j], __ATOMIC_RELAXED);   /* (before the object: see find_unlocked) */
+            __atomic_store_n(&table[hole], table[j], __ATOMIC_RELEASE);
+            hole = j;
+        }
+        __atomic_store_n(&table[hole], (Obj *)NULL, __ATOMIC_RELEASE);
+        used--;
+        bury_locked(o);
+    }
+}
+
 /* the tombstone of this address, if it still has its slot */
 static Obj *find_dead_locked(uint64_t key) {
     if (!table) return NULL;
@@ -233,6 +273,7 @@ static int compact_locked(void) {   /* 1: the tombstones buried and the live obj
 }
 
 static void insert_locked(Obj *o, int64_t *compact_ns) {
+    sweep_locked();
     if (table && used * 2 >= cap && compact_on()) {
         const int64_t start = hos_now_ns();
         if (compact_locked()) *compact_ns = hos_now_ns() - start;

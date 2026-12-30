@@ -106,7 +106,7 @@ void pad_vibrate(float large, float small);
 void pad_player_vibrate(int player, float large, float small);
 /* (Longshot Trinity v1.5.0) Player 0's voice coils, in place of the motors: the game's HD rumble values, {amp_low, freq_low, amp_high, freq_high} a hand
  * (0 left, 1 right). open and close, tick (the menu's test and strength) and alive are the pads' poll's; push comes from any thread. */
-bool haptics_wanted(void);
+bool haptics_wanted(bool remote_too);
 bool haptics_open(void);
 bool haptics_alive(void);
 void haptics_close(void);
@@ -115,6 +115,13 @@ void haptics_tick(bool test, float gain);
 /* The light bar's colour. */
 void pad_light_bar(uint8_t r, uint8_t g, uint8_t b);
 void pad_player_light_bar(int player, uint8_t r, uint8_t g, uint8_t b);
+/* (Longshot Trinity v2.0.0) Player 0's light bar the console's own colour again; both triggers' effects (host/ps5/pad_feel.h PadTriggers, 120 bytes), what the console answered; which
+ * opening of the pad this is, 0 with none (a new one starts with neither). */
+void pad_light_bar_own(void);
+int pad_trigger_effects(const void *effects);
+int pad_opening(void);
+/* Player 0's user, for a sound port of the controller's; -1 with none. */
+int32_t pad_user(void);
 
 /* Sound: one 48 kHz output of interleaved stereo 16-bit samples. A thread of
  * its own calls fill for AUDIO_GRAIN_MAX frames at most at a time (256;

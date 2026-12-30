@@ -16,7 +16,16 @@
 #define TRINITY_TEST_ENDS 0
 /* (v1.0.1, after v1.6.0) The game's upscaler made both ways and compared (gpu/vk/network_trial.h): v1.6.0 answered it, and each comparison is a slow frame */
 #define TRINITY_TEST_NETWORK 0
-/* (v1.5.0) Every picture looked at, small, for a part that is black or a little lighter or darker for one frame (gpu/vk/vk_flicker.cpp): the fog in the graveyard */
-#define TRINITY_TEST_FLICKER 1
-/* (v1.5.0) While a warp song's effect plays and the game reads the next place, the threads' cores dealt out both ways in turn and compared (gpu/vk/play_cores.h Trial) */
-#define TRINITY_TEST_CORES 1
+/* (v1.5.0) Every picture looked at, small, for a part that is black or a little lighter or darker for one frame (gpu/vk/vk_flicker.cpp): the fog in the graveyard. v1.5.0's last
+   run answered it: no part of a picture is off for one frame, the fog's light changes slowly as the camera turns, and that is the game's */
+#define TRINITY_TEST_FLICKER 0
+/* (v1.5.0) While a warp song's effect plays and the game reads the next place, the threads' cores dealt out both ways in turn and compared (gpu/vk/play_cores.h Trial): no
+   difference */
+#define TRINITY_TEST_CORES 0
+/* (v1.5.1) A virtual core kept for the game's worker that left it, and the cores given out as before, in turn and compared (gpu/vk/keep_trial.h, host/vcore_keep.h):
+   better while the next place is read (in two warp songs 2 of 144 frames late, 25 of 216 as before), no difference else. So it is on then alone */
+#define TRINITY_TEST_KEEP 0
+/* (v1.5.1) What the game does while the renderer waits for its word that a frame's data is there (host/late_signal.h) */
+#define TRINITY_TEST_LATE 1
+/* (v2.0.0) Who holds the heap: a block noted in each 256 KB asked for, and each of the graphics chip's buffers, with where (gpu/vk/heap_who.h). 650 MB more of it in twenty minutes of play, and nothing said whose */
+#define TRINITY_TEST_HEAP 1

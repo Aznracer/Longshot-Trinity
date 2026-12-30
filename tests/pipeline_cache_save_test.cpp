@@ -173,6 +173,11 @@ bool serial_builds_on() { return false; }
 #include "precompile_save.h"
 thread_local precompile_save::Outcome pcache_save_outcome;
 using SaveOutcome = precompile_save::Outcome;
+// (vk_draw.cpp, pcache_entries.h: the console's entries that stayed in the file, read for a save. Not one of them missing here)
+struct PcacheWhole {
+    explicit PcacheWhole(int) {}
+    bool good() const { return true; }
+};
 #include "pipeline_cache_save.inc"
 #ifdef CACHE_VECTOR_BASELINE
 #undef fwrite

@@ -85,7 +85,9 @@ void hos_ps5_klog_now(const char* fmt, ...) {
     va_end(a);
     std::fputc('\n', stderr);
 }
+int hos_ps5_shipped_at_1440(void) { return 0; }   // (host/nn_applet.c: Remote Play's rows; no menu here)
 int platform_is_pro(void) { return -1; }   // (host/ps5/platform.c: the menu asks for its first settings; no menu here)
+void hos_ps5_notify(const char*) {}   // (host/ps5/win32_ps5.c: a notice on the console's screen, the Christmas event's welcome)
 void hos_ps5_restart(const char* why) {
     std::fprintf(stderr, "[prep] the title would start again here (%s): the preparation is done\n", why ? why : "");
     std::fflush(stdout);
@@ -135,6 +137,9 @@ void hos_ps5_frame_draws(int) {}
 void hos_ps5_tls_pin(size_t) {}   // (this system finds a thread's variables by itself)
 int hos_ps5_render_core(int, int*) { return 0; }   // (no thread of play here to give a core of its own)
 int64_t hos_zstd_busy_ns(void) { return 0; }
+void hos_vcore_keep(int) {}   // (v1.5.1: no game's threads here)
+void hos_vcore_keep_counts(int64_t out[2][8]) { std::memset(out, 0, 2 * 8 * sizeof(int64_t)); }
+void hos_late_signal(int) {}
 int hos_ps5_layout(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, int* refused) {   // (nor threads to deal the cores out to)
     *refused = 0;
     return 0;

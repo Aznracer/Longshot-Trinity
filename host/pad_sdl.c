@@ -379,12 +379,14 @@ static int vib_rh_for(int kind) {
     return rh_load();
 }
 #ifdef __PROSPERO__   /* (Longshot Trinity v1.5.0: host/ps5/hos_sdl_ps5.c) */
-int hos_ps5_haptics_wanted(void);
+int hos_ps5_haptics_wanted(int remote_too);
 int hos_ps5_haptics_open(void);
 int hos_ps5_haptics_alive(void);
 void hos_ps5_haptics_close(void);
 void hos_ps5_haptics_push(int side, const float value[4]);
 void hos_ps5_haptics_tick(int test, float gain);
+void hos_ps5_pad_feel_tick(int triggers, int light, float rumble);   /* (host/ps5/hos_sdl_ps5.c) */
+void hos_ps5_pad_feel_end(void);
 #endif
 /* what played pad i lets go of it, and its motors are stopped (whatever plays next sends what is playing) */
 static void vib_leave(int i, int64_t now) {
@@ -469,7 +471,8 @@ static void vib_choose(int i, int mode, int64_t now) {
     }
     int want = vibration_pick(mode, vib_force, kind, pads[i].wireless, hd, rh, ds_usb, ds_hid);
 #ifdef __PROSPERO__   /* (Auto on the console: the voice coils) */
-    if (mode == VIB_MODE_AUTO && vib_force != VIB_FORCE_MOTORS && hos_ps5_haptics_wanted()) want = VIB_PS5;
+    int rx_option(int id, int otherwise);
+    if (mode == VIB_MODE_AUTO && vib_force != VIB_FORCE_MOTORS && hos_ps5_haptics_wanted(rx_option(HOS_OPT_HD_RUMBLE_REMOTE, 0) != 0)) want = VIB_PS5;
 #endif
     if (want == pads[i].vib_failed && now < pads[i].vib_retry_ns) want = VIB_MOTORS;   /* (it would not open: not yet) */
     if (want == pads[i].vib) return;
@@ -831,6 +834,17 @@ static void pads_poll(void) {
                 pads[i].rumble_ns = now;
             }
         }
+#ifdef __PROSPERO__
+        {   /* (Longshot Trinity v2.0.0) the triggers and the light bar by what Link does (host/ps5/pad_feel.h): the menu's rows, and the game's strongest vibration as it is */
+            float strongest = 0.0f;
+            AcquireSRWLockShared(&hd_lock);
+            for (int k = 0; k < 2; k++)
+                for (int band = 0; band < 4; band += 2)
+                    if (hd_values[k][band] > strongest) strongest = hd_values[k][band];
+            ReleaseSRWLockShared(&hd_lock);
+            hos_ps5_pad_feel_tick(rx_option(HOS_OPT_ADAPTIVE_TRIGGERS, 1), rx_option(HOS_OPT_LIGHT_BAR, 1), strongest);
+        }
+#endif
         {   /* (longshot) the Controls page's vibration line: what plays the pad used last (host/vibration.h) */
             void rx_option_set(int id, int value);
             int st = vibration_status(VIB_PAD_OTHER, VIB_SAY_NO_PAD);
@@ -991,6 +1005,9 @@ void hos_sdl_vibration_shutdown(void) {
         vib_leave(i, hos_now_ns());
     }
     rh_shutdown();
+#ifdef __PROSPERO__
+    hos_ps5_pad_feel_end();
+#endif
     for (int i = 0; i < MAX_PADS; i++) {
         if (!pads[i].gc) continue;
         hos_pad_speaker_forget(pads[i].gc);

@@ -111,6 +111,11 @@ const std::vector<Out>& outputs() {
             if (screen) add_screen_size(modes, sw, sh), outputs_screen = {sw, sh};
             if (host_screen) add_screen_size(modes, hw, hh);   // (the host's shape, which ultrawide=1 gives a 16:9 size)
         }
+#ifdef __PROSPERO__
+        // (Longshot Trinity v2.0.0) Two steps over the game's own: a fifth and a third more pixels. At 2560x1440 the console's graphics chip needs 11 to 13 of a frame's 16.7 ms (December 28,
+        // 2026), so these should hold 60 fps where 3200x1800, the next of the common sizes, is over half as many again. Exactly 16:9, both sides a multiple of 8 as every size here is
+        if (!e) modes.push_back({2816, 1584}), modes.push_back({2944, 1656});
+#endif
         for (dm::Size s : dm::with_common(dm::offered(modes)))
             if (!(s.w == kGameOutput.w && s.h == kGameOutput.h)) o.push_back({s.w, s.h});
         if (o.size() == 1) {

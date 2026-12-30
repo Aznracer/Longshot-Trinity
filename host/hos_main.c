@@ -786,6 +786,7 @@ static void env_lines(FILE *f, const char *label, int any) {
     }
 }
 #ifdef __PROSPERO__
+int hos_ps5_remote_start;   /* (Remote Play was connected as the title started: host/nn_applet.c hos_ps5_shipped_at_1440) */
 static int env_reads;   /* (load_longshot_env's passes: the first is load_longshot_env_early's, before main, which asks no Remote Play) */
 /* (PS5) longshot_env_remote.txt in the title folder: its lines go over longshot_env.txt's when a Remote Play session is connected
    as the title starts (host/ps5/win32_ps5.c hos_ps5_remote_play: HOS_PS5_REMOTE=1 or 0 says so without asking). Without the file
@@ -799,6 +800,7 @@ static void load_remote_env(void) {
     FILE *f = fopen("/app0/longshot_env_remote.txt", "r");
     if (!f && platform_is_pro() != 1) return;
     if (hos_ps5_remote_play()) {
+        hos_ps5_remote_start = 1;
         fprintf(stderr, "env: Remote Play: longshot_env_remote.txt's lines go over longshot_env.txt's\n");
         if (platform_is_pro() == 1) pro_defaults(pro_settings_remote, (int)(sizeof pro_settings_remote / sizeof *pro_settings_remote), 1);
         if (f) env_lines(f, "longshot_env_remote.txt", 0);
@@ -1652,6 +1654,8 @@ int main(int argc, char **argv) {
     void hos_ps5_memory_floor_start(void);
     void hos_stand_watch_start(void);
     hos_stand_watch_start();   /* (HOS_STAND_WATCH: what the main thread waits for when a frame stands still, host/stand_watch.h) */
+    void hos_late_watch_start(void);
+    hos_late_watch_start();    /* (HOS_LATE_WATCH: what the game does while the renderer waits for its word, host/late_signal.h) */
     hos_ps5_memory_floor_start();   /* (the title closes itself before the console runs out of memory: host/ps5/win32_ps5.c) */
 #endif
     hos_options_choose();   /* (before the Discord status reads it, below: host/options_path.c) */

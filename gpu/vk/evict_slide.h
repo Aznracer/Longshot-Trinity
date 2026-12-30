@@ -55,6 +55,17 @@ inline uint64_t keep_presents(uint64_t room, uint64_t lo, uint64_t hi, uint64_t 
     return std::max(mid_top, keep_presents(room, lo, hi, from, far, floor, mid_top, far_top));
 }
 
+/// (Longshot Trinity v1.5.1) And `more` on top while the memory is calm: all of it from kCalmHi free on, less down to kCalmLo, none under that or while memory is being taken fast. Of the 18,000
+/// textures made again within a minute in 8 minutes on Epona and through three warps, 7,500 had been let go less than 5 s before: a look over the shoulder and back takes just longer than they
+/// were kept with 1.1 to 1.5 GB free. With 5 s more, on a like route, 600 of 10,800 let go came back that soon, where it was 7,500 of
+/// 31,300; some 130 MB more are held. (v2.0.0: from 1.25 to 1.44 GB free, where it was 1.06 to 1.19: twenty minutes of play had 1.1 to 1.3 free before the last of 16 places, and an arrival
+/// there, which takes 0.7 at up to 1 GB a second, was short of what was held so)
+constexpr uint64_t kCalmLo = 1280ull << 20, kCalmHi = 1472ull << 20;
+inline uint64_t calm_more(uint64_t room, bool falling, uint64_t more) {
+    if (falling || room <= kCalmLo) return 0;
+    return room >= kCalmHi ? more : (uint64_t)((double)more * (double)(room - kCalmLo) / (double)(kCalmHi - kCalmLo));
+}
+
 /// How many presents of this rate make one at 30 fps: 1 to 4 (a rate not yet measured, or under 30: 1)
 inline double rate_scale(double presents_a_second) {
     if (!(presents_a_second > 30.0)) return 1.0;

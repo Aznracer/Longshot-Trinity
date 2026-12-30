@@ -1679,6 +1679,14 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     oot_update_player_cheats(c, actor, components);
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
+    void hos_oot_snow_update(void);   /* (Longshot Trinity: the Christmas event's hooks, game/oot_snow.c) */
+    hos_oot_snow_update();
+    void hos_oot_grass_update(void);   /* (Longshot Trinity: Grass distance, game/oot_grass.c) */
+    hos_oot_grass_update();
+#ifdef __PROSPERO__
+    void hos_oot_pad_feel_update(uint64_t actor, uint64_t components);   /* (Longshot Trinity: the DualSense's triggers and light bar, game/oot_pad_feel.c) */
+    hos_oot_pad_feel_update(actor, components);
+#endif
     /* (longshot, issue 1113) an input recording's marks and anchors, and a replay held to them: Link's position (+0x31c, as
        the state tap reads it) after each update (host/input_movie.c); nothing read with nothing recorded or played */
     int hos_input_movie_active(void);

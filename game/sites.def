@@ -370,3 +370,11 @@ HOS_SITE_OUTCOME(wait_sum, "wait.sum")
 HOS_SITE_OUTCOME(wait_sumClear, "wait.sumClear")
 HOS_SITE_OUTCOME(wait_sums, "wait.sums")
 HOS_SITE_OUTCOME(wait_sumsClear, "wait.sumsClear")
+
+/* The Christmas event's snow on the ground and its Tektites' hats, off until it is on: game/oot_snow.c */
+HOS_SITE(physics_stepped, "physics.stepped")
+HOS_SITE(physics_steppedOther, "physics.steppedOther")
+HOS_SITE(actors_update, "actors.update")
+
+/* Grass distance, off at the game's own: game/oot_grass.c */
+HOS_SITE(foliage_grassReach, "foliage.grassReach")

@@ -60,6 +60,7 @@ public:
         if (!n) return;
         const size_t b = keep(bytes, n);
         writes_.push_back({at_.size(), gpu, n, b});
+        index((int32_t)writes_.size() - 1);
         add({kWrite, gpu, n, 0, b, nullptr, 0, 0, false, false});
         w_lo_ = std::min(w_lo_, gpu), w_hi_ = std::max(w_hi_, gpu + n);
     }
@@ -138,7 +139,11 @@ public:
         clear();
         return r;
     }
-    void clear() { at_.clear(), bytes_.clear(), marks_.clear(), writes_.clear(), w_lo_ = ~0ull, w_hi_ = 0; }
+    void clear() {
+        for (const Node& k : nodes_) heads_[slot(k.line)] = -1;
+        nodes_.clear(), wide_.clear();
+        at_.clear(), bytes_.clear(), marks_.clear(), writes_.clear(), w_lo_ = ~0ull, w_hi_ = 0;
+    }
     bool empty() const { return at_.empty() && marks_.empty(); }
 
 private:
@@ -154,13 +159,53 @@ private:
     }
     /// The writes among the first `upto` entries over dst, the bytes of [gpu, gpu + n)
     void over(uint64_t gpu, void* dst, uint64_t n, size_t upto) const {
-        if (gpu >= w_hi_ || w_lo_ >= gpu + n) return;
-        for (const Write& w : writes_) {
-            if (w.at >= upto) return;
+        if (!n || gpu >= w_hi_ || w_lo_ >= gpu + n) return;
+        const auto put = [&](const Write& w) {
             const uint64_t lo = std::max(gpu, w.gpu), hi = std::min(gpu + n, w.gpu + w.n);
             if (lo < hi) std::memcpy((uint8_t*)dst + (lo - gpu), bytes_.data() + w.bytes + (lo - w.gpu), (size_t)(hi - lo));
+        };
+        const uint64_t a = gpu >> kLine, b = (gpu + n - 1) >> kLine;
+        if (b - a >= kWide) {
+            for (const Write& w : writes_) {
+                if (w.at >= upto) return;
+                put(w);
+            }
+            return;
+        }
+        hits_.assign(wide_.begin(), wide_.end());
+        for (uint64_t line = a; line <= b; line++)
+            for (int32_t k = heads_[slot(line)]; k >= 0; k = nodes_[(size_t)k].next)
+                if (nodes_[(size_t)k].line == line) hits_.push_back(nodes_[(size_t)k].write);
+        if (hits_.size() > 1) {   // (in the order they were made: a later one goes over an earlier)
+            std::sort(hits_.begin(), hits_.end());
+            hits_.erase(std::unique(hits_.begin(), hits_.end()), hits_.end());
+        }
+        for (const int32_t i : hits_) {
+            if (writes_[(size_t)i].at >= upto) return;
+            put(writes_[(size_t)i]);
         }
     }
+    // (Longshot Trinity v2.0.0) Which writes lie on a line of 64 bytes. A read went through all of them: a warp song's frame, recorded whole before the signal, has some 2,250 writes and 5,500
+    // reads, and settling it took 2.6 ms with the graphics chip waiting, the reads as it was recorded several more
+    static constexpr int kLine = 6;
+    static constexpr size_t kHeads = 4096;
+    static constexpr uint64_t kWide = 32;   // (lines: a longer write is kept apart and seen by every read, a longer read goes through all the writes)
+    struct Node { uint64_t line; int32_t write, next; };
+    static size_t slot(uint64_t line) { return (size_t)((line * 0x9E3779B97F4A7C15ull) >> 52); }
+    void index(int32_t i) {
+        if (heads_.empty()) heads_.assign(kHeads, -1);
+        const Write& w = writes_[(size_t)i];
+        const uint64_t a = w.gpu >> kLine, b = (w.gpu + w.n - 1) >> kLine;
+        if (b - a >= kWide) return wide_.push_back(i);
+        for (uint64_t line = a; line <= b; line++) {
+            int32_t& head = heads_[slot(line)];
+            nodes_.push_back({line, i, head});
+            head = (int32_t)nodes_.size() - 1;
+        }
+    }
+    std::vector<int32_t> heads_, wide_;
+    std::vector<Node> nodes_;
+    mutable std::vector<int32_t> hits_;
     std::vector<Entry> at_;
     std::vector<uint8_t> bytes_, tmp_;
     std::vector<Mark> marks_;
@@ -193,6 +238,39 @@ private:
     }
     int now_ = 0, expect_ = 0, same_ = 0;
     int64_t frame_ = 0, rest_until_ = 0, wrong_ = 0, lost_ = 0;
+};
+
+/// (Longshot Trinity v2.0.0) Whether a frame begun early stops where its tail begins (console_order.h) until the signal, and for how long at the most.
+//
+// The part recorded before the signal could not end, so a frame recorded whole went to the graphics chip as one piece, and the game's next frame waited for all of it: with the tail apart it is
+// let on 2 to 4 ms earlier. Where the word comes late once, that decides what follows. In step with the chip the word comes as the frame is being recorded, the parts go out as they are done and
+// the next word is early again. Out of step every frame is one piece, the next word waits for its end, and it stays so: 21 ms a frame for as long as a warp song lasts, at 47 fps in Kokiri Forest
+// and 44 in Kakariko, with nobody busy (December 28, 2026: the game let on ahead of the chip in 49 and 277 of 600 frames, where songs that held 58 have 383 and more).
+//
+// Where nothing comes (a load: the game waits for something this thread holds) each wait costs the frame up to kMostNs, so a few of those and none waits for a time. The time is real time and
+// short at first, and one signal that came clears it: counted in early frames as it was, a rest of 1800 taken at an area's load was still running 100 seconds later, in a fight that needed the
+// waits (Desert Colossus, December 29, 2026: 222 to 381 of 600 frames recorded whole).
+class TailWait {
+public:
+    static constexpr int64_t kMostNs = 10'000'000;               // (a frame; the signal came 3.1 ms after the last draw on average)
+    static constexpr int64_t kMissed = 4, kTooMany = 12;         // (a miss weighs four that came: three in a row, or one in five for long)
+    static constexpr int64_t kRestNs = 2'000'000'000, kRestMostNs = 16 * kRestNs;
+    bool due(int64_t now) const { return now >= rest_until_; }
+    /// It waited, and the signal came
+    void came() {
+        if (weight_ > 0) weight_--;
+        else rest_ = kRestNs;
+    }
+    /// It waited, and the signal did not come: for how long nobody waits now, 0: the next one does
+    int64_t missed(int64_t now) {
+        if ((weight_ += kMissed) < kTooMany) return 0;
+        const int64_t rest = rest_;
+        weight_ = 0, rest_until_ = now + rest, rest_ = rest < kRestMostNs ? rest * 2 : kRestMostNs;
+        return rest;
+    }
+
+private:
+    int64_t weight_ = 0, rest_ = kRestNs, rest_until_ = 0;
 };
 
 }  // namespace mkwvk::early_start

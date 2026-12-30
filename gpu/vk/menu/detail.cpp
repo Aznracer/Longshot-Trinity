@@ -12,7 +12,7 @@ const char* tx_anisotropy(int v) {
     static const char* t[] = {"Game's", "2x", "4x", "8x", "16x"};
     return (unsigned)v < 5 ? t[v] : t[4];
 }
-/// Grass distance: the game's reach for the short grass blades, or 2x to 4x (vk_draw.cpp grass_reach)
+/// Grass distance: the game's reach for the short grass blades, or 2x to 4x (vk_menu.cpp rx_grass_reach, game/oot_grass.c)
 const char* tx_grass_distance(int v) {
     static const char* t[] = {"Game's", "2x", "3x", "4x"};
     return (unsigned)v < 4 ? t[v] : t[0];
@@ -45,8 +45,8 @@ MENU_MODULE(detail) {
               .text = [](int v) { return std::string(tx_anisotropy(v)); }})
         .row({.key = "grass_distance",
               .label = "Grass distance",
-              .help = "How far away short grass blades reach, such as Kokiri Forest's tufts and the moss on its stones. The game "
-                      "stops them at about 20 m. Higher extends their reach for some GPU time and applies at once.",
+              .help = "How far away grass stays: the short blades, such as Kokiri Forest's tufts and the moss on its stones, which the "
+                      "game stops at about 20 m, and how far out a field's grass stays full. Higher takes some GPU time and applies at once.",
               .value = &opts.grass_distance,
               .lo = 0, .hi = 3,
               .preset_exempt = true,

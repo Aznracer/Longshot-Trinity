@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #endif
-enum Fault { NONE, CREATE, RESIZE, ALLOCATE, LOCK, MAP, VIEW, FLUSH, UNMAP, MODE, TOUCH, SYNC, CLOSE, REPLACE, TRUNCATE, CLEANUP };
+enum Fault { NONE, CREATE, RESIZE, ALLOCATE, LOCK, MAP, VIEW, FLUSH, UNMAP, MODE, TOUCH, SYNC, CLOSE, REPLACE, TRUNCATE, CLEANUP, BUSY, BUSY_ALWAYS };
 static Fault fault=NONE;
 static bool injected=false;
 static bool refuse(Fault kind){if(fault==kind&&!injected){injected=true;return true;}return false;}
@@ -60,7 +60,13 @@ static int io_flush(void* p,size_t n,int flags){if(refuse(FLUSH))return -1;retur
 static int io_unmap(void* p,size_t n){if(refuse(UNMAP))return -1;return munmap(p,n);}
 static int io_sync(int fd){if(refuse(SYNC))return -1;return fsync(fd);}
 static int io_close_file(int fd){if(refuse(CLOSE)){::close(fd);return -1;}return ::close(fd);}
-static int io_replace(const char* a,const char* b){if(refuse(REPLACE))return -1;return rename(a,b);}
+// (BUSY: a file system that does not replace a file while it is there; BUSY_ALWAYS: nor puts a new one in its place)
+static int io_replace(const char* a,const char* b){
+    if(refuse(REPLACE))return errno=EIO,-1;
+    const bool onto=std::string(b).find(".tmp-")==std::string::npos,back=std::string(a).find(".tmp-before")!=std::string::npos;
+    if(onto&&!back&&(fault==BUSY_ALWAYS||(fault==BUSY&&std::filesystem::exists(b))))return injected=true,errno=EBUSY,-1;
+    return rename(a,b);
+}
 static int io_remove(const char* p){if(refuse(CLEANUP)){errno=EACCES;return -1;}return unlink(p);}
 #define mkstemp io_create
 #define ftruncate io_resize
@@ -135,6 +141,21 @@ int main(int argc,char** argv){
         for(const auto& e:std::filesystem::directory_iterator(argv[1]))CHECK(e.path().filename().string().find(".tmp-")==std::string::npos);
         ++cases;
     }
+#ifndef _WIN32
+    for(Fault f:{BUSY,BUSY_ALWAYS}){
+        auto before=mkwvk::PipelineCacheFile::read(path,valid);CHECK(!before.empty());   // (held open meanwhile)
+        injected=false;
+        {
+            auto output=mkwvk::PipelineCacheFile::writable(path,64);CHECK(!output.empty());memset(output.data(),42,64);output.data()[63]=f==BUSY?7:9;
+            fault=f;CHECK(output.publish(64)==(f==BUSY));
+        }
+        fault=NONE;CHECK(injected&&before.data()[63]==(f==BUSY?42:7));
+        auto now=mkwvk::PipelineCacheFile::read(path,valid);CHECK(!now.empty()&&now.data()[63]==7);   // (the new one, and then the one that was there still)
+        CHECK(std::filesystem::exists(path+".tmp-before")==(f==BUSY));
+        std::filesystem::remove(path+".tmp-before");++cases;
+    }
+    CHECK(seed());
+#endif
 #ifdef _WIN32
     fault=CREATE;
 #else

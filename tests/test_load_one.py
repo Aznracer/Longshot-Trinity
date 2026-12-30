@@ -130,7 +130,7 @@ def main():
     assert load.index("programs_load_wait(key);") < load.index("load_until_decided(key, variants)") < load.index("disk_records.find(key)"), "what the create call queued is there first"
     assert memo.index("const PickFor picking(s);") < memo.index("const Program* p = program_for(s, kind, color_types);"), "the pick is said before it is made"
     # (the two loops that pick, which program_pick_decides goes by)
-    assert "        if (!p->ready.load(std::memory_order_acquire)) return p.get();   // (being translated)\n        if (p->failed) return nullptr;\n        if (still_valid(s, *p)) return p.get();\n" in shader
+    assert "        if (!p->ready.load(std::memory_order_acquire)) return p.get();   // (being translated)\n        if (p->failed) return nullptr;\n        if (still_valid(s, *p)) {\n            codes_slim(s.prog.serial);\n            return p.get();\n        }\n" in shader
     assert "        if (p->fallback != fallback || p->mesh == fallback) continue;\n        if (!p->ready.load(std::memory_order_acquire)) return p.get();\n" in shader
     cut = block(draw, "bool program_pick_decides(const Program& p) {") + "\n" + block(cache, "void load_until_decided(")
 

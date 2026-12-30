@@ -1671,6 +1671,38 @@ static void kept_trim_pass(uint64_t cap, uint64_t chunk_units) {
     }
     free_count = out;
 }
+#ifdef PS5_HEAP_PIECE_GIVE
+/* (Longshot Trinity v2.0.0) What no pass above can give back, for the heap. After many warps the kept units lie in short runs: in twenty minutes through 16 places (December 28,
+   2026) 450 to 530 MiB of them were kept under a cap of 64 MiB, while the heap took 650 MiB more of the system's memory and the last arrival was short of 500. The driver has no use for a run
+   under 2 MiB, but the heap makes its segments of such runs already, its own given back (ps5_heap_piece). So as many of the short runs as HOS_PS5_KEPT_PIECES_MB (96; 0: none) says are
+   listed there, and more as it takes them; the game's own commits take of that list too when nothing is kept. No more than that at once: each run is one more range for
+   direct_room_now to walk, and what stays here can still grow into a run for the driver.
+   window_lock held, free_units sorted (kept_trim_pass): the longest runs first, KEPT_PIECES_MOST a time. The units given */
+enum { KEPT_PIECES_MOST = 256 };
+static uint64_t kept_to_pieces(uint64_t cap, uint64_t listed, uint64_t most) {
+    uint64_t given = 0;
+    int calls = 0;
+    for (size_t least = 16; least; least /= 4) {
+        size_t out = 0;
+        for (size_t i = 0; i < free_count;) {
+            size_t k = 1;
+            while (i + k < free_count && free_units[i + k] == free_units[i] + (int64_t)(k * UNIT)) k++;
+            const uint64_t kept = (uint64_t)(free_count - i + out) * UNIT, there = listed + given * UNIT;
+            size_t m = 0;
+            if (k >= least && calls < KEPT_PIECES_MOST && kept >= cap + UNIT && most >= there + UNIT) {
+                const uint64_t a = (kept - cap) / UNIT, b = (most - there) / UNIT;
+                m = k < a ? k : (size_t)a, m = m < b ? m : (size_t)b;
+                if (ps5_heap_piece_give(free_units[i], m * UNIT)) calls++, given += m;
+                else m = 0, calls = KEPT_PIECES_MOST;   /* (the list is full) */
+            }
+            for (size_t j = m; j < k; j++) free_units[out++] = free_units[i + j];
+            i += k;
+        }
+        free_count = out;
+    }
+    return given;
+}
+#endif
 /* What is kept past the cap for room, given back; the MiB given back now */
 static uint64_t kept_trim(uint64_t room) {
     static int off = -1;
@@ -1688,8 +1720,28 @@ static uint64_t kept_trim(uint64_t room) {
         if ((uint64_t)free_count * UNIT > cap && room < (1ull << 30)) kept_trim_pass(cap, 32);
         if ((uint64_t)free_count * UNIT > cap && room < (768ull << 20)) kept_trim_pass(cap, 16);
     }
-    const uint64_t now = kept_given - before, kept = (uint64_t)free_count * UNIT;
+    const uint64_t now = kept_given - before;
+#ifdef PS5_HEAP_PIECE_GIVE
+    static uint64_t pieces_mb = UINT64_MAX, pieces_all, pieces_said;
+    if (pieces_mb == UINT64_MAX) {
+        const char *e = getenv("HOS_PS5_KEPT_PIECES_MB");
+        pieces_mb = e && *e ? strtoull(e, NULL, 10) : 96;
+    }
+    if (pieces_mb && (uint64_t)free_count * UNIT > cap) {
+        struct ps5_heap_given g;
+        ps5_heap_given(&g);
+        pieces_all += kept_to_pieces(cap, g.piece_bytes, pieces_mb << 20);
+    }
+#endif
+    const uint64_t kept = (uint64_t)free_count * UNIT;
     pthread_mutex_unlock(&window_lock);
+#ifdef PS5_HEAP_PIECE_GIVE
+    if (pieces_all * UNIT >= pieces_said + (32ull << 20)) {   /* (each 32 MiB) */
+        pieces_said = pieces_all * UNIT;
+        fprintf(stderr, "[ps5] kept units: %llu MiB of short runs given to the heap's list so far (HOS_PS5_KEPT_PIECES_MB=%llu at once; %llu MiB still kept, %llu MiB free)\n",
+                (unsigned long long)(pieces_said >> 20), (unsigned long long)pieces_mb, (unsigned long long)(kept >> 20), (unsigned long long)(room >> 20));
+    }
+#endif
     if (now)
         fprintf(stderr, "[ps5] kept units: %llu MiB given back to the system (%llu MiB free before; %llu MiB still kept, %llu at most "
                         "now; %llu MiB in all)\n", (unsigned long long)(now * UNIT >> 20), (unsigned long long)(room >> 20),
@@ -1845,6 +1897,22 @@ void hos_ps5_fatal_note(const char *why) {
                   (unsigned long long)(room >> 20), (unsigned long long)pieces, (unsigned long long)(largest >> 20));
     fflush(stderr);
     hos_ps5_klog_drain(400);
+}
+
+/* (v2.0.0, gpu/vk/vk_heap_who.cpp) The heap as the console's memory has it: mapped, what of that is free in blocks of 64 KiB and up, and how much of those is given back meanwhile. Never
+   ps5_heap_stats, which walks every block with its arena locked: 45 to 60 ms of every thread that allocates, every 10 s of the first test build */
+void hos_ps5_heap_now(uint64_t *mapped, uint64_t *holes, uint64_t *given) {
+    *mapped = *holes = *given = 0;
+#ifdef PS5_HEAP_HOLES
+    struct ps5_heap_holes h = {0};
+    ps5_heap_holes(&h);
+    *holes = h.bytes;
+#endif
+#ifdef PS5_HEAP_GIVE
+    struct ps5_heap_given g = {0};
+    ps5_heap_given(&g);
+    *given = g.out_bytes, *mapped = g.mapped_bytes;
+#endif
 }
 
 void hos_ps5_memory_floor_start(void) {

@@ -29,6 +29,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "vk_festive.h"
+#include "vk_snow.h"
 #include "vk_temporal.h"
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation through Streamline)
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
@@ -75,6 +77,7 @@
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
 #include "early_start.h"      // (v0.9.0: a frame's recording begun before the game's signal)
+#include "keep_trial.h"
 #include "play_cores.h"
 #include "frame_notes.h"   // (v1.2.0: how long a load was, what a long frame did)
 #include "occ_trust.h"     // (v1.3.0: when the GPU's occlusion counts are believed)
@@ -1524,6 +1527,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
 #endif
     occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (RX_VK_OCC_COPY: copied only if occ_copy_part did, else read from the pool)
     draw_flush_recording(r.slot);
+    texture_texels_finish();   // (v1.5.1: what its copies read is there)
     const bool uploads = texture_uploads_recorded();
     const bool upload_begun = part_adaptive_fast::take_upload_end(r.upload_state);
     if (r.adaptive_mode == 2) {
@@ -2501,6 +2505,7 @@ constexpr auto kStretchOps = [] {
     return t;
 }();
 void early_start_op(uint32_t op);     // (early_start.h, below)
+void early_start_tail();
 void early_start_log(double frames);
 /// Each op that is not one of the state's, before it runs
 /// (v1.4.0: what they were counted for is decided, by a thread that prepares draws and records none. RX_VK_DRAW_STRETCHES=1: counted and logged again)
@@ -2676,7 +2681,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         // (console_order.h: the frame's tail begins with this work, in a part of its own)
         const bool co_work = !state_op && g_co_on && op_is_recorded(h.op, s);
         const uint64_t co_noted = co_work ? memory_co_in_place_n() : 0;
-        if (co_work && !g_co_tail && memory_co_tail_due(s.prog.serial)) co_tail_split(cmd);
+        if (co_work && !g_co_tail && memory_co_tail_due(s.prog.serial)) {
+            if (g_early_on.load(std::memory_order_relaxed)) [[unlikely]] early_start_tail();   // (v2.0.0)
+            co_tail_split(cmd);
+        }
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
@@ -2810,6 +2818,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
                 const uint64_t guest = host->gpu_guest(c.dst);
                 if (guest) memory_stamp_gpu(guest, c.size);
             } else {   // (outside the pools: on the CPU)
+                texture_texels_finish();   // (v1.5.1: a texture handed over from there has its bytes)
                 for (uint64_t done = 0; done < c.size;) {
                     uint8_t buf[65536];
                     const uint64_t k = std::min<uint64_t>(sizeof buf, c.size - done);
@@ -6426,8 +6435,54 @@ void log_frame_stats() {
 }   // namespace
 extern "C" int hos_ps5_layout(uint64_t render, uint64_t ahead, uint64_t recorder, uint64_t others, uint64_t decoders, int* refused);   // (host/posix/win32_posix.c)
 extern "C" int64_t hos_zstd_busy_ns(void);   // (host/hos_zstd.c)
+extern "C" void hos_vcore_keep(int on);                       // (host/hos_thread.c)
+extern "C" void hos_vcore_keep_counts(int64_t out[2][mkwvk::keep_trial::kCounts]);
+extern "C" void hos_late_signal(int waits);
 namespace {
 #endif
+int64_t st_word_n = 0, st_word_ns = 0;   // (v1.5.1: how often the renderer began a frame before the game's word that its data is there, and for how long it had to do without)
+/// (Longshot Trinity v1.5.1, host/vcore_keep.h, HOS_VCORE_KEEP) A virtual core stays free for a moment for the game's worker that left it: 0 never, 1 while the game reads the next place in
+/// play, 2 that and as before in turn, all of play, compared, 3 all of play
+void keep_cores_tick(int64_t took_ns, bool playing) {
+#ifdef __PROSPERO__
+    static const int way = env_int("HOS_VCORE_KEEP", TRINITY_TEST_BUILD && TRINITY_TEST_KEEP ? 2 : 1);
+    static play_cores::Reading reading;
+    static keep_trial::Trial trial;
+    static bool on = false;
+    static int64_t presents = 0, told = 0;
+    if (way <= 0) return;
+    const auto set = [&](bool to) { if (to != on) hos_vcore_keep(on = to); };
+    if (way >= 3) return set(playing);
+    const bool was = reading.on;
+    reading.present(playing, hos_zstd_busy_ns(), took_ns);
+    if (way == 1) {
+        set(reading.on);
+        if (was && !reading.on && ++told <= 60)
+            logf("vk: a core kept for the game's workers while it reads the next place (HOS_VCORE_KEEP): %lld times so far, for %lld presents in all", (long long)reading.times, (long long)reading.presents);
+        return;
+    }
+    if (!playing) return trial.rest(), set(false);
+    int64_t counts[2][keep_trial::kCounts];
+    hos_vcore_keep_counts(counts);
+    trial.present(reading.on, took_ns, st_word_n, st_word_ns, counts);
+    set(trial.now);
+    if (++presents % 3600 && !(was && !reading.on)) return;
+    if (told++ > 200) return;
+    for (int r = 0; r < 2; r++) {
+        if (!trial.side[r][0].frames || !trial.side[r][1].frames) continue;
+        for (int k = 0; k < 2; k++) {
+            const auto& s = trial.side[r][k];
+            const double f = (double)s.frames, waits = (double)std::max<int64_t>(1, s.count[1]), asks = (double)std::max<int64_t>(1, s.count[3]);
+            logf("vk: a core kept for the game's workers (HOS_VCORE_KEEP), in turn, %s, %s: %lld frames, %.2f ms each, %.1f%% late; the game's word %.2f ms after the renderer was ready (%lld times); "
+                 "a frame: %.1f takes of a core, %.1f waits of %.0f us, %.1f asked for it (let go after %.0f us, running %.0f us later); the other threads waited %.2f ms",
+                 r ? "while it reads the next place" : "else", k ? "kept" : "as before", (long long)s.frames, s.ns / 1e6 / f, 100.0 * s.late / f, s.words ? s.word_ns / 1e6 / s.words : 0.0, (long long)s.words,
+                 s.count[0] / f, s.count[1] / f, s.count[2] / 1e3 / waits, s.count[3] / f, s.count[4] / 1e3 / asks, s.count[5] / 1e3 / asks, s.count[7] / 1e6 / f);
+        }
+    }
+#else
+    (void)took_ns, (void)playing;
+#endif
+}
 void play_cores_tick(int64_t took_ns, int64_t draws) {
 #ifdef __PROSPERO__
     static bool on = env_on_or("RX_VK_PLAY_CORES", 1) && env_int("RX_VK_RENDER_CORE", 6) == 6 && !getenv("RX_VK_AHEAD_CORE") && !getenv("RX_VK_RECORDER_PIN");
@@ -6438,6 +6493,7 @@ void play_cores_tick(int64_t took_ns, int64_t draws) {
     static play_cores::Trial trial;
     if (!on) return;
     const bool turned = rule.present(draws, took_ns), read = with_reading && reading.present(rule.playing, hos_zstd_busy_ns(), took_ns);
+    keep_cores_tick(took_ns, rule.playing);
     if (read && !reading.on && (reading.times <= 12 || reading.times % 20 == 0)) {
         logf("vk: the threads' cores (RX_VK_PLAY_CORES): the game read much while it played: %lld times so far, %.1f s in all%s", (long long)reading.times, reading.presents / 60.0,
              in_turn ? "" : "; its decompressing had a core of its own");
@@ -6495,6 +6551,10 @@ void frame_notes_tick(int64_t now_ns, int64_t took_ns, int64_t draws) {
              "memory %.0f, %lld imports of the game's memory %.0f), the GPU waited for %.0f; the game's main thread: %.0f on a core, %.0f waiting for one, %.0f blocked",
              took_ns / 1e6, at, (long long)draws, ms(PROF_SUBMIT) + ms(PROF_PRESENT), ms(PROF_PROGRAM), (long long)(read - l_loads), ms(PROF_PIPE), (long long)(up - l_uploads),
              (bytes - l_bytes) / 1048576.0, ms(PROF_UPLOAD), ms(PROF_MEMSYNC), (long long)(imports - l_imports), (import_ns - l_import_ns) / 1e6, (wait - l_wait) / 1e6, (main[2] - l_main[2]) / 1e6, (main[0] - l_main[0]) / 1e6, (main[1] - l_main[1]) / 1e6);
+        // (v2.0.0, a test build's: on arrivals 30 ms of the 51 that the render thread worked had no name in the line above)
+        if (TRINITY_TEST_BUILD)
+            logf("vk: that long frame by phase (ms): draws %.1f, descriptors %.1f, textures looked up and made %.1f, uploads %.1f, pipelines %.1f, programs %.1f, commands %.1f, dispatches %.1f, memory %.1f, submits %.1f, presenting %.1f",
+                 ms(PROF_DRAW), ms(PROF_DESC), ms(PROF_TEXGET), ms(PROF_UPLOAD), ms(PROF_PIPE), ms(PROF_PROGRAM), ms(PROF_CMDS), ms(PROF_DISPATCH), ms(PROF_MEMSYNC), ms(PROF_QSUBMIT), ms(PROF_PRESENT));
     }
     if (lates.frame(took_ns, draws)) {
         lates.n++, lates.took += took_ns, lates.render += prof[PROF_SUBMIT] - l_prof[PROF_SUBMIT] + prof[PROF_PRESENT] - l_prof[PROF_PRESENT];
@@ -7064,6 +7124,8 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     // present) the driver's sleep until the next frame should begin. AMD Anti-Lag 2 (vk_antilag.cpp) waits there as well: the
     // next frame's input stage
     temporal_idle();   // (DLSS, FSR: their video memory let go once not used for a while)
+    festive::tick();   // (the Christmas event: its date, and what it held)
+    snow::tick();      // (its snow on the ground)
     if (reshade::needs_tick.load(std::memory_order_relaxed)) reshade::tick();
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
@@ -9705,6 +9767,8 @@ void bh_log() {
     draw_runs_log(frames);
     dispatch_runs_log(frames);
     stretch_log(frames);
+    texture_texels_log(frames);
+    heap_who_log();   // (a test build's: heap_who.h)
     logf("vk: the render thread (600 presents): of its idle time %.2f ms a frame with work in hand that waits for the game's signal", bh_st.stopped_ns.exchange(0) / 1e6 / frames);
 }
 int presents_ahead() {   // (RX_VK_PRESENTS_AHEAD=<n>: how many presents the game may hand over ahead of the replay; 1)
@@ -9998,12 +10062,14 @@ void render_core_tick() {
 // is there (early_start_op). The jobs handed over meanwhile are done between two of the frame's draws, the signal's among them; after its last draw, all of them
 struct {
     early_start::Guard guard;
+    early_start::TailWait tail;
     uint64_t ev = 0, seen = 0;        // (the event waited for; q_handed_at at the last look into the queue)
     uint32_t mode = 0, want = 0;
     int64_t began = 0, works = 0;     // (this frame's: since when, and the draws and dispatches recorded)
     std::vector<Job> after;           // (presents handed over before the signal: done after it, as held_present)
     // (the log's)
     int64_t frames = 0, lead_ns = 0, lead_works = 0, late = 0, lost = 0, wrong = 0, settle_ns = 0, waited_ns = 0;
+    int64_t tails = 0, tail_ns = 0, tails_missed = 0;
     EarlySettled sum{};
 } early;
 
@@ -10049,6 +10115,10 @@ void early_start_settle(bool signalled) {
     const EarlySettled r = memory_early_settle();
     rec_parts = 0, part_end_wanted = rec_cur && part_work > 0;   // (at the next plain draw: replay())
     early.frames++, early.lead_ns += t0 - early.began, early.lead_works += early.works;
+    if (signalled) st_word_n++, st_word_ns += t0 - early.began;
+#ifdef __PROSPERO__
+    hos_late_signal(0);
+#endif
     int64_t* const sum = &early.sum.copies;
     const int64_t* const add = &r.copies;
     for (size_t i = 0; i < sizeof r / sizeof(int64_t); i++) sum[i] += add[i];
@@ -10136,6 +10206,35 @@ void early_start_op(uint32_t op) {
     early.works += op_is_work(op);
     if (q_handed_at.load(std::memory_order_acquire) != early.seen) early_start_jobs(true);
 }
+/// (v2.0.0, early_start.h TailWait) The frame's tail comes next (replay_mu held): what is recorded waits for the signal here, so that it can go to the graphics chip as a part of its own and the
+/// game's next frame waits for that one alone. As between two draws, a job that has to wait for the frame's last one ends it: the signal may be behind it
+void early_start_tail() {
+    static const bool on = env_on_or("RX_VK_EARLY_TAIL", true);
+    if (!on || !early.tail.due(bh_now())) return;
+    const int64_t t0 = bh_now();
+    for (;;) {
+        early_start_jobs(true);
+        if (!g_early_on.load(std::memory_order_relaxed)) { early.tail.came(); break; }
+        const int64_t left = early_start::TailWait::kMostNs - (bh_now() - t0);
+        std::unique_lock lk(q_mu);
+        if (q_handed != early.seen) continue;   // (one more since that look)
+        const bool other = !q_jobs.empty();     // (what early_start_jobs leaves at the front)
+        if (!other && left > 0) {
+            FpsRtWait rt_idle(fps_stats::kRtIdle);
+            q_cv.wait_for(lk, std::chrono::nanoseconds(left), [] { return !q_jobs.empty(); });
+            continue;
+        }
+        lk.unlock();
+        early.tails_missed++;
+        if (const int64_t rest = other ? 0 : early.tail.missed(bh_now())) {
+            static int64_t told = 0;
+            if (told++ < 8 || told % 64 == 0)
+                logf("vk: an early start (RX_VK_EARLY_TAIL): the signal did not come where frames waited for it at their tails: none waits there for %lld s", (long long)(rest / 1'000'000'000));
+        }
+        break;
+    }
+    early.tails++, early.tail_ns += bh_now() - t0;
+}
 /// All that is in hand is recorded, and the signal has not come: until it does, or more of the frame, or hold_ms as for any stopped queue
 void early_start_wait() {
     early.late++;
@@ -10159,6 +10258,9 @@ void early_start_wait() {
 void early_start_run() {
     const int64_t t0 = bh_now();
     early.began = prof_now(), early.works = 0;
+#ifdef __PROSPERO__
+    hos_late_signal(1);   // (host/late_signal.h)
+#endif
     memory_early_start(early_start_updates);
     ev_values[early.ev] = early.want;
     burst_begin(0);
@@ -10191,7 +10293,10 @@ void early_start_log(double presents) {
          "in %lld not at all; %.1f copies and words a frame taken while the GPU still wrote there, and put right at the signal; %lld waited for (%.2f ms each)", (long long)early.wrong,
          (long long)s.changed, (long long)s.turned, (long long)early.late, (double)early.waited_ns / 1e6 / (double)std::max<int64_t>(1, early.late), (long long)early.lost,
          (double)s.left / f, (long long)s.waits, (double)s.wait_ns / 1e6 / (double)std::max<int64_t>(1, s.waits));
+    if (early.tails) logf("vk: an early start, the frame's tail (RX_VK_EARLY_TAIL): %lld frames stopped where it begins until the signal, %.2f ms each; %lld of them for nothing", (long long)early.tails,
+                          (double)early.tail_ns / 1e6 / (double)early.tails, (long long)early.tails_missed);
     early.frames = early.lead_ns = early.lead_works = early.late = early.lost = early.wrong = early.settle_ns = early.waited_ns = 0;
+    early.tails = early.tail_ns = early.tails_missed = 0;
     early.sum = {};
     (void)presents;
 }
@@ -10903,6 +11008,7 @@ void part_adaptive_close() {
 bool replay_flush_upload(VkCommandBuffer& cur) {
     if (!cur) return false;
     texture_upload_chunk_ending();   // (the BC3 group's encodes and copies, before cur can end)
+    texture_texels_finish();         // (v1.5.1)
     Recording* r = nullptr;
     if (rec_cur && rec_cur->upload == cur && !rec_cur->submitted) {
         r = rec_cur;
@@ -11164,6 +11270,10 @@ void fill_replay_table(MkwVkRenderer& t) {
         /* (longshot) Vibration (host/vibration.h), and what plays the controller used last as the host wrote it back */
         if (id == HOS_OPT_VIBRATION) return opts.vibration;
         if (id == HOS_OPT_DS_HD_HAPTICS) return opts.ds_hd_haptics;
+        if (id == HOS_OPT_HD_RUMBLE_REMOTE) return opts.hd_rumble_remote;
+        if (id == HOS_OPT_ADAPTIVE_TRIGGERS) return opts.adaptive_triggers;
+        if (id == HOS_OPT_LIGHT_BAR) return opts.light_bar;
+        if (id == HOS_OPT_CONTROLLER_SOUNDS) return opts.controller_sounds;
         if (id == HOS_OPT_VIBRATION_STATUS) return menu_vibration_status_option();
         return id == 0 ? opts.realtime : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 6 ? opts.mouse_native :
                id == 7 ? opts.mouse_sens : id == 8 ? opts.mouse_invert : id == 9 ? opts.rumble : id == 16 ? opts.invert_cam_x : id == 17 ? opts.invert_cam_y : id == HOS_OPT_GYRO ? opts.gyro : id == HOS_OPT_GYRO_SENS_X ? opts.gyro_sens_x : id == HOS_OPT_GYRO_SENS_Y ? opts.gyro_sens_y : id == HOS_OPT_GYRO_INV_X ? opts.gyro_inv_x : id == HOS_OPT_GYRO_INV_Y ? opts.gyro_inv_y : id == HOS_OPT_GYRO_DEADZONE ? opts.gyro_deadzone :

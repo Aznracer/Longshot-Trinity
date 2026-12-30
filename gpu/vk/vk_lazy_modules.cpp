@@ -219,6 +219,13 @@ VkShaderModule lazy_module(const std::vector<uint32_t>& spirv, uint64_t program)
         if (const VkShaderModule m = pack(spirv)) return m;
     return make_module(spirv, program, nullptr);
 }
+bool lazy_module_code(VkShaderModule m, std::vector<uint32_t>& spirv) {
+    if (!m || !tagged(m)) return false;
+    const PackedSpirv* const p = packing_of(m);
+    spirv.resize(p->words);
+    const size_t got = ZSTD_decompress(spirv.data(), spirv.size() * 4, p->z, p->stored);
+    return !ZSTD_isError(got) && got == spirv.size() * 4;
+}
 void lazy_modules_report() {
     if (!installed.load(std::memory_order_acquire)) return;
     {

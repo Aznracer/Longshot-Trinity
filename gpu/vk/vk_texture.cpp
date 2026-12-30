@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "vk_flicker.h"
+#include "vk_festive.h"
 #include "vk_texture.h"
 #include "lazy_modules.h"
 #include "vk_new.h"
@@ -104,6 +105,7 @@
 #include "common_textures.h" // (PS5, v1.5.0: the textures every place draws)
 #include "new_depth.h"       // (PS5, v1.5.0: where a new depth image begins)
 #include "real_pressure.h"   // (PS5, v1.0.5: how short the console really is of memory)
+#include "texel_pool.h"
 #include "evict_slide.h"   // (PS5: the eviction's slide with free memory, from Longshot Oberon by way of Grapnel Shot)
 
 #ifdef __PROSPERO__
@@ -161,6 +163,7 @@ extern "C" void rx_vk_map(const char* map) {
     static char was[80];
     std::lock_guard<std::mutex> lk(mu);
     if (!map || !map_left::other(map, was)) return;
+    festive::map_is(map);
     const bool first = !was[0];
     snprintf(was, sizeof was, "%s", map);
     if (first || !map[0]) return;
@@ -1779,7 +1782,7 @@ bool is_bc1(const Texture& t) { return t.bc && t.format == VK_FORMAT_BC1_RGBA_UN
 // gray endpoints; astc_opaque.h) kept as BC5, the gray in its red channel and the alpha in its green, its sampled views swizzled
 // back (gray, gray, gray, alpha): two channels of BC4's precision each, 8 bits a texel. The fine footprints (4x4, 5x5), which
 // stay RGBA8 under 64 MB to keep their colour, go BC5 from astc_bc_min_mb (any size by default): a quarter of RGBA8; the game's gray masks
-// (1536 x 1536, 5x5) are most of them. Not sRGB (BC5 has none); only by the texel route. An upload whose blocks are no longer
+// (1536 x 1536, 5x5) are most of them. The coarse ones go BC5 too, not BC3: the same size, their gray finer (astc_bc_policy::kept). Not sRGB (BC5 has none); only by the texel route. An upload whose blocks are no longer
 // all gray makes it BC3 (bc_remake), as does a copy into it or out of it (texture_for_copy). On unless =0
 bool astc_bc5_on() {
     static const bool on = [] { const char* e = getenv("RX_VK_ASTC_BC5"); return !(e && env_value_off(e)); }();
@@ -3646,6 +3649,53 @@ void unswizzle_upload(std::span<uint8_t> dest, std::span<const uint8_t> src, uin
         texdecode_refused("unswizzle", "the texels are zero");
     }
 }
+/// (Longshot Trinity v1.5.1, texel_pool.h) The levels' rows are laid out by helper threads, into the staging memory the recording's copies read; texture_texels_finish (before anything recorded is
+/// sent) lays out what is left and waits for the rest. RX_VK_TEXEL_THREADS: how many (0: the render thread, as before)
+std::atomic<texel_pool::Pool*> texel_pool_made{nullptr};
+texel_pool::Pool* texel_helpers() {
+#ifdef __PROSPERO__
+    constexpr int kNormal = 3;
+#else
+    constexpr int kNormal = 0;
+#endif
+    static texel_pool::Pool* const pool = [] () -> texel_pool::Pool* {
+        const int n = std::clamp(getenv("RX_VK_TEXEL_THREADS") ? atoi(getenv("RX_VK_TEXEL_THREADS")) : kNormal, 0, 6);
+        if (!n) return nullptr;
+        auto* const p = new texel_pool::Pool(n, [](texel_pool::Job& j) {
+            unswizzle_upload({j.out, j.out_n}, {j.src, j.src_n}, j.bpb, j.width, j.height, j.depth, j.tile_h, j.tile_d);
+            flush_mapped_range((VmaAllocation)j.memory, j.memory_at, j.out_n);
+        }, [] {
+            helper_thread_start();
+            SetThreadDescription(GetCurrentThread(), L"mkw_vk texels");   // (host/posix/win32_posix.c hos_ps5_layout knows it by that)
+        });   // (for the process's life)
+        const bool ready = p->ready();
+        logf("vk: textures laid out by %d threads beside the render thread (RX_VK_TEXEL_THREADS=0: by it alone)%s", n, ready ? "" : ": none could be started, by it alone");
+        if (ready) texel_pool_made.store(p, std::memory_order_release);
+        return ready ? p : nullptr;
+    }();
+    return pool;
+}
+/// A 2D level's (or volume's) rows handed over, in pieces of about 1 MB where it is 2D; `scratch` holds src where the bytes were gathered, and is the job's then. False: the caller lays it out
+bool texels_hand_over(const Staging& st, uint64_t out_n, const uint8_t* src, uint64_t src_n, std::vector<uint8_t>& scratch, uint32_t bpb, uint32_t width, uint32_t height, uint32_t depth,
+                      uint32_t tile_h, uint32_t tile_d, uint64_t row_bytes) {
+    texel_pool::Pool* const pool = out_n >= texel_pool::kLeast ? texel_helpers() : nullptr;
+    if (!pool) return false;
+    const bool gathered = !scratch.empty() && src == scratch.data();
+    const uint32_t rows_per = 8u << tile_h, rows = (height + rows_per - 1) / rows_per;   // (rows of texel blocks to a GOB block's; how many of those)
+    const uint64_t out_row = (uint64_t)width * rows_per * bpb;
+    const uint32_t per = depth == 1 && !tile_d && !gathered ? texel_pool::piece_rows(rows, out_row) : rows;
+    for (uint32_t a = 0; a < rows; a += per) {
+        texel_pool::Job j;
+        const uint32_t h = per == rows ? height : std::min(height - a * rows_per, per * rows_per);
+        j.out = st.data + a * out_row, j.out_n = per == rows ? out_n : (uint64_t)width * h * bpb;
+        j.memory = st.allocation, j.memory_at = st.offset + a * out_row;
+        j.src = src + (uint64_t)a * row_bytes, j.src_n = src_n - (uint64_t)a * row_bytes;
+        j.bpb = bpb, j.width = width, j.height = h, j.depth = depth, j.tile_h = tile_h, j.tile_d = tile_d;
+        if (gathered) j.own = std::move(scratch), j.src = j.own.data();   // (whole: per is rows)
+        pool->push(std::move(j));
+    }
+    return true;
+}
 /// An ASTC texture's blocks the specification calls illegal (the decoder wrote transparent black for each, as main's decoder and the GPU shader do): its count, said once per
 /// texture and for the first 16 textures only. Counts only, never texel values
 void astc_error_blocks_told(const Texture& tex, uint64_t blocks) {
@@ -3853,7 +3903,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                         src = scratch.data();
                     }
                     const auto u0 = std::chrono::steady_clock::now();
-                    if (nthreads > 1) {
+                    // (v1.5.1) by the helpers, where nothing here reads the texels again (a decoder, a wider format, a sparse image's look for zeros)
+                    if (src && !tex.astc && !widen_from && !tex.sparse && (nthreads == 1 || src != scratch.data()) &&
+                        texels_hand_over(st, block_bytes, src, need, scratch, (uint32_t)src_bpb, g.tw, th, g.td, g.tile_h, g.tile_d, row_bytes)) {
+                    } else if (nthreads > 1) {
                         const uint64_t out_row = (uint64_t)g.tw * rows_per * src_bpb;   // (bytes per GOB-block row)
                         const uint32_t per = (nrow + nthreads - 1) / nthreads;
                         const uint32_t chunk = (uint32_t)std::max<uint64_t>(1, (8u << 20) / row_bytes);
@@ -4501,9 +4554,9 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         const bool bc_candidate = astc && !(x.skip && x.layers == 1 && !astc_bc_trimmed_on()) && x.type == VK_IMAGE_TYPE_2D &&
                                   x.samples == VK_SAMPLE_COUNT_1_BIT && x.width <= kBcDim && x.height <= kBcDim &&
                                   px * x.layers * 4 >= min_bytes;
-        // (RX_VK_ASTC_BC5: one that would stay RGBA8, from `low` whatever its footprint; not sRGB, not resized for AMD, not
-        // sparse. Never in a BC3's place, the same size: a card that keeps every large one as BC3 (astc_bc_policy) reads none)
-        const bool bc5_candidate = astc_bc5_on() && !bc_candidate && astc && !(x.skip && x.layers == 1 && !astc_bc_trimmed_on()) && x.type == VK_IMAGE_TYPE_2D &&
+        // (RX_VK_ASTC_BC5: from `low` whatever its footprint, one that would stay RGBA8 or be BC3 (astc_bc_policy::kept); not
+        // sRGB, not resized for AMD, not sparse)
+        const bool bc5_candidate = astc_bc5_on() && astc && !(x.skip && x.layers == 1 && !astc_bc_trimmed_on()) && x.type == VK_IMAGE_TYPE_2D &&
                                    x.samples == VK_SAMPLE_COUNT_1_BIT && x.width <= kBcDim && x.height <= kBcDim &&
                                    px * x.layers * 4 >= low && !x.sparse && !astc_nvn_srgb(d.format) && !(uneven && amd_fix) &&
                                    bc3t_ready();
@@ -4540,8 +4593,9 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             const bool bc1_ok = bc_candidate && astc_bc1_on() && !bc7_enabled() && !x.sparse && bc3t_ready();
             const uint32_t want = (bc1_ok ? astc_opaque::kAstcOpaque : 0u) | (bc5_candidate ? astc_opaque::kAstcGray : 0u);
             const uint32_t kinds = want ? storage_kinds(t->gpu, t->L.size, (uint32_t)bw, (uint32_t)bh, want) : 0u;
-            const bool bc5 = bc5_candidate && (kinds & astc_opaque::kAstcGray);
-            if (bc_candidate || bc5) {
+            const auto kept = astc_bc_policy::kept(bc_candidate, bc1_ok && (kinds & astc_opaque::kAstcOpaque), bc5_candidate && (kinds & astc_opaque::kAstcGray));
+            const bool bc5 = kept == astc_bc_policy::Kept::Bc5;
+            if (kept != astc_bc_policy::Kept::Rgba8) {
                 x.bc = true;
                 x.format = bc5 ? VK_FORMAT_BC5_UNORM_BLOCK : bc7_enabled() ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
             }
@@ -4549,7 +4603,8 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                 uint64_t bytes = 0;
                 for (uint32_t l = 0; l < x.levels; l++)
                     bytes += (uint64_t)((std::max(1u, x.width >> l) + 3) / 4) * ((std::max(1u, x.height >> l) + 3) / 4) * 16 * x.layers;
-                const uint64_t saved = px * x.layers * 4 - std::min(px * x.layers * 4, bytes);   // (against RGBA8)
+                // (against RGBA8; nothing against BC3)
+                const uint64_t saved = bc_candidate ? 0 : px * x.layers * 4 - std::min(px * x.layers * 4, bytes);
                 const int64_t n = ++st_bc5_made;
                 st_bc5_saved_bytes += (int64_t)saved;
                 if (n <= 4 || n % 200 == 0)
@@ -4557,7 +4612,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                          "than RGBA8)", (unsigned long long)t->gpu, x.width, x.height, x.layers, bw, bh, (long long)n,
                          (long long)(st_bc5_saved_bytes.load() >> 20));
             }
-            if (x.format == VK_FORMAT_BC3_UNORM_BLOCK && bc1_ok && (kinds & astc_opaque::kAstcOpaque)) {
+            if (kept == astc_bc_policy::Kept::Bc1) {
                 x.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
                 uint64_t half = 0;   // (what it would have taken as BC3, less: half)
                 for (uint32_t l = 0; l < x.levels; l++)
@@ -5197,6 +5252,17 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
 }
 VkCommandBuffer upload_command_buffer() {
     return upload_cmd();
+}
+void texture_texels_finish() {
+    if (texel_pool::Pool* const p = texel_pool_made.load(std::memory_order_acquire)) p->finish();
+}
+void texture_texels_log(double frames) {
+    texel_pool::Pool* const p = texel_pool_made.load(std::memory_order_acquire);
+    const texel_pool::Counts c = p ? p->counts() : texel_pool::Counts{};
+    if (!c.jobs || frames <= 0) return;
+    logf("vk: textures laid out beside the render thread (RX_VK_TEXEL_THREADS, %.0f presents): %lld pieces, %.0f MB, %.1f ms of the helpers' and %.1f of its own, %.1f ms waited for them (%lld times); "
+         "the most before one was sent %.0f MB, the longest at an end %.1f ms", frames, (long long)c.jobs, c.bytes / 1048576.0, c.helpers_ns / 1e6, c.own_ns / 1e6, c.wait_ns / 1e6, (long long)c.waits,
+         c.most_bytes / 1048576.0, c.most_wait_ns / 1e6);
 }
 void texture_upload_chunk_ending() {
     bc3_group_flush();
@@ -6688,6 +6754,7 @@ bool flush_finish(Flush& f, bool gpu_ok, FlushFor why, WrittenBack& back) {
     std::vector<uint8_t> was, staged;
     struct Piece { uint64_t gpu, at, n; };   // (staged[at, at + n) for guest memory at gpu)
     std::vector<Piece> pieces;
+    if (ok) texture_texels_finish();   // (v1.5.1: a texture handed over from this memory has its bytes before they change)
     if (ok && f.only_untouched) {
         was.resize((size_t)t.guest_size);
         if (!host->gpu_read(t.gpu, was.data(), was.size()) || !drawn_writeback::may_write(was.data(), was.size(), t.written_back_hash))
@@ -8865,6 +8932,7 @@ void texture_frame(uint64_t completed) {
         const ReportTime timed_report;
         vma_log_heaps();
         lazy_modules_report();
+        pcache_entries_report();
         {
             std::lock_guard lk(pool_mu);
             logf("vk: render target images: %llu reused from the pool, %llu made new, %llu destroyed from it, %llu reused by size "
@@ -9238,7 +9306,10 @@ void texture_frame(uint64_t completed) {
             // (v1.0.4) from 10 s at 1.5 GB to 30 s at 2 GB, and 10 s at the most while memory is being taken fast. RX_VK_EVICT_MID_PRESENTS=300: 10 s up to 2 GB, as before
             static const uint64_t mid_top = getenv("RX_VK_EVICT_MID_PRESENTS") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_EVICT_MID_PRESENTS"))) : 900;
             const bool falling = ps5_gov_fall.load(std::memory_order_relaxed) > evict_slide::kFalling;
-            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, mid_top, far_top, falling),
+            // (v1.5.1) and 5 s more while the memory is calm. RX_VK_EVICT_CALM_PRESENTS=0: no longer than that
+            static const uint64_t calm = getenv("RX_VK_EVICT_CALM_PRESENTS") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_EVICT_CALM_PRESENTS"))) : 150;
+            slide_unused = std::max(min_unused, evict_slide::scaled(evict_slide::keep_presents(room, lo, hi, 2048ull << 20, 2560ull << 20, min_unused, top, mid_top, far_top, falling) +
+                                                                        evict_slide::calm_more(room, falling, calm),
                                                                     evict_slide::rate_scale(slide_rate.per_s)));
             slide_cap = room > lo;
             if (!slide_told_at || frame_no - slide_told_at >= 600) {

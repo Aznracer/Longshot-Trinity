@@ -36,11 +36,23 @@ The game sends a value per side: a low and a high band, an amplitude and a frequ
 | Basic | Every pad's motors |
 | Off | Nothing |
 
+On the PS5 a DualSense's voice coils play the game's HD rumble through the console's vibration port ([`platform.c`](../../../host/ps5/platform.c) `haptics_*`,
+[`pad_haptics.h`](../../../host/ps5/pad_haptics.h)). While Remote Play is connected they do so only with `hd_rumble_remote_play=1` (`HOS_OPT_HD_RUMBLE_REMOTE`): the console sends the
+port there, and a DualSense on the other side plays it (v2.0.0's second test). Off by default: an app or a controller without them would play nothing, and plain vibration does arrive. `HOS_PS5_HAPTICS=0/1` goes over the row.
+
 DualSense HD Haptics (`dualsense_hd_haptics=`, on by default, `HOS_OPT_DS_HD_HAPTICS`) is RenHDrum's for a DualSense
 it plays: its speaker taps (channel 1 of the cable's sound card, or Opus inside Bluetooth report `0x36`) and a held L2 or
 R2 kicks back (`rh_ds_triggers`, effects blocks through SDL's `SendGamepadEffect` on the cable, inside `0x36` over
 Bluetooth), the motors' heavy hits a little deeper. Off: the speaker at 0, the triggers released and Bluetooth's plain
 `0x32`, as RenHDrum 0.4 played.
+
+The rest of the DualSense on the PS5 (v2.0.0), each row on by default:
+
+| Row, key | What it does | Where |
+|---|---|---|
+| Adaptive triggers, `adaptive_triggers` (`HOS_OPT_ADAPTIVE_TRIGGERS`) | R2 by the item on ZR, L2 as Link is hit: the console's own effects (`scePadSetTriggerEffect`), let go in a menu, a load and the ocarina's notes | [`pad_feel.h`](../../../host/ps5/pad_feel.h), read by [`oot_pad_feel.c`](../../../game/oot_pad_feel.c) |
+| Light bar, `light_bar` (`HOS_OPT_LIGHT_BAR`): 0 Off, 1 Link's tunic, 2 Hearts | Its colour, a red flash at a hit (two a second at most), an orange breath at the last heart | the same |
+| Controller sounds, `controller_sounds` (`HOS_OPT_CONTROLLER_SOUNDS`) | The Controller speaker page's sounds on the console's port for the pad's speaker; not while Remote Play is connected | [`hos_sdl_ps5.c`](../../../host/ps5/hos_sdl_ps5.c) `pad_speaker_*`, under [`pad_speaker.c`](../../../host/pad_speaker.c) |
 
 Vibration strength (`rumble_strength=`, 25 to 200 %) applies to every backend. RenHDrum
 ([`host/rumble_renhdrum.c`](../../../host/rumble_renhdrum.c), source in

@@ -105,6 +105,21 @@ uint64_t target_split_bytes() {
     }();
     return v;
 }
+// (Longshot Trinity v2.0.0, RX_VK_TARGET_TINY_KB) and the smallest apart from those, for the same reason once more: in the blocks of the small ones 90 to 150 images of 51 to 150 MB held 224 to 288 MB
+// through a run of twenty minutes (December 28, 2026), 288 for 51 at the worst. In blocks of 4 MB the ones that stay keep little beside them
+VmaPool target_tiny_pool = VK_NULL_HANDLE;
+constexpr uint64_t kTargetTinyBlock = 4ull << 20;
+uint64_t target_tiny_bytes() {
+    static const uint64_t v = [] {
+#ifdef __PROSPERO__
+        const int kb = env_int("RX_VK_TARGET_TINY_KB", 1024);
+#else
+        const int kb = env_int("RX_VK_TARGET_TINY_KB", 0);
+#endif
+        return (uint64_t)std::clamp(kb, 0, (int)(kTargetTinyBlock >> 11)) << 10;   // (half a block of theirs at most)
+    }();
+    return v;
+}
 uint32_t target_image_pool_type = UINT32_MAX;   // (its memory type: VMA does not check an image's memoryTypeBits against a pool's)
 VmaPool images_pool();
 VmaPool target_images_pool() {
@@ -138,15 +153,22 @@ VmaPool target_images_pool() {
         if (vmaCreatePool(vma, &pi, &target_small_pool) != VK_SUCCESS) target_small_pool = VK_NULL_HANDLE;
         logf("vk: render targets of up to %llu MB in blocks of %llu MB apart from the others%s", (unsigned long long)(target_split_bytes() >> 20),
              (unsigned long long)(pi.blockSize >> 20), target_small_pool ? "" : ": not made");
+        if (target_small_pool && target_tiny_bytes()) {
+            pi.blockSize = kTargetTinyBlock;
+            if (vmaCreatePool(vma, &pi, &target_tiny_pool) != VK_SUCCESS) target_tiny_pool = VK_NULL_HANDLE;
+            logf("vk: and those of up to %llu KB in blocks of %llu MB%s", (unsigned long long)(target_tiny_bytes() >> 10), (unsigned long long)(pi.blockSize >> 20),
+                 target_tiny_pool ? "" : ": not made");
+        }
     }
     return target_image_pool;
 }
 
 /// The targets' pool for an image of that size (0: not known, the large ones')
 VmaPool target_pool_of(uint64_t bytes) {
+    if (target_tiny_pool && bytes && bytes <= target_tiny_bytes()) return target_tiny_pool;
     return target_small_pool && bytes && bytes <= target_split_bytes() ? target_small_pool : target_image_pool;
 }
-bool targets_pool(VmaPool p) { return p && (p == target_image_pool || p == target_small_pool); }
+bool targets_pool(VmaPool p) { return p && (p == target_image_pool || p == target_small_pool || p == target_tiny_pool); }
 
 // (longshot, RX 7800 XT: part of a pool's blocks made at the start, not when the game first needs them. Each is a vkAllocateMemory of
 // 128 MB, ~170 ms on AMD's driver, on the replay thread: ~70 of them in a walk across Hyrule Field, the frame rate dropping to the low
@@ -745,6 +767,7 @@ bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, V
     }
     if (made != VK_SUCCESS && vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, &info) != VK_SUCCESS) return false;
     buffer_count(allocation, true);
+    heap_who_buffer(buffer, size);
     if (mapped) *mapped = info.pMappedData;
     return true;
 }
@@ -770,6 +793,7 @@ bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
         return false;
     }
     buffer_count(allocation, true);
+    heap_who_buffer(buffer, size);
     if (mapped) *mapped = info.pMappedData;
     return true;
 }
@@ -799,6 +823,7 @@ bool invalidate_mapped_checked(VmaAllocation allocation, uint64_t size) {
     return !size || vmaInvalidateAllocation(vma, allocation, 0, size) == VK_SUCCESS;
 }
 void destroy_buffer(VkBuffer buffer, VmaAllocation allocation) {
+    heap_who_buffer_gone(buffer);
     if (allocation) buffer_count(allocation, false);
     vmaDestroyBuffer(vma, buffer, allocation);
 }
@@ -814,6 +839,7 @@ bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     if (dedicated) ai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, nullptr) != VK_SUCCESS) return false;
     buffer_count(allocation, true);
+    heap_who_buffer(buffer, size);
     return true;
 }
 /// (longshot, RX_VK_MIRROR_SPARSE) A buffer with sparse residency and no memory: its blocks are bound one by one
@@ -859,12 +885,12 @@ void destroy_sparse_buffer(VkBuffer buffer) {   // (its blocks' memory is the ca
 /// (every heap: what VMA has in blocks and allocations there, what the process uses of it, its budget; one line)
 /// The image pools: their blocks, the images in them, and the free ranges between them (every 600 presents, with the heaps)
 void vma_log_image_blocks() {
-    for (VmaPool pool : {image_pool, target_image_pool, target_small_pool, texture_pool}) {
+    for (VmaPool pool : {image_pool, target_image_pool, target_small_pool, target_tiny_pool, texture_pool}) {
         if (!pool) continue;
         VmaDetailedStatistics d{};
         vmaCalculatePoolStatistics(vma, pool, &d);
         logf("vk: image blocks%s: %u blocks %llu MB, %u images %llu MB; %u free ranges, the largest %llu MB",
-             pool == target_image_pool ? " (render targets)" : pool == target_small_pool ? " (small render targets)" : pool == texture_pool ? " (textures, compacted)" : "", d.statistics.blockCount,
+             pool == target_image_pool ? " (render targets)" : pool == target_small_pool ? " (small render targets)" : pool == target_tiny_pool ? " (the smallest render targets)" : pool == texture_pool ? " (textures, compacted)" : "", d.statistics.blockCount,
              (unsigned long long)(d.statistics.blockBytes >> 20), d.statistics.allocationCount,
              (unsigned long long)(d.statistics.allocationBytes >> 20), d.unusedRangeCount,
              (unsigned long long)(d.unusedRangeSizeMax >> 20));
@@ -902,8 +928,7 @@ void vma_log_pools() {
     one(texture_small_pool, sb, si);
     one(target_image_pool, gb, gi);
     uint64_t gsb, gsi;
-    one(target_small_pool, gsb, gsi);
-    gb += gsb, gi += gsi;
+    for (VmaPool p : {target_small_pool, target_tiny_pool}) one(p, gsb, gsi), gb += gsb, gi += gsi;
     one(image_pool, ib, ii);
     VmaBudget b[VK_MAX_MEMORY_HEAPS]{};
     vmaGetHeapBudgets(vma, b);

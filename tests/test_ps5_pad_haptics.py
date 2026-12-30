@@ -1,6 +1,6 @@
 """host/ps5/pad_haptics.h: the game's HD rumble as sound for the DualSense's two voice coils. Compiled and run.
 
-Each hand's two bands are played at the game's own frequencies on that hand's channel, at the strength a Switch controller's
+Each hand's two bands are played at the game's own frequencies on that hand's channel, at twice the strength a Switch controller's
 HD rumble gets; the wave never jumps (no clicks), values that came since the last grain share it in order, the last one is
 held while nothing new comes and then goes quiet, silence is silence, and nothing passes the coil's range.
 
@@ -45,8 +45,8 @@ int main(void) {
         }
     }
     const double low = power(left + 48000 / 2, 19200, 125), high = power(left + 48000 / 2, 19200, 250), none = power(left + 48000 / 2, 19200, 180);
-    CHECK(fabs(low / 31000 - hd_rumble_felt_amp(0.05f)) < 0.01 && fabs(high / 31000 - hd_rumble_felt_amp(0.09f)) < 0.01 && none < 60);
-    CHECK(jump < 900);   /* (the two waves' own steepest step is ~310: no click between grains) */
+    CHECK(fabs(low / 31000 - 2 * hd_rumble_felt_amp(0.05f)) < 0.01 && fabs(high / 31000 - 2 * hd_rumble_felt_amp(0.09f)) < 0.01 && none < 60);
+    CHECK(jump < 900);   /* (the two waves' own steepest step is ~620: no click between grains) */
     /* the last value is held a while, then it is quiet, and stays silent */
     int held = 0, moved = 1;
     for (int g = 0; g < 100 && moved; g++) held++, moved = pad_haptics_render(&s, q, pad_haptics_take(&s, q), 1.0f, N, out);
@@ -95,7 +95,7 @@ def main():
         subprocess.run([str(exe)], check=True)
     # the pad's poll plays it where the menu says Auto, and gives the motors back
     text = (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
-    for want in ("mode == VIB_MODE_AUTO && vib_force != VIB_FORCE_MOTORS && hos_ps5_haptics_wanted()", "case VIB_PS5: hos_ps5_haptics_close(); break;",
+    for want in ("mode == VIB_MODE_AUTO && vib_force != VIB_FORCE_MOTORS && hos_ps5_haptics_wanted(rx_option(HOS_OPT_HD_RUMBLE_REMOTE, 0) != 0)", "case VIB_PS5: hos_ps5_haptics_close(); break;",
                  "hos_ps5_haptics_push(side & 1, value);"):
         assert want in text, want
     platform = (ROOT / "host/ps5/platform.c").read_text(encoding="utf-8")

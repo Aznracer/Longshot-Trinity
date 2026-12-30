@@ -173,6 +173,8 @@ bool program_cache_complete_ask(Program& p, bool* busy);
 /// (longshot) The graphics stages of a program whose modules were let go after the precompile (program_cache_drop_modules):
 /// remade from longshot_programs.bin before play builds a new pipeline variant for it
 bool program_cache_complete_graphics(const Program& p);
+/// (Longshot Trinity) A stage's SPIR-V as the driver was given it, of a program read from the program cache. False: translated in this run, or not read (a worker's)
+bool program_cache_stage_code(const Program& p, size_t stage, std::vector<uint32_t>& spirv);
 /// (longshot) Lets go of the VkShaderModules of ready programs whose pipelines are built and whose stages can be remade from
 /// longshot_programs.bin (or are compute stages that need no another pipeline); returns how many modules were destroyed
 size_t program_cache_drop_modules();
@@ -228,6 +230,9 @@ double shader_translate_ms();
 /// (longshot) The time draws waited for a translation (program_pick's, in place; shader_translate_ms: every translation's,
 /// the jobs' behind the game included)
 double shader_translate_wait_ms();
+/// (longshot) The stages whose lowered words were let go after a pick found their program made (RX_VK_SLIM_CODES), the
+/// words, the programs read again for a new translation, and those whose stages were no longer the same
+void shader_codes_census(int64_t* slimmed, int64_t* words, int64_t* reread, int64_t* changed);
 void program_released(const nvn_prog* p);
 /// (longshot) A guest program as the game makes it (nvnProgramSetShaders), before any draw (vk_programs.cpp): its stages' code keys
 /// as Program::codes has them (vertex or mesh, fragment, task, the header-only stage; a compute program's stage in codes[0]),

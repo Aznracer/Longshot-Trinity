@@ -60,7 +60,7 @@ def check_source(replay, memory, draw, native, internal):
     need("upload_begun, co_send_part});" in replay and replay.count("pend.cbs.size() >= cap || co_send_part)") == 2 and replay.count("pend.cbs.size() >= cap || s.send)") == 2 and
          "pend.cbs.size() >= cap)" not in replay, "the part before a tail may be held, and sent as one with it: one signal for both")
     ops = replay[replay.index("void replay(VkCommandBuffer& cmd, NvnState& s"):]
-    need(order(ops, "memory_co_tail_due(s.prog.serial)) co_tail_split(cmd);", "        switch (h.op) {", "memory_co_work(s.prog.serial, memory_co_in_place_n() != co_noted);", "maybe_split(cmd);"),
+    need(order(ops, "memory_co_tail_due(s.prog.serial)) {", "early_start_tail();", "co_tail_split(cmd);", "        switch (h.op) {", "memory_co_work(s.prog.serial, memory_co_in_place_n() != co_noted);", "maybe_split(cmd);"),
          "the tail's part does not end right before its first work, or a work is not counted")
     parts = memory[memory.index("void memory_recording_part(uint64_t part) {"):]
     need("if (g_co_on && !g_co_tail) co_part_begins(part);" in parts[:parts.index("\n}\n")], "a part before the tail does not count whole")
