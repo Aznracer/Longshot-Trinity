@@ -1631,6 +1631,13 @@ int main(int argc, char **argv) {
     hos_ps5_quit_watch();   /* (a test run's clean stop: host/ps5/win32_ps5.c) */
     void hos_ps5_migrate_old_id(void);
     hos_ps5_migrate_old_id();   /* (an earlier title ID's saves and caches, before anything opens them: host/ps5/migrate_id.c) */
+    int hos_ps5_shared_saves(void);
+    if (!hos_ps5_shared_saves()) {   /* (v2.0.2: another port's saves, by a link or HOS_PS5_SAVES, that can't be played: said on the screen. Never this title's own instead) */
+        void hos_ps5_exit(int code);
+        hos_log_flush();
+        Sleep(3000);
+        hos_ps5_exit(1);
+    }
     void hos_ps5_import_save(void);
     hos_ps5_import_save();   /* (a save the player put in import-save, in place of the one there is: host/ps5/import_save.c) */
 #endif

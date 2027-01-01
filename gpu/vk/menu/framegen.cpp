@@ -6,6 +6,7 @@
 #include "menu_module.h"
 
 #include "framegen_rows.h"
+#include "vrr_ps5.h"   // (wsi_videoout_size_kept)
 
 #ifndef MENU_LAYOUT_ONLY
 #include <atomic>
@@ -89,8 +90,13 @@ int fg_last_fixed = 2; // (remembered fixed multiplier across Off/Auto/Fixed mod
 const char* hn_framegen(int v, int variant) {
 #ifdef __PROSPERO__   // (the console: what each value does to the game's own rate there, as its name says: tx_framegen)
     if (v >= 1 && variant == 1) return "The console's memory is very short: no frames are made until there is memory to spare again.";
+    static const char* const at_60 = "The TV is at 4K 60 Hz, as it has 120 Hz at a smaller size alone. Start the game again with this on: it takes 120 Hz then.";   // (ps5/mesa-patches/0012-output-size.patch)
+    if (v >= 1 && variant == 2) return at_60;
     if (variant > 0) return nullptr;
     if (v >= 1 && variant < 0 && framegen_memory_level() >= 2) return "The console's memory is very short: no frames are made until there is memory to spare again.";
+#ifndef MENU_LAYOUT_ONLY
+    if (v >= 1 && variant < 0 && wsi_videoout_size_kept && wsi_videoout_size_kept()) return at_60;
+#endif
     if (v == 1) return "The game runs at its own rate, and frames are made only for the display's refreshes it does not reach: the least input delay.";
 #endif
     if (variant > 0) return nullptr;

@@ -1515,6 +1515,35 @@ int hos_posix_save_owner(LPCSTR name, int *busy) {
     }
     return fd;
 }
+/* (Longshot Trinity v2.0.2: host/nn_fs.c hos_saves_share) a file or folder another program may write too */
+void hos_posix_open_rights(LPCSTR name) {
+    char path[PATH_MAX];
+    struct stat st;
+    slashes(path, sizeof path, name);
+    if (stat(path, &st) == 0) (void)chmod(path, S_ISDIR(st.st_mode) ? 0777 : 0666);
+}
+/* (and whether anything under dir was written after file) */
+static int newer_under(const char *dir, const struct stat *than) {
+    DIR *d = opendir(dir);
+    int newer = 0;
+    for (struct dirent *e; d && !newer && (e = readdir(d));) {
+        char p[PATH_MAX];
+        struct stat st;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p ||
+            stat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) newer = newer_under(p, than);
+        else newer = st.st_mtim.tv_sec > than->st_mtim.tv_sec ||
+                     (st.st_mtim.tv_sec == than->st_mtim.tv_sec && st.st_mtim.tv_nsec > than->st_mtim.tv_nsec);
+    }
+    if (d) closedir(d);
+    return newer;
+}
+int hos_posix_newer_than(LPCSTR dir, LPCSTR file) {
+    char d[PATH_MAX], f[PATH_MAX];
+    struct stat st;
+    slashes(d, sizeof d, dir), slashes(f, sizeof f, file);
+    return stat(f, &st) == 0 && newer_under(d, &st);
+}
 /* (save journals need directory entries on disk too, before relying on a flushed file's name) */
 BOOL hos_posix_sync_directory(LPCSTR name) {
     char path[PATH_MAX];

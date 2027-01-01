@@ -120,9 +120,29 @@ const char *hos_save_dir_chosen(void) {
     return save_dir_state > 0 && save_dir_chosen[0] ? save_dir_chosen : NULL;
 }
 const char *hos_save_dir_source(void) { return hos_save_dir_chosen() ? save_dir_from : NULL; }
+/* (Longshot Trinity v2.0.2) Another port's saves, played where they are (host/ps5/import_save.c: a link the player made, or
+   HOS_PS5_SAVES). save: the folder its save/ is in, NULL for the user folder's (a link there leads to them). work: the folder
+   save-work/ goes in, one of their own: this title's own save may have a write to finish in the other. The other port must
+   still be able to write them: every file and folder put there is open to it */
+static char share_save[SAVE_DIR_MAX], share_work[SAVE_DIR_MAX];
+static int share_on;
+void hos_saves_share(const char *save, const char *work) {
+    share_on = 1;
+    snprintf(share_save, sizeof share_save, "%s", save ? save : "");
+    snprintf(share_work, sizeof share_work, "%s", work);
+}
 const char *hos_saves_root(void) {
     const char *c = hos_save_dir_chosen();
-    return c ? c : hos_user_dir;
+    return c ? c : share_save[0] ? share_save : hos_user_dir;
+}
+static const char *saves_work_root(void) { return share_on && !hos_save_dir_chosen() ? share_work : hos_saves_root(); }
+static void share_open(const char *path) {
+#ifndef _WIN32
+    extern void hos_posix_open_rights(const char *name);
+    if (share_on) hos_posix_open_rights(path);
+#else
+    (void)path;
+#endif
 }
 /* (longshot) The RomFS is read through romfs.h, whichever place it is in: the player's .nup through the builder's index
    (hos_main.c opens it when the game folder has one and no romfs folder), or a romfs folder. Paths under hos_romfs_dir
@@ -711,7 +731,7 @@ static int save_apply(SavePlan *p) {
         else if (o->kind == 'X' || o->kind == 'Y') {
             if (at != INVALID_FILE_ATTRIBUTES && (!!(at & FILE_ATTRIBUTE_DIRECTORY) == (o->kind == 'X')) &&
                 !((at & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryA(path) : DeleteFileA(path))) return 0;
-        } else if (o->kind == 'M') { if (!save_mkdir(path)) return 0; }
+        } else if (o->kind == 'M') { if (!save_mkdir(path)) return 0; share_open(path); }
         else if (o->kind == 'R') {
             DWORD sa;
             if (!save_stage_path(stage, p->save, o->index) || !save_attr(stage, &sa)) return 0;
@@ -726,6 +746,7 @@ static int save_apply(SavePlan *p) {
                 if (tries != 20) Sleep(50);
             }
             if (!moved) return 0;
+            share_open(path);
         }
     }
     /* (persist changed directory entries before discarding the recovery record) */
@@ -807,7 +828,7 @@ static int save_replay(Save *s) {
 }
 static int save_journal(SavePlan *p) {
     if (!save_sync_directory(p->save->committed) || !save_sync_parent(p->save->committed) ||
-        !save_sync_directory(hos_saves_root()) || !save_sync_parent(hos_saves_root())) return 0;
+        !save_sync_directory(saves_work_root()) || !save_sync_parent(saves_work_root())) return 0;
     size_t bytes = 2;
     for (SaveOp *o = p->first; o; o = o->next) bytes += strlen(o->path) + 3;
     if (bytes > 16 * 1024 * 1024) return 0;
@@ -953,7 +974,7 @@ static int save_own(Save *s) {
 static int save_mount(const char *name, const char *uid) {
     char committed[HOS_FS_PATH], work[HOS_FS_PATH], parent[HOS_FS_PATH];
     if (snprintf(committed, sizeof committed, "%s\\save\\%s", hos_saves_root(), uid) >= (int)sizeof committed ||
-        snprintf(parent, sizeof parent, "%s\\save-work", hos_saves_root()) >= (int)sizeof parent ||
+        snprintf(parent, sizeof parent, "%s\\save-work", saves_work_root()) >= (int)sizeof parent ||
         !save_join(work, parent, uid)) return 0;
     AcquireSRWLockExclusive(&save_lock);
     Save *s;
@@ -999,9 +1020,19 @@ static int save_mount(const char *name, const char *uid) {
         DWORD at;
         ok = save_attr(committed, &at);
         /* (C itself is allowed to be a link, as it was before staging) */
-        if (ok && at == INVALID_FILE_ATTRIBUTES) ok = CreateDirectoryA(committed, NULL);
+        if (ok && at == INVALID_FILE_ATTRIBUTES) { ok = CreateDirectoryA(committed, NULL); share_open(committed); }
         else if (ok) ok = (at & FILE_ATTRIBUTE_DIRECTORY) != 0;
         if (ok) ok = save_mkdir(parent);
+#ifndef _WIN32
+        extern int hos_posix_newer_than(const char *dir, const char *file);
+        if (ok && share_on && save_attr(s->journal, &at) && at != INVALID_FILE_ATTRIBUTES && hos_posix_newer_than(committed, s->journal)) {
+            /* (the other port has saved since a write of this one's was cut: finished now, it would go over that) */
+            hos_log("fs: save: an unfinished save is older than what the other port saved since: dropped");
+            ok = DeleteFileA(s->journal);
+            char stage[HOS_FS_PATH];
+            for (unsigned i = 0; ok && i < 256 && save_stage_path(stage, s, i); i++) (void)save_remove(stage);   /* (or the next write finds its names taken) */
+        }
+#endif
         if (ok) {
             int r = save_replay(s);
             if (r < 0) {

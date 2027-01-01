@@ -17,7 +17,11 @@
  *
  * And before that (v2.0.1, own_saves): a save, or the whole user folder, copied into the title folder by hand belongs to the program that
  * copied it. The game could not make its working copy there and was refused its saves at the start, or could read them and never write one,
- * and an import could not move them away. They are put aside whole, under another name, and the game gets a copy of its own. */
+ * and an import could not move them away. They are put aside whole, under another name, and the game gets a copy of its own.
+ *
+ * Or (v2.0.2, hos_ps5_shared_saves) the saves of another port, played where they are, so both go on with the same ones: user/save (or the
+ * save's folder in it, or user) is a link to the other title's, or HOS_PS5_SAVES in longshot_env.txt names that title. Nothing is moved. A
+ * copy of them as they were is made once. What the game writes there stays open to the other port. */
 #include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -34,6 +38,9 @@
 #define IMPORT_DATA "/data/longshottrinity"
 #define IMPORT_APP "/app0"
 #endif
+#ifndef TITLES
+#define TITLES "/data/homebrew"
+#endif
 #define SAVES IMPORT_APP "/user"
 #define UID_NAME "5a3c9e1f0b7d24680000000000000001"   /* (host/nn_applet.c user_uid) */
 #define TARGET SAVES "/save/" UID_NAME
@@ -47,6 +54,8 @@
 #define TAKEN SAVES "/" TAKEN_NAME
 #define SAVE_DIR SAVES "/save"
 #define WORK_DIR SAVES "/save-work"
+#define SHARED SAVES "/save-shared.txt"   /* (which saves of another title are played, a copy of them made) */
+#define SHARED_WORK SAVES "/shared"   /* (their working copy's folder) */
 #define PATH_CAP 1024
 #define FILE_CAP (4 << 20)
 
@@ -443,8 +452,98 @@ refused:
     tell(1, "The game can't write its saves (%s): its folder is another program's. Give /data/homebrew/PPSA99198 full rights (777) over FTP, then start again.", strerror(errno));
 }
 
+/* ---- another title's saves (v2.0.2) ---- */
+void hos_saves_share(const char *save, const char *work);   /* (host/nn_fs.c) */
+static int shared;   /* (1: HOS_PS5_SAVES, 2: a link) */
+static int folder(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int is_link(const char *p) {
+    struct stat st, up, here;
+    char q[PATH_CAP];
+    if (lstat(p, &st) == 0) return S_ISLNK(st.st_mode);
+    /* (no lstat: a link's .. is not the folder the link is in) */
+    if (!join(q, p, "..") || stat(q, &up) != 0) return 0;
+    snprintf(q, sizeof q, "%s", p);
+    *strrchr(q, '/') = 0;
+    return stat(q, &here) == 0 && (up.st_ino != here.st_ino || up.st_dev != here.st_dev);
+}
+/* the folder that has save/ in it, from what HOS_PS5_SAVES says: a title ID, or a path: the title's folder, its user folder, that one's save, or
+   the save's own folder */
+static int shared_root(const char *say, char *root) {
+    char p[PATH_CAP], q[PATH_CAP];
+    if (snprintf(p, sizeof p, "%s%s", strchr(say, '/') ? "" : TITLES "/", say) >= PATH_CAP) return 0;
+    for (size_t n = strlen(p); n > 1 && p[n - 1] == '/';) p[--n] = 0;
+    char *last = strrchr(p, '/');
+    if (folder(p) && last && !strcmp(last + 1, UID_NAME)) *last = 0, last = strrchr(p, '/');
+    if (folder(p) && last && !strcmp(last + 1, "save")) *last = 0;
+    if (join(q, p, "user/save") && folder(q)) return join(root, p, "user");
+    return join(q, p, "save") && folder(q) && snprintf(root, PATH_CAP, "%s", p) < PATH_CAP;
+}
+static int has_slot(const char *p) {
+    DIR *d = opendir(p);
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));) found = is_slot(e->d_name);
+    if (d) closedir(d);
+    return found;
+}
+/* 1: go on (with the saves of this title, or with another's); 0: the other's are not there or can't be written, and the player was told. It is
+   never this title's own instead: the player would go on in an older save and not know it */
+int hos_ps5_shared_saves(void) {
+    const char *set = getenv("HOS_PS5_SAVES"), *from = "the linked folder";
+    char root[PATH_CAP] = "", save[PATH_CAP], mine[PATH_CAP];
+    shared = 0;
+    if (set && *set && strcmp(set, "0")) {
+        if (!shared_root(set, root))
+            return tell(1, "HOS_PS5_SAVES in longshot_env.txt says %s, and there is no save folder there. Put a # in front of that line to play your own save.", set), 0;
+        struct stat own, its;
+        if (stat(SAVES, &own) == 0 && stat(root, &its) == 0 && own.st_ino == its.st_ino && own.st_dev == its.st_dev) set = NULL;   /* (this title's own) */
+        else shared = 1, from = set, join(save, root, "save"), join(mine, save, UID_NAME);
+    } else set = NULL;
+    if (!set) {
+        const char *const link = is_link(TARGET) ? TARGET : is_link(SAVE_DIR) ? SAVE_DIR : is_link(SAVES) ? SAVES : NULL;
+        if (!link) return unlink(SHARED), 1;
+        if (!folder(link)) return tell(1, "%s is a link, and the folder it leads to isn't there. Mend the link, or delete it to start with no save.", link + strlen(IMPORT_APP "/")), 0;
+        shared = 2;
+        snprintf(save, sizeof save, SAVE_DIR "/."), snprintf(mine, sizeof mine, TARGET "/.");
+        if (!folder(mine) && (has_slot(SAVE_DIR) || folder(SAVE_DIR "/save") || folder(SAVE_DIR "/user")))
+            return tell(1, "The link user/save leads to the wrong folder: it must lead to the other game's user/save."), 0;
+    }
+    if (!ours(save, 0) || !ours(mine, 1) || (!folder(mine) && mkdir(shared == 1 ? mine : TARGET, 0777) != 0))   /* (none saved there yet: begun there) */
+        return tell(1, "The game can't write the saves it shares (%s). Give that game's user folder full rights (777) over FTP, then start again.", shared == 1 ? root : "a link"), 0;
+    chmod(mine, 0777);
+    hos_saves_share(shared == 1 ? root : NULL, SHARED_WORK);
+    /* (a copy of them as they are, the first time) */
+    struct stat st;
+    char key[PATH_CAP + 32], was[PATH_CAP + 32] = "";
+    if (stat(mine, &st) != 0) return 1;
+    snprintf(key, sizeof key, "%s %llx", root, (unsigned long long)st.st_ino);
+    size_t n = 0;
+    uint8_t *old = read_file(SHARED, &n);
+    if (old) snprintf(was, sizeof was, "%.*s", (int)n, (const char *)old);
+    free(old);
+    tell(0, "the saves played are another title's: %s", shared == 1 ? root : "a link");
+    if (!strcmp(key, was)) return 1;
+    remove_tree(SHARED_WORK);   /* (of others) */
+    mkdir(SAVES, 0777), mkdir(SAVES "/save-backup", 0777);
+    char stamp[40], backup[PATH_CAP] = "";
+    int copied = 1;
+    if (has_slot(mine)) {
+        new_stamp(stamp, sizeof stamp, SAVES "/save-backup");
+        snprintf(backup, sizeof backup, SAVES "/save-backup/%s", stamp);
+        copied = copy_tree(mine, backup);
+        if (!copied) remove_tree(backup);
+    }
+    if (copied) write_file(SHARED, (const uint8_t *)key, strlen(key));
+    tell(1, "Playing the save of %s from now on: both games go on with the same one.%s%s", from, !copied ? " No copy of it could be made first: is the disk full?" : *backup ? " A copy of it as it was is in user/save-backup/" : "", *backup && copied ? stamp : "");
+    return 1;
+}
+
 void hos_ps5_import_save(void) {
-    own_saves();
+    if (shared != 2) own_saves();
+    if (shared) {
+        if (kind(IMPORT_DATA "/import-save", NULL) == 'd' || kind(IMPORT_APP "/import-save", NULL) == 'd')
+            tell(1, "Save not imported: the save played now is another game's too. Stop sharing it first, or import it in that game.");
+        return;
+    }
     if (import_from(IMPORT_DATA) || import_from(IMPORT_APP)) return;
     /* (the last start was cut with a save on its way in, its drop folder moved already: finished now) */
     if (kind(WHOLE, NULL) == 'f' && kind(INCOMING, NULL) == 'd' && !put_in_place(1)) return;

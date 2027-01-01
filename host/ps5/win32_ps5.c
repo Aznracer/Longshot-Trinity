@@ -870,6 +870,37 @@ int fnmatch(const char *pattern, const char *s, int flags) {
    the title deletes it and leaves through the shell, as a player's quit would (never a kill: PS5_Vulkan's rule) ---- */
 #include <unistd.h>
 int hos_ps5_restarted;   /* (host/hos_main.c: this start is the one a restart made, --restarted) */
+/* (v2.0.2) A start that stands still (start_watch.h): what every thread of the game waits for goes to the log, and the title starts again by itself, once: start-stood.txt says it did,
+   until the game is past its start. HOS_PS5_START_WATCH=0: off */
+#include "../start_watch.h"
+static void start_look(void) {
+    static StartWatch w;
+    static int over;
+    extern volatile int64_t hos_fs_reads[3];     /* (host/nn_fs.c) */
+    extern volatile long long hos_vi_presents;   /* (host/nn_vi.c) */
+    extern volatile int hos_game_started;        /* (host/nn_applet.c) */
+    void hos_thread_dump(void);
+    void hos_kernel_dump(void);
+    if (over) return;
+    const int past = __atomic_load_n(&hos_game_started, __ATOMIC_ACQUIRE);
+    if (past) { over = 1, unlink("/app0/start-stood.txt"); return; }
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (!start_watch_step(&w, t.tv_sec * 1000000000ll + t.tv_nsec, __atomic_load_n(&hos_vi_presents, __ATOMIC_RELAXED), __atomic_load_n(&hos_fs_reads[0], __ATOMIC_RELAXED), past)) return;
+    over = 1;
+    const char *off = getenv("HOS_PS5_START_WATCH");
+    const int again = access("/app0/start-stood.txt", F_OK) != 0 && !(off && *off && atoi(off) == 0);
+    fprintf(stderr, "[ps5] the game's start stands still: 40 s of pictures, nothing read for 20 s, and not past its logo. Its threads:\n");
+    hos_thread_dump(), hos_kernel_dump();
+    fflush(NULL);
+    sceKernelUsleep(3000000);   /* (so much of the log goes out first) */
+    if (!again) return notify_player("The game stands still at its start. Close it and start it again.");
+    FILE *m = fopen("/app0/start-stood.txt", "w");
+    if (!m) return notify_player("The game stands still at its start. Close it and start it again.");   /* (not again and again) */
+    fclose(m);
+    notify_player("The game stood still at its start, so it starts again.");
+    hos_ps5_restart("the game's start stood still");
+}
 static void *quit_watch(void *unused) {
     (void)unused;
     /* (HOS_PS5_TEST_RESTART=<seconds>: a restart that many seconds in, once (not again in the start it makes)) */
@@ -881,6 +912,7 @@ static void *quit_watch(void *unused) {
         }
         if (restart_at > 0 && ticks == restart_at * 2) hos_ps5_restart("HOS_PS5_TEST_RESTART");
         sceKernelUsleep(500000);
+        start_look();
         {   /* (a thread that faults again and again stands still now: host/posix/win32_posix.c fault_again) */
             extern volatile int hos_ps5_fault_ends;
             if (__atomic_load_n(&hos_ps5_fault_ends, __ATOMIC_ACQUIRE)) {

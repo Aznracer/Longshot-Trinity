@@ -110,7 +110,9 @@ struct { bool null_descriptor = true, index_uint8 = true; int device = 0; } dev;
 struct VkBufferDeviceAddressInfo { int sType; const void* pNext = nullptr; VkBuffer buffer = 0; };
 constexpr int VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO = 1;
 uint64_t vkGetBufferDeviceAddress(int, const VkBufferDeviceAddressInfo* i) { const uint64_t b = i->buffer & 0xffff; return b >= 1000 ? 1ull << 50 | (b - 1000) << 30 : b << 40; }
-struct { int dlss = 0, framegen = 0; } opts;
+struct { int dlss = 0, framegen = 0, dlss_pre_bloom = 0; } opts;
+// (v2.0.2: an upscaler that follows moving models is on; the draw is one of such a model, and one of a model the game has stopped showing)
+bool w_engine = false, w_skinned = false, w_hide = false; int64_t w_skins = 0, w_hid_short = 0, w_hid_whole = 0, w_engine_short = 0, st_skipped = 0;
 enum CoWhy { kCoPointers, kCoBare, kCoRead };
 int64_t expect_in_place = 0;
 void memory_co_in_place(CoWhy, uint64_t) { w_noted++; }
@@ -264,7 +266,7 @@ bool pass_targets_eq(const VkImageView* c, int n, VkImageView d, uint32_t w, uin
     for (int i = 0; i < n; i++) if (c[i] != c2[i]) return false;
     return true;
 }
-bool image_unbindable(const VkDescriptorImageInfo& i, bool) { return !i.sampler; } bool skin_check_needed(bool, int, int, int) { return false; } bool hidden_depth_draw_needed(int, bool, bool) { return false; } }
+bool image_unbindable(const VkDescriptorImageInfo& i, bool) { return !i.sampler; } bool skin_check_needed(bool, int, int, int) { return w_engine; } bool hidden_depth_draw_needed(int mode, bool skinned, bool active) { return mode && (skinned || active); } }
 // ---- what is left ----
 bool env_value_off(const char* e) { return !strcmp(e, "0"); }
 bool ub_snapshot_wanted() { return false; } int desc_reuse_level() { return 2; } const char* stats_dir() { return nullptr; } bool push_packed_on() { return true; } bool checkpoints_on() { return false; }
@@ -286,6 +288,7 @@ PipeEntry* graphics_pipeline(Program& p, const NvnState& s, const Targets& at, V
 }
 // (the event's snow: on for some recordings; of the programs, some take none and others' pipelines come only at a later recording. A camera has a block once the whole way made one, for the recording)
 bool w_snow = false;
+std::mt19937_64 skin_rng{20261230};
 std::mt19937_64 snow_rng{20261229};   // (its own: the draws are the ones they were without it)
 int64_t w_snowed = 0, w_bare = 0, w_short = 0;
 std::vector<uint64_t> w_cameras;
@@ -307,10 +310,11 @@ VkImageLayout depth_attachment_layout(bool samples, bool writes, bool open_read_
     return samples && writes ? VK_IMAGE_LAYOUT_GENERAL : samples || (!writes && open_read_only) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 }
 int pr_keep() { return 1; } std::atomic<uint32_t> pr_area{3};
-bool dump_on() { return false; } bool env_temporal_or_fg() { return false; } bool temporal_wanted() { return false; } int temporal_hidden_mesh_mode() { return 0; }
+bool dump_on() { return false; } bool env_temporal_or_fg() { return false; } bool temporal_hdr_input() { return true; } int temporal_hidden_mesh_mode() { return 1; }
 namespace upscaler_rows { enum { OFF }; }
-struct SkinnedDraw { Texture* depth = nullptr; }; void skin_check(const NvnState&, const Program&, const DrawArgs&, const Targets&, SkinnedDraw&) {} void temporal_note_skinned_draw(const SkinnedDraw&) {}
-struct Hid { struct { bool active() { return false; } } t; } *hidden_meshes_one = nullptr;
+struct SkinnedDraw { Texture* depth = nullptr; }; void skin_check(const NvnState&, const Program&, const DrawArgs&, const Targets&, SkinnedDraw& k) { if (w_skinned) k.depth = &depth_a; } void temporal_note_skinned_draw(const SkinnedDraw& k) { CHECK(k.depth && w_engine && w_skinned && !w_hide); w_skins++; }
+bool hidden_depth_draw(const Program&, const NvnState&, const DrawArgs&, const Targets&, bool skinned) { CHECK(skinned == w_skinned); return w_hide; }
+struct Hid { struct { bool active() { return true; } } t; } hid_, *hidden_meshes_one = &hid_;
 int64_t w_follows = 0, w_scene = 0; void frame_overlap_op(bool f) { w_follows += f; } void draw_scene_notes(const NvnState&, const Targets&) { w_scene++; }
 enum OccNotBegun { kOccVertexInput }; struct OccGuard { OccGuard(VkCommandBuffer, const DrawArgs&) {} void drop(OccNotBegun) {} void issue() {} };
 std::vector<Texture*>& gfx_depth_sampled() { static std::vector<Texture*> v; return v; }
@@ -564,9 +568,21 @@ void draw(const DrawArgs& d) {
     want_passes = st_passes + !goes_on;
     character_draw(s, d);
     if (RunBook& run = run_book(); run.on) {
-        if (draw_run_next(cmd, s, d, run, check)) return;
+        const int64_t shorts = sum_of(run_st.drawn), issues = issued, marked = w_skins, skips = st_skipped;
+        const Hw was = hw;
+        if (draw_run_next(cmd, s, d, run, check)) {
+            if (w_engine && w_hide) {   // (a hidden model's: nothing is drawn or bound, and the next takes up nothing from it)
+                CHECK(issued == issues && sum_of(run_st.drawn) == shorts && w_skins == marked && st_skipped == skips + 1 && !run.cur && !check.armed);
+                CHECK(hw.pipeline == was.pipeline && hw.desc == was.desc && !memcmp(&hw.vb, &was.vb, sizeof hw.vb) && hw.ib == was.ib);
+                want.reset(), w_hid_short++;
+            } else {
+                CHECK(sum_of(run_st.drawn) == shorts + 1 && w_skins == marked + (w_engine && w_skinned)); w_engine_short += w_engine;
+            }
+            return;
+        }
         run.cur = nullptr;
     }
+    if (w_engine && w_hide) { want.reset(), w_hid_whole++; return; }   // (as draw() leaves it out: before anything is bound)
     whole++, w_whole = true;
     if (check.armed) come_between(looks, check);
     if (looks.what != kNothing) want = from_nothing(d, p, stand_in);
@@ -846,6 +862,7 @@ int main(int, char**) {
             d.indexed = under(9) != 0, d.itype = under(20) ? 1 : 2, d.ibuf = address(), d.count = 3 + under(500), d.first = under(4);
             if (under(300) == 0) d.count = 0;
             d.base_instance = under(4) == 0;   // (a character's)
+            w_engine = i / 3000 % 3 == 1, w_skinned = w_engine && skin_rng() % 5 == 0, w_hide = w_skinned && skin_rng() % 4 == 0;
             if (d.count) draw(d);
             for (uint32_t n = under(4); n; n--) change(false);
             if (i / 1000 % 3 == 0 && under(3)) change_kind();   // (stretches where few draws are like the one before)
@@ -876,6 +893,9 @@ int main(int, char**) {
     CHECK(came[kBoundAgain] > 100 && came[kUpdated] >= 10 && came[kWritten] >= 5 && came[kMistaken] > 100);
     printf("  after mistakes: a kind off %lld times, a program %lld, one still on %lld\n", (long long)kinds_off, (long long)shapes_off, (long long)shapes_on);
     CHECK(kinds_off > 10 && shapes_off > 10 && shapes_on > 10);
+    printf("  with an upscaler that follows moving models: %lld draws the short way, %lld of them of such models; %lld left out by the short way, %lld by the whole one\n", (long long)w_engine_short, (long long)w_skins, (long long)w_hid_short, (long long)w_hid_whole);
+    CHECK(w_engine_short > 50000 && w_skins > 5000 && w_hid_short > 1000 && w_hid_whole > 100);
+    w_engine = w_skinned = w_hide = false;
     a_long_walk();
     printf("  with the event's snow: %lld draws the whole way, %lld the short way, %lld without it for the first of them\n", (long long)w_snowed, (long long)w_short, (long long)w_bare);
     CHECK(w_snowed > 1000 && w_short > 1000 && w_bare * 5 < w_short);

@@ -1,0 +1,158 @@
+The size the display is sent at 120 Hz (Longshot Trinity v2.0.2, issue #10).
+
+A title that declares 120 Hz is given it where the console has any 120 Hz mode for its display. On some TVs, and with some of the
+console's own settings (4K Video Transfer Rate at -1 or -2), that is 1080p alone: a game drawn at 4K was then sent at 1080p. The
+driver reads the height sent before and after it asks, says both, and with PS5_VIDEOOUT_HIGH_RATE=keep goes back to 59.94 Hz where
+120 Hz would cost a 4K display its size; with 0 it never asks. wsi_videoout_size_kept tells the title's menu. An answer that is no
+display's size changes nothing.
+
+Compiled shaders: the same.
+
+Applied by ps5/builder/build_kit.sh to PS5_Mesa's 0f86253f674 after 0011, without changing the driver's build id: prepared
+shaders stay.
+
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+index 69e5f469df8..ddaed54787f 100644
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -76,6 +76,9 @@ int sceVideoOutVrrPegToFixedRate(int32_t handle, uint64_t reserved1, uint64_t re
+ /* 16 words: 1 is the process time of the last vblank, in microseconds. */
+ int sceVideoOutGetVblankStatus(int32_t handle, void *status);
+ uint64_t sceKernelGetProcessTime(void);
++/* The output's present mode, as the previous console's: words 0 and 1 are the
++ * width and height the display is sent. */
++int sceVideoOutGetResolutionStatus(int32_t handle, void *status);
+ #else
+ #include <sys/mman.h>
+ #endif
+@@ -198,6 +201,12 @@ sceKernelGetProcessTime(void)
+    return os_time_get_nano() / 1000;
+ }
+ 
++static int
++sceVideoOutGetResolutionStatus(int32_t handle, void *status)
++{
++   return -1;
++}
++
+ static int
+ sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t *info, size_t size)
+ {
+@@ -346,6 +355,39 @@ wsi_videoout_vrr_bound(uintptr_t release, uintptr_t hold)
+ 
+ /* --- (the end of its rules) ------------------------------------------------ */
+ 
++/* --- The size the display is sent (Longshot Trinity) -----------------------
++ *
++ * A console that has no 4K mode at 120 Hz for its display sends it 1080p once
++ * a title asks for 120 Hz, whatever size the title draws. */
++
++/* The height in an answer of sceVideoOutGetResolutionStatus, 0 for one that is
++ * no display's size. */
++static inline uint32_t
++wsi_videoout_sent_height(int answer, const int32_t size[2])
++{
++   if (answer != 0 || size[0] < 1280 || size[0] > 7680 || size[1] < 720 || size[1] > 4320 ||
++       size[0] * 9 != size[1] * 16)
++      return 0;
++   return (uint32_t)size[1];
++}
++
++/* What the title wants of 120 Hz, PS5_VIDEOOUT_HIGH_RATE: "0" never asks for
++ * it, "keep" gives it up where it costs a 4K display its size, else it is taken
++ * wherever the output has it. */
++static inline bool
++wsi_videoout_wants_high_rate(const char *rule)
++{
++   return rule == NULL || strcmp(rule, "0") != 0;
++}
++
++static inline bool
++wsi_videoout_keeps_size(const char *rule, uint32_t before, uint32_t after)
++{
++   return rule != NULL && strcmp(rule, "keep") == 0 && before >= 2160 && after != 0 && after < before;
++}
++
++/* --- (the end of the size's rules) ----------------------------------------- */
++
+ /* R10G10B10A2 with red in the low bits (VK_FORMAT_A2B10G10R10_UNORM_PACK32),
+  * BT.2020 primaries, PQ: HDR10. Registered only for a title whose param.json
+  * attribute carries 0x20000000, refused otherwise (0x80290003): after
+@@ -451,6 +493,9 @@ struct wsi_videoout_output {
+    bool high_frame_rate;
+    bool modes_settled;
+    bool high_mode_offered;
++   /* 120 Hz was given up: the display would have been sent a smaller picture. */
++   bool size_kept;
++   uint32_t size_at_high_rate;
+    /* A set of buffers for each size a swapchain has used, in the order they
+     * were registered; set i's buffers are indices i * VIDEOOUT_BUFFERS on. */
+    struct wsi_videoout_set {
+@@ -589,6 +634,16 @@ videoout_vblank_period_ns(int handle)
+    return intervals[VIDEOOUT_PERIOD_INTERVALS / 2];
+ }
+ 
++/* The height of the picture the display is sent now, 0 when not told. */
++static uint32_t
++videoout_sent_height(int handle)
++{
++   /* (volatile: to the compiler no function is at address 0) */
++   const volatile uintptr_t bound = (uintptr_t)sceVideoOutGetResolutionStatus;
++   int32_t status[64] = {0};
++   return bound != 0 ? wsi_videoout_sent_height(sceVideoOutGetResolutionStatus(handle, status), status) : 0;
++}
++
+ /* Opens VideoOut once per process, in the high-frame-rate mode where the
+  * title declares it, the output takes it and the display then refreshes at
+  * it. Under lock. */
+@@ -609,7 +664,11 @@ videoout_open_locked(void)
+    const volatile uintptr_t vrr_release = (uintptr_t)sceVideoOutVrrUnpegFromFixedRate;
+    const volatile uintptr_t vrr_hold = (uintptr_t)sceVideoOutVrrPegToFixedRate;
+    out->vrr_calls = out->vrr_declared && wsi_videoout_vrr_bound(vrr_release, vrr_hold);
+-   if (videoout_title_declares_high_frame_rate()) {
++   const char *const rule = getenv("PS5_VIDEOOUT_HIGH_RATE");
++   const uint32_t sent_before = videoout_sent_height(out->handle);
++   if (!wsi_videoout_wants_high_rate(rule)) {
++      fprintf(stderr, "wsi/videoout: the display is sent %up; 119.88 Hz is not asked for\n", sent_before);
++   } else if (videoout_title_declares_high_frame_rate()) {
+       /* Positive: the output takes the mode. 0: it does not at the
+        * console's present output, which is no error. A 1440p display answered
+        * 0 while the console sent it 1080p (the console logged no 120 Hz format
+@@ -625,7 +684,15 @@ videoout_open_locked(void)
+       if (out->high_frame_rate) {
+          /* A period of 0 is a failed wait: never taken for 119.88 Hz */
+          const uint64_t period = videoout_vblank_period_ns(out->handle);
+-         if (wsi_videoout_keeps_high_refresh(out->vrr_declared, period)) {
++         const uint32_t sent = videoout_sent_height(out->handle);
++         fprintf(stderr, "wsi/videoout: the display is sent %up at 119.88 Hz, %up before\n", sent, sent_before);
++         if (wsi_videoout_keeps_size(rule, sent_before, sent)) {
++            sceVideoOutConfigureOutput(out->handle, PS5_VIDEO_OUT_MODE_RESTORE, NULL, NULL, NULL);
++            out->high_frame_rate = false;
++            out->size_kept = true;
++            out->size_at_high_rate = sent;
++            fprintf(stderr, "wsi/videoout: 119.88 Hz would cost the display its size; 59.94 Hz restored at %up\n", sent_before);
++         } else if (wsi_videoout_keeps_high_refresh(out->vrr_declared, period)) {
+             out->vrr_possible = out->vrr_calls;
+             fprintf(stderr, "wsi/videoout: 119.88 Hz taken, a vblank every %.3f ms before the first flip; variable refresh %s\n",
+                     (double)period / 1e6,
+@@ -652,6 +719,20 @@ videoout_open_locked(void)
+    return true;
+ }
+ 
++PUBLIC int wsi_videoout_size_kept(void);
++
++/* For the title's menu: the height the display would have been sent at 120 Hz
++ * where that was given up for its size, else 0. */
++PUBLIC int
++wsi_videoout_size_kept(void)
++{
++   call_once(&videoout_once, videoout_output_init_once);
++   mtx_lock(&videoout_output.lock);
++   const int height = videoout_output.size_kept ? (int)videoout_output.size_at_high_rate : 0;
++   mtx_unlock(&videoout_output.lock);
++   return height;
++}
++
+ PUBLIC int wsi_videoout_set_flip_rate(int rate);
+ 
+ /* Frame pacing for the title: each flip shows for at least rate + 1 vblanks

@@ -20,6 +20,9 @@ The 1440p preset is played with Frame generation on Auto, HDR paper white 200 an
 
 If the game closes itself in a heavy area, set `RX_VK_TEX_MAX_DIM=2048` first.
 
+**The TV goes to 1080p when the game starts** (v2.0.2 on): the PS5 has 120 Hz for some TVs at 1080p alone, and for a 4K one too where **Settings > Screen and Video > Video Output > 4K Video Transfer
+Rate** is -1 or -2. Trinity asks for 120 Hz for VRR and frame generation. Without frame generation it now stays at 4K 60 Hz there. `HOS_PS5_KEEP_4K=0` has 120 Hz all the same, and `HOS_PS5_HZ=60` never asks for it.
+
 **On a base PS5** the settings above do not apply: it has less memory for the game. The game's own BC textures are up to 4096 there too, but the ASTC ones, which it has to decode, are up to 512
 (built for "PS5 / PS5 Slim") or 1024 (a PS5 Pro build on a base PS5). The Quality presets in the menu change the resolution, not these. To try sharper ones, put these lines in
 `longshot_env.txt`, in place of its own `RX_VK_TEX_MAX_DIM` and `RX_VK_TEX_SKIP_MB`. Nobody has tested them on a base PS5 yet; 1536 is what Longshot Oberon plays with there, and its author warns that 2048

@@ -63,7 +63,9 @@ A64 = r'''
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>   /* (as the real a64.h: hos.h's inline fill and copy use memset and memcpy) */
-typedef struct { uint64_t x[32]; } Ctx;
+typedef struct { uint64_t x[32], vreg[32][2]; } Ctx;
+typedef void (*A64Fn)(Ctx *);
+static inline void a64_icall(Ctx *c, uint64_t target) { (void)c, (void)target; }   /* (hos.h's calls into the game: none here) */
 extern unsigned char test_guest[2 * 1024 * 1024];
 #define A64_PTR(a) (test_guest + (uint64_t)(a))
 #endif
@@ -188,7 +190,7 @@ class Fs:
         return self.put(at, ("save:/" + rel).encode() + b"\0")
 
     def call(self, key, *args):
-        ctx = (ctypes.c_uint64 * 32)(*args)
+        ctx = (ctypes.c_uint64 * 96)(*args)
         getattr(self, "hle_" + key)(ctx)
         return ctx[0]
 
@@ -971,9 +973,61 @@ def save_dir_cases(libpath, tmp):
             (base / "five/saves/save").chmod(0o700)
 
 
+def share_worker(libpath, base, how):
+    """Another port's saves, played where they are (Longshot Trinity v2.0.2, hos_saves_share): by a link, or by its folder"""
+    lib = ctypes.CDLL(libpath)
+    lib.hos_saves_share.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.hos_saves_share.restype = None
+    os.umask(0o022)
+    user, other = Path(base) / "user", Path(base) / "other"
+    save = other / "save" / UID
+    (save / "slot_00").mkdir(parents=True)
+    its = save / "slot_00" / "progress.sav"
+    its.write_bytes(b"theirs")
+    (user / "save-work").mkdir(parents=True)
+    (user / "save-work" / (UID + ".journal")).write_bytes(b"R gone.sav\nE\n")   # (this port's own save has a write to finish: not these)
+    if how == "link":
+        (user / "save").symlink_to(other / "save", target_is_directory=True)
+    share = (None if how == "link" else str(other).encode(), str(user / "shared").encode())
+    lib.hos_saves_share(*share)
+    work, journal = user / "shared" / "save-work" / UID, user / "shared" / "save-work" / (UID + ".journal")
+
+    def cut(age):   # (a write of this port's that was cut, as old as that)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        (save / "0.longshot-new").write_bytes(b"cut"), journal.write_bytes(b"R slot_00/progress.sav\nE\n")
+        for p in (save / "0.longshot-new", journal):
+            os.utime(p, (time.time() - age, time.time() - age))
+
+    cut(60)   # (and the other one has saved since)
+    f = Fs(lib, user)
+    f.mount()
+    assert its.read_bytes() == b"theirs", "%s: what the other port saved since is kept" % how
+    assert not journal.exists() and not list(save.glob("*.longshot-new")), "%s: and the cut write goes" % how
+    f.w = work
+    f.replace("slot_00/progress.sav", b"played on here")
+    assert its.read_bytes() == b"theirs" and work.is_dir(), "%s: staged" % how
+    assert f.commit() == 0
+    assert its.read_bytes() == b"played on here", "%s: written where the other port has it" % how
+    assert f.call("mkdir", f.path("slot_05")) == 0
+    f.replace("slot_05/progress.sav", b"new")
+    assert f.commit() == 0
+    assert (save / "slot_05/progress.sav").read_bytes() == b"new"
+    for p, mode in ((its, 0o666), (save / "slot_05/progress.sav", 0o666), (save / "slot_05", 0o777)):
+        assert p.stat().st_mode & 0o777 == mode, "%s: %s is open to the other port" % (how, p)
+    assert (user / "save-work" / (UID + ".journal")).exists(), "%s: this port's own are left alone" % how
+    f.unmount()
+    os.utime(its, (time.time() - 90, time.time() - 90)), os.utime(save / "slot_05/progress.sav", (time.time() - 90, time.time() - 90))
+    cut(60)   # (and nothing saved since: finished, as ever)
+    f.mount()
+    assert its.read_bytes() == b"cut" and not journal.exists(), "%s: a cut write is finished" % how
+    f.unmount()
+    print("PASS (another port's saves, %s)" % how, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", nargs=2, metavar=("LIB", "ROOT"))
+    parser.add_argument("--share-worker", nargs=3, metavar=("LIB", "BASE", "HOW"))
     parser.add_argument("--save-dir-worker", nargs=4, metavar=("LIB", "USER", "SAVE_DIR", "WANT"))
     parser.add_argument("--windows-worker", nargs=2, metavar=("LIB", "ROOT"))
     parser.add_argument("--cc", default=os.environ.get("CC", "gcc"))
@@ -982,6 +1036,9 @@ def main():
     args = parser.parse_args()
     if args.worker:
         process_worker(*args.worker)
+        return
+    if args.share_worker:
+        share_worker(*args.share_worker)
         return
     if args.save_dir_worker:
         save_dir_worker(*args.save_dir_worker)
@@ -1048,6 +1105,9 @@ def main():
         if args.case == "all":
             process_cases(libpath, tmp)
             save_dir_cases(libpath, tmp)
+            for how in ("link", "folder"):
+                (tmp / ("share-" + how)).mkdir()
+                subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--share-worker", str(libpath), str(tmp / ("share-" + how)), how], check=True)
     print("PASS: save commit HLE checks")
 
 

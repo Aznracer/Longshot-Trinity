@@ -25,7 +25,8 @@ static int64_t boot_ns;
 
 /* ---- nn::oe ------------------------------------------------------------------------------------------------- */
 HLE(_ZN2nn2oe10InitializeEv) { if (!boot_ns) boot_ns = hos_now_ns(); }
-HLE(_ZN2nn2oe17FinishStartupLogoEv) { hos_log("oe: startup logo finished"); }
+volatile int hos_game_started;   /* (Longshot Trinity v2.0.2: the game is past its start, host/start_watch.h) */
+HLE(_ZN2nn2oe17FinishStartupLogoEv) { __atomic_store_n(&hos_game_started, 1, __ATOMIC_RELEASE), hos_log("oe: startup logo finished"); }
 /* GetDesiredLanguage() -> settings::LanguageCode (char[8]) by value: the language the game shows. HOS_LANGUAGE, or language.txt
    beside the exe: its first line that is not blank or a comment. The file is written on the first start, with the choices: the 16
    languages in romfs/Mals. After SkyboundTotk PR 16 by sardigital. */

@@ -42,6 +42,7 @@
 #endif
 #include "vk_texture.h"
 #ifdef LONGSHOT_LSFG
+#include "lossless_bytecode.h"   // (Longshot Trinity #8)
 #include "lsfg_backend.h"   // (Lossless Scaling's frame generation: gpu/vk/lsfg over third_party/lsfg, ps5/build.py)
 namespace mkwvk {
 extern VmaAllocator vma;   // (vk_vma.cpp)
@@ -729,6 +730,16 @@ bool lsfg_ready() {   // (after ensure_size: the chain is made for the frames' s
             if (status == lsfg::LosslessStatus::Ok) {
                 logf("vk: LSFG: %zu shaders from %s (%llu bytes)", lsfgen.modules.size(), used.c_str(), (unsigned long long)size);
                 break;
+            }
+            if (status == lsfg::LosslessStatus::MissingShaders) {   // (Longshot Trinity #8: Lossless Scaling 3.3 and later have them as Direct3D bytecode alone)
+                std::string why;
+                status = lsfg::LoadBytecodeShaders(used, lsfgen.modules, why);
+                if (status == lsfg::LosslessStatus::Ok) {
+                    logf("vk: LSFG: %zu shaders from %s (%llu bytes), made from their Direct3D bytecode (Lossless Scaling 3.3 or later; its LSFG 3.1)", lsfgen.modules.size(), used.c_str(),
+                         (unsigned long long)size);
+                    break;
+                }
+                logf("vk: LSFG: %s has no SPIR-V, and its bytecode: %s", used.c_str(), why.c_str());
             }
             logf("vk: LSFG: %s: %s", used.c_str(), lsfg::LosslessStatusText(status));
             lsfgen.modules.clear();

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ROWS = {"HOS_OUTPUT_RES", "HOS_DYNRES", "RX_VK_UPSCALE", "RX_VK_SHARPNESS", "HOS_FPS_MAX", "RX_VK_ANISO", "RX_VK_GRASS_DISTANCE"}
-SWITCHES = {"HOS_PS5_HAPTICS", "RX_VK_LSFG_FLOW"}   # (off by itself where it does not help, or by the picture's size: the line shows a value to try)
+SWITCHES = {"HOS_PS5_HAPTICS", "RX_VK_LSFG_FLOW", "HOS_PS5_KEEP_4K", "HOS_PS5_SAVES"}   # (off by itself where it does not help, or by the picture's size: the line shows a value to try)
 
 
 def main():

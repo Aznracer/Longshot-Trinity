@@ -7153,12 +7153,13 @@ void vrr_tick() {
     }
     if (!look) return;
     uint64_t c[4] = {};
-    const int state = wsi_videoout_vrr_state(c);
+    int state = wsi_videoout_vrr_state(c);
+    if (state == -2 && wsi_videoout_size_kept && wsi_videoout_size_kept()) state = -3;
     vrr::state.store(state, std::memory_order_relaxed);
     for (int i = 0; i < 4; i++) sum[i] += c[i];
     if (state != said) {
         logf("vk: VRR: %s", state == 1 ? "on: the frames set the TV's refresh" : state == 0 ? "the TV is held at its fixed rate" : state == 2 ? "asked for, and the TV keeps a fixed rate"
-                          : state == -2 ? "not on this output" : "not settled yet");
+                          : state == -3 ? "not at 4K: the console has 120 Hz for this TV at a smaller size alone" : state == -2 ? "not on this output" : "not settled yet");
         said = state, log_at = now + 60000000000;
     }
     if (now >= log_at && sum[0] + sum[1] + sum[2]) {

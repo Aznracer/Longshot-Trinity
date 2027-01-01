@@ -1,55 +1,37 @@
-# v2.0.1
+# v2.0.2
 
-Saves from your own Switch 2, 5.1 sound, VRR, shorter stops on coming back to a place and after the map, songs, native 4K over Remote Play, and the sounds from the controller.
+One save for Trinity and Oberon, 4K kept on TVs that have 120 Hz at 1080p alone, the newest Lossless.dll, a higher frame rate with FSR 3.1, FSR 4 or XeSS, and a start that stays black now mends itself. In its last test, in native 4K: 59.9 fps on average over 8 minutes and 7 arrivals, at 55 or more all the time.
 
-**From v2.0.0 the shaders stay as they are**: copy `eboot.bin` and `sce_sys/param.json`, and register the game again for VRR (Upgrading below).
+**From v2.0.0 and v2.0.1 the shaders stay as they are**: copy `eboot.bin` (Upgrading below).
+
+**Starting the game**
+- Once in a great while the game stopped in its own start, and the picture stayed black until you closed it. Trinity sees that after 40 seconds now and starts the game again by itself, once. Nothing has been played at that point, so nothing is lost. `HOS_PS5_START_WATCH=0` turns it off
+
+**Frame generation**
+- The `Lossless.dll` of **Lossless Scaling 3.3** (December 18, 2026) and later works. Its shaders come in another form, so Trinity did not take it, and MihawkGen made the frames instead. sokritech reported it ([#8](https://github.com/Aznracer/Longshot-Trinity/issues/8)), and what reads the new form is rimidalv333's, from Longshot Oberon
+- It runs the same LSFG 3.1 as the file of 3.2.2 and before, which still works. LSFG 4 is not used yet
 
 **Saves**
-- **A save from a real console no longer closes the game.** Such a save is linked to a Nintendo Account, and the game then asked the system for something Trinity did not answer: it closed about 22 seconds into every start. Import your save again. Nothing goes online (the fix is PC Longshot's, by MarkT93)
-- A save, or the whole `user` folder, copied into the title folder by hand can belong to the program that copied it. The game could then not write its saves, or not start, and **Import a save** failed over it. Now the game makes its own copy at the start. The folder you copied in is kept beside it, with `.before-` and the time in its name
-- When a save you sent can't be read, the screen says so
+- Trinity can play the save of Longshot Oberon, or of another port made from Longshot, where it is, so both go on with the same one: take the `#` from `#HOS_PS5_SAVES=PPSA93339` in `longshot_env.txt`, or make `user/save` a symbolic link to the other port's. A copy of that save is made first. What Trinity writes there stays open to the other port
 
-**5.1 sound**
-- **Speaker layout** on the menu's Audio tab plays real 5.1 now: choose **5.1** and start the game again. In v2.0.0 that setting left out the center speaker, and with it the voices. **Auto** is stereo on the PS5, which does not tell the game what speakers you have (the console's 5.1 output is from Longshot Oberon, by mtp-24). I have tried it on my own PS5 Pro. Tell me how it sounds on yours
+**The TV**
+- On some TVs, and with some of the PS5's own settings, the PS5 has 120 Hz at 1080p alone. It then sent the whole game in 1080p, whatever its resolution. Trinity stays at 4K 60 Hz there now, unless Frame generation is on. lasisdabomb reported it ([#10](https://github.com/Aznracer/Longshot-Trinity/issues/10)). For 4K 120 Hz with VRR, set **4K Video Transfer Rate** to **Automatic** in the PS5's **Screen and Video** settings
+- The log says what size the TV is sent
 
-**VRR (variable refresh rate)**
-- On a TV with VRR and 120 Hz the TV shows each frame when it is done, so a drop under 60, as while a song plays, looks smoother
-- For it: VRR on in the PS5's Settings > Screen and Video > Video Output, and in the TV's own settings; **Frame generation** Off, as it comes. With Frame generation on, and over Remote Play, the TV stays at its fixed refresh rate as before
-- When you open the PS5's own menu with the PS button, the TV can go back to its fixed refresh rate. VRR then returns by itself about three seconds after you close it
-- **VRR** on the menu's Graphics tab turns it off or on at once. The line under it says whether the TV does it, and if not, why
-- Until now the PS5 refused it from Trinity: one of the title's flags told it not to
-
-**Coming back to a place**
-- The way back to a place you left a while ago stops the picture for less time: 0.41 seconds in all in Hyrule Field, 0.79 before. Trinity let go of what a place was drawn with after three areas, to save memory, and v2.0.0 made the picture wait while it was made again: some 600 pieces, 0.4 of 0.8 seconds, in Hyrule Field. v1.5.0 left those objects out for a moment instead, which is why it felt smoother. A PS5 Pro keeps them for 12 areas now, and lets them go early only while memory is short
-- **The map and the pause menu** no longer cost you the place behind them. Trinity took the map for a loading screen and let go of the place's textures. Opened and closed a few times in Kokiri Forest, that ended in a stop of a whole second. It no longer does
-
-**Songs**
-- While the ocarina plays, the frame rate should fall less (made for it, not measured over a long run yet). The game's main thread runs late there, and the frame it lets go stood behind work for the next one and reached the graphics chip as one piece
-- Two waits in the graphics driver never slept: they went round on a processor core for as long as they lasted
-
-**Remote Play**
-- It draws native 4K now, as on the TV. v2.0.0 went down to 1440p with the game's upscaler there. Remote Play still sends 1080p at most, so the picture is made smaller for it: each pixel is made of the 4K ones under it, which shows finer detail than 1440p did
-- Not fast enough for you? Choose **PS5 Pro 1440p, 120 FPS** under **Quality preset**, with **Frame generation** off if you do not want it
-
-**Controller sounds**
-- **Controller sounds**, on the menu's Audio tab, turns the DualSense's speaker off or on, and **Controller volume** under it sets how loud it is, from 0 to 200%
-- **Choose controller sounds** has 14 kinds of sounds: Navi's voice, Navi's flight, Z-targeting, the ocarina, pick-ups, items, fairies, the menus, the Stone of Agony, the low health alarm, fishing, bottles, swords and shields. Each is **Off** (it plays on the TV), **On** (from the controller alone) or **On + TV**. **All sounds** turns every one of them off or on at once
-- Swords and shields are new, and off until you turn them on
-- What you chose in v2.0.0 stays
-
-**Adaptive triggers**
-- The bow's string pulls back harder the farther R2 is down. A PS5 Pro does not take the effect made for it, so the string pulled the same all the way
-
-**When something goes wrong**
-- `longshot_trace.txt`, in the title's folder, now says why the game closed, and how it runs: the frame rate, how many stops there were and what they waited for, a line after the first minute and then every five. Send that file with a report
+**Upscalers**
+- With **FSR 3.1**, **FSR 4** or **XeSS** as the **Upscaler**, everything the game draws took the long way through Trinity's renderer. Now most of it takes the short one, as it does without them. JustinPries found it, mended it and measured 46.9 to 59.9 fps in Kokiri Forest on his PS5 Pro ([#9](https://github.com/Aznracer/Longshot-Trinity/issues/9))
+- The presets use none of the three, so they run as before
 
 **Known**
 - If native 4K stutters for you, choose **PS5 Pro 1440p, 120 FPS** under **Quality preset**. A player whose picture stuttered in Hyrule Field on v2.0.0 finds it a lot better
-- Riding fast and turning the camera all the way round in Hyrule Field can still make a hiccup
+- Riding Epona at full speed in Hyrule Field, with the camera turned, can still fall to 56 or 57 fps for a second or two in native 4K: the graphics chip has no time left there. The next version is about that
 - At the border of Lake Hylia and Hyrule Field the game itself stops for 0.08 seconds, each time: it waits for one piece of its own work
 - Arriving somewhere still stops the picture for a moment: a tenth of a second for most, a quarter at the first start
 - While a song plays in a busy view, the frame rate can still fall to 54 to 57 for a few seconds
 - Settings are for the PS5 Pro. On a base PS5, pick the **PS5** Quality preset: a player with a launch PS5 had 60 fps with a few hiccups on it in v1.5.0, and around 53 on the Pro's
+
+**Upgrading from v2.0.1**
+- Build with this version's builder. Close the game, then copy `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one. To share a save with another port, copy `longshot_env.txt` too, or add the line to yours
 
 **Upgrading from v2.0.0**
 - Build with this version's builder. Close the game, then copy `eboot.bin` from the folder it made to `/data/homebrew/PPSA99198/` on the PS5, in place of the old one. The shaders on the PS5 are right already

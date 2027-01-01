@@ -9,6 +9,7 @@
     python3 trinity_run.py --sum ~/klog_v147.txt   only the summary of a log there is
     python3 trinity_run.py --shaders v2.0.0        makes a build's shaders on this computer (some ten minutes; the PS5 takes an hour)
         and copies them to the console. Made already, they are only copied
+    python3 trinity_run.py --test64 off            ends the trial of v2.0.2's second test: the console's own shaders go back in their place, and the others go
     python3 trinity_run.py --fresh <patch>         builds and installs it, then plays once as a new player: with the settings and the list of shaders one
         gets, not those your console learned. Yours are kept and put back after the run (buttons, debug tools and autosave stay as you have them).
         --fresh v2.0.1 does it with a build that is installed already
@@ -264,10 +265,14 @@ def shaders(version):
         own_list(title)
         if subprocess.run([sys.executable, os.path.join(source, "ps5", "prep", "prepare_shaders.py"), "--title", title]).returncode:
             stop("The shaders were not made. Send the last lines above. The PS5 can make them itself at the game's start.")
+    input("\nClose the game on the PS5 and leave its FTP server on, then press Enter to copy them... ")
+    copy_shaders(title)
+
+
+def copy_shaders(title):
     files = sorted(os.path.relpath(os.path.join(d, f), title) for n in SHADERS for d, _, fs in os.walk(os.path.join(title, n)) for f in fs)
-    total, gone, began = sum(os.path.getsize(os.path.join(title, f)) for f in files), 0, None
-    input("\nClose the game on the PS5 and leave its FTP server on, then press Enter to copy %.1f GB... " % (total / 1e9))
-    began = time.time()
+    total, gone, began = sum(os.path.getsize(os.path.join(title, f)) for f in files), 0, time.time()
+    print("%.1f GB to copy" % (total / 1e9), flush=True)
     for f in files:
         size = os.path.getsize(os.path.join(title, f))
         while subprocess.run(["/usr/bin/curl", "-sS", "--ftp-create-dirs", "-T", os.path.join(title, f), "ftp://%s:2121%s%s" % (PS5, FOLDER, f)]).returncode:
@@ -340,6 +345,36 @@ def there(*commands):
     """FTP commands to the console, one after the other; a * before one: it may fail. Whether they all went through"""
     r = subprocess.run(["/usr/bin/curl", "-sS", "-o", os.devnull] + [x for c in commands for x in ("-Q", c)] + ["ftp://%s:2121/" % PS5], capture_output=True)
     return r.returncode == 0
+
+
+# (v2.0.2) Its second test had the pixel shaders run in 64 lanes, with a set of shaders of their own beside the console's: no faster (13.0 ms a frame for 13.1 in Hyrule Field)
+LANES = "RX_VK_FRAG_WAVE64"
+
+
+def lanes_off(env):
+    """The console's longshot_env.txt without the line, whatever else it says"""
+    return ("\n".join(l for l in (env or b"").decode("utf-8", "replace").splitlines() if not re.match(r"\s*#?\s*%s=" % LANES, l)) + "\n").encode()
+
+
+def test64_off():
+    input("Close the game on the PS5 and turn its FTP server on, then press Enter... ")
+    for n in SHADERS:
+        if there("RNFR %s%s.32" % (FOLDER, n)):
+            there("RNFR %s%s" % (FOLDER, n), "RNTO %s%s.64" % (FOLDER, n))
+            if not there("RNFR %s%s.32" % (FOLDER, n), "RNTO %s%s" % (FOLDER, n)):
+                stop("The console did not take %s back. The same command goes on from there." % n)
+    env = fetch("longshot_env.txt")
+    if env and not send("longshot_env.txt", lanes_off(env)):
+        stop("The console did not take longshot_env.txt. The same command goes on from there.")
+    print("The console has its own shaders back, and the line is gone")
+    left = 0
+    for n in SHADERS:   # (the other set, 3 GB: what this computer made and sent)
+        for made in glob.glob(os.path.join(HOME, "Desktop", "Trinity-*", "PPSA99198-64", n)):
+            for d, _, files in os.walk(made, topdown=False):
+                at = os.path.join(FOLDER + n + ".64", os.path.relpath(d, made)).replace("/.", "")
+                there(*["*DELE %s/%s" % (at, f) for f in files], "*RMD " + at)
+        left += there("RNFR %s%s.64" % (FOLDER, n))
+    print("The others are deleted" if not left else "What is left of the others can go: cache.64 and radv-shader-cache.64 in %s" % FOLDER)
 
 
 def fresh_list():
@@ -1214,6 +1249,8 @@ def main():
         install(out)
     elif a[0] == "--shaders" and len(a) == 2:
         return shaders(a[1] if a[1].startswith("v") else "v" + a[1])
+    elif a == ["--test64", "off"]:
+        return test64_off()
     elif a == ["--mine"]:
         input("Close the game on the PS5, then press Enter... ")
         return mine_back()

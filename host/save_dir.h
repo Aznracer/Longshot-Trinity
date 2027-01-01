@@ -134,3 +134,5 @@ const char *hos_save_dir_chosen(void);
 const char *hos_save_dir_source(void);
 /* The folder the saves (save/<uid>/, save-work/) are kept in: the one chosen, else the user folder */
 const char *hos_saves_root(void);
+/* (Longshot Trinity v2.0.2, PS5) Another game's saves, played where they are, for this run (host/nn_fs.c) */
+void hos_saves_share(const char *save, const char *work);

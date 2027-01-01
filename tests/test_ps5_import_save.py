@@ -2,7 +2,7 @@
 """A save put in import-save (Longshot Trinity v0.8.88, host/ps5/import_save.c), with made-up saves in a temp folder: found
 from any emulator's layout, checked, the old one kept, taken once; and whole after a start cut at any of its moves.
 As root (the console's title is not: these cases run it as another user, and are left out where the test can't) saves another program put there by hand: made the
-game's own at the start, nothing deleted (v2.0.1)."""
+game's own at the start, nothing deleted (v2.0.1). And another port's saves played where they are, by a link or HOS_PS5_SAVES (v2.0.2)."""
 import datetime
 import os
 import shutil
@@ -52,9 +52,11 @@ static FILE *test_fopen(const char *a, const char *how) { FILE *r; if (*how != '
 #define fopen test_fopen
 #include "ps5/import_save.c"
 void hos_ps5_notify(const char *text) { printf("%s\n", text); }
+void hos_saves_share(const char *save, const char *work) { printf("share save=%s work=%s\n", save ? save : "-", work); }
 int main(void) {
     const char *as = getenv("AS");   /* (the title's user, which is not the one the files were copied by) */
     if (as && (setgid((gid_t)atoi(as)) || setuid((uid_t)atoi(as)))) return 3;
+    if (!hos_ps5_shared_saves()) { printf("refused\n"); return 0; }
     hos_ps5_import_save();
     return 0;
 }
@@ -219,12 +221,93 @@ def by_hand(tmp, exe, new, want):
     check(cuts > 30, "cuts tried by hand: %d" % cuts)
 
 
+def shared(tmp, exe, new):
+    """Another port's saves, played where they are"""
+    def console(own=True):
+        c = Console(tmp, exe, own)
+        c.other = c.root / "data" / "homebrew" / "PPSA93339" / "user"
+        make(c.other / "save" / UID, b"OBERON", (0, 3))
+        c.its = tree(c.other / "save" / UID)
+        return c
+
+    def link(c, name, to):
+        at = c.app / name
+        at.parent.mkdir(parents=True, exist_ok=True)
+        if at.exists():
+            at.rename(at.with_name(at.name + "-kept"))
+        at.symlink_to(os.path.abspath(to), target_is_directory=True)
+
+    ways = {"user/save": lambda c: link(c, "user/save", c.other / "save"), "user/save/" + UID: lambda c: link(c, "user/save/" + UID, c.other / "save" / UID),
+            "user": lambda c: link(c, "user", c.other)}
+    for name, make_link in ways.items():
+        for env in ({}, {"NOLSTAT": "1"}):
+            c = console()
+            make_link(c)
+            shutil.copytree(new, c.drop)
+            said = c.start(**env)
+            at = "%s is a link, %s: " % (name, env)
+            check("share save=- work=app0/user/shared\n" in said, at + "played there: " + said)
+            check("A copy of it as it was is in user/save-backup/" in said and tree(c.other / "save" / UID) == c.its, at + "its files are as they were: " + said)
+            check(c.backups() == [c.its], at + "a copy of them is made")
+            check("Save not imported" in said and c.drop.exists(), at + "an import over them is refused: " + said)
+            check((c.app / name).is_symlink(), at + "the link stays")
+            shutil.rmtree(c.drop)
+            (c.app / "user" / "shared" / "save-work").mkdir(parents=True)
+            said = c.start(**env)
+            check((c.app / "user" / "shared" / "save-work").is_dir(), at + "a write to finish stays for the same saves")
+            check("Playing" not in said and "share save" in said and len(c.backups()) == 1, at + "said and copied once: " + said)
+    # by the setting: a title, its folder, its user folder, that one's save, the save itself
+    for say in ("PPSA93339", "data/homebrew/PPSA93339", "data/homebrew/PPSA93339/user/", "data/homebrew/PPSA93339/user/save", "data/homebrew/PPSA93339/user/save/" + UID):
+        c = console()
+        said = c.start(HOS_PS5_SAVES=say)
+        check("share save=data/homebrew/PPSA93339/user work=app0/user/shared\n" in said, "HOS_PS5_SAVES=%s: %s" % (say, said))
+        check(tree(c.save) == c.own and c.backups() == [c.its] and tree(c.other / "save" / UID) == c.its, "HOS_PS5_SAVES=%s: this title's own stays" % say)
+        check("share" not in c.start() and "share" not in c.start(HOS_PS5_SAVES="0"), "HOS_PS5_SAVES off: its own again")
+        check("A copy" in c.start(HOS_PS5_SAVES=say) and len(c.backups()) == 2, "HOS_PS5_SAVES on again: a new copy of them")
+    c = console()
+    check("share" not in c.start(HOS_PS5_SAVES="app0") and "share" not in c.start(HOS_PS5_SAVES="app0/user"), "this title itself: nothing to share")
+    # one that has not been played yet
+    c = console()
+    shutil.rmtree(c.other / "save" / UID)
+    link(c, "user/save", c.other / "save")
+    said = c.start()
+    check("share save=-" in said and "A copy" not in said and (c.other / "save" / UID).is_dir(), "no save there yet: begun there: " + said)
+    # refused, and said, and never this title's own instead
+    for why, hurt, env in (("isn't there", lambda c: (link(c, "user/save", c.other / "save"), shutil.rmtree(c.other)), {}),
+                           ("isn't there", lambda c: (link(c, "user", c.other), shutil.rmtree(c.other)), {}),
+                           ("wrong folder", lambda c: link(c, "user/save", c.other), {}),
+                           ("wrong folder", lambda c: link(c, "user/save", c.other / "save" / UID), {}),
+                           ("no save folder there", lambda c: None, {"HOS_PS5_SAVES": "PPSA00000"}),
+                           ("no save folder there", lambda c: None, {"HOS_PS5_SAVES": "data/homebrew"})):
+        c = console()
+        hurt(c)
+        before = tree(c.root)
+        said = c.start(**env)
+        check("refused" in said and why in said and "share save" not in said and tree(c.root) == before, "%s: refused, nothing changed: %s" % (why, said))
+    if os.geteuid() != 0:
+        return
+    at = Path(tmp)
+    while at != at.parent:   # (the test's folder, open to the game's user)
+        if at.stat().st_uid == 0:
+            at.chmod(at.stat().st_mode | 0o055)
+        at = at.parent
+    for rights, ok in (((0o755, 0o644), False), ((0o777, 0o666), True)):
+        c = console()
+        link(c, "user/save", c.other / "save")
+        for p in (c.root, c.data, c.app, c.app / "user"):
+            p.chmod(0o777)
+        owned(c.other, 0, *rights)
+        said = c.start(AS=str(GAME))
+        check(("share save=- work=app0/user/shared" in said) if ok else ("full rights (777)" in said and "refused" in said), "another user's, %s: %s" % (ok, said))
+        check(tree(c.other / "save" / UID) == c.its, "another user's: as they were")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         src, exe = Path(tmp) / "t.c", str(Path(tmp) / "t")
         src.write_text(MAIN)
         subprocess.run(["cc", "-std=gnu11", "-g", "-fsanitize=address,undefined", "-Wall", "-Werror", "-Wno-format-truncation", "-Wno-unused-result",
-                        '-DIMPORT_DATA="data"', '-DIMPORT_APP="app0"', "-I", str(ROOT / "host"), "-o", exe, str(src)], check=True)
+                        '-DIMPORT_DATA="data"', '-DIMPORT_APP="app0"', '-DTITLES="data/homebrew"', "-I", str(ROOT / "host"), "-o", exe, str(src)], check=True)
         new = Path(tmp) / "new"
         make(new, b"NEW")
         want = tree(new)
@@ -328,12 +411,13 @@ def main():
                     check((c.save / "slot_00" / "progress.sav").read_bytes() == b"played on", name + ": play goes on")
                     shutil.rmtree(c.root)
         check(cuts > 200, "cuts tried: %d" % cuts)
+        shared(tmp, exe, new)
         if os.name == "posix" and os.geteuid() == 0:
             by_hand(tmp, exe, new, want)
         else:
             print("(not root: saves another program put there are not tried)")
     main_c = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    order = [main_c.index(s) for s in ("    hos_ps5_migrate_old_id();", "    hos_ps5_import_save();", "before anything writes there, --prepare-shaders too")]
+    order = [main_c.index(s) for s in ("    hos_ps5_migrate_old_id();", "    if (!hos_ps5_shared_saves()) {", "    hos_ps5_import_save();", "before anything writes there, --prepare-shaders too")]
     check(order == sorted(order), "before anything opens the saves, after an old title's are brought over")
     if bad:
         raise SystemExit("FAIL: %d" % len(bad))

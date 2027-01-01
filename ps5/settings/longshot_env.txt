@@ -21,6 +21,11 @@
 # ---- The picture sent to the TV: the console takes the largest size and rate the TV has ----
 #HOS_PS5_DISPLAY=3840x2160
 #HOS_PS5_HZ=120
+# 1: where the TV has 120 Hz at a smaller size alone, 4K stays and the TV runs at 60 Hz. 0: 120 Hz all the same
+#HOS_PS5_KEEP_4K=1
+
+# ---- Saves: play the save of another port where it is, so both games go on with the same one. Its title ID, or its folder (PPSA93339 is Longshot Oberon) ----
+#HOS_PS5_SAVES=PPSA93339
 
 # ---- Vibration: 0 is plain vibration, 1 is HD rumble over Remote Play too ----
 #HOS_PS5_HAPTICS=1

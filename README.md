@@ -91,6 +91,11 @@ Close the game before you copy. At its next start it checks the save, puts it in
 you had: your old save is kept whole in `user/save-backup/`. To go back, put that folder in `import-save` the same way.
 A save from a real Switch 2 needs v2.0.1 or later: before that it closes the game soon after the start.
 
+**The same save in two ports** (v2.0.2 on): Trinity can play the save of Longshot Oberon, or of another port made from Longshot, where it is, so you can go on in either one. In
+`/data/homebrew/PPSA99198/longshot_env.txt`, take the `#` from the line `#HOS_PS5_SAVES=PPSA93339` (Oberon's title ID; for another port, its ID or its folder). A link works too: `user/save`
+in Trinity's folder as a symbolic link to the other port's `user/save`. At the next start the screen says so, and a copy of that save as it was is kept in Trinity's `user/save-backup/`. Trinity's own save
+stays where it is: put the `#` back to play it again. Close one game before you start the other.
+
 In `/data/homebrew/PPSA99198/user/`: `save/` has the save the game plays, `save-work/` is a copy the game makes of it at each start (nothing to put there), `save-backup/` has your older ones, and
 `temp/` is the game's own.
 
@@ -125,6 +130,7 @@ Remote Play on a 1080p one. From v2.0.1 on Remote Play is native 4K as well, on 
 
 | Version | Hyrule Field | Elsewhere | Played on |
 | --- | --- | --- | --- |
+| v2.0.2 | **Native 4K:** 59.8 fps on average; 56.7 at the lowest for two seconds, riding Epona at full speed out of Lake Hylia | **Native 4K:** 59.9 fps on average over 8 minutes with 7 arrivals, at 55 or more all the time: 60.0 in Goron City and the Death Mountain Crater, 59.9 in Kokiri Forest and the Lost Woods, 59.7 in the Gerudo Training Ground. 0.9 GB of memory free at the tightest, 0.8 in v2.0.1. With FSR 3.1, FSR 4 or XeSS as the Upscaler, not measured by us: the author of that change had 59.9 fps in Kokiri Forest, where he had 46.9 before it | TV: native 4K on a 4K display, with VRR; its last test build |
 | v2.0.1 | **Native 4K:** 59.7 fps on average; 56.8 over the five seconds of coming back to it, from Kokiri Forest | **Native 4K:** 59.8 fps on average over 9 minutes with 7 arrivals, at 55 or more for 99% of the time: 60.0 in Goron City and the Lost Woods, 59.9 in Kokiri Forest and the Death Mountain Crater. Coming back to Hyrule Field took 0.41 s of stops, 0.79 in the first test. The map in Kokiri Forest stopped nothing; the run before had ended in a stop of 1.0 s and 0.2 GB of memory free there. 0.8 GB free at the tightest now. With 5.1 sound and VRR on | TV: native 4K on a 4K display, with VRR; the release itself |
 | v2.0.0 | **Native 4K:** 59.7 fps on average. 1440p: 59.7 | **Native 4K:** 59.8 fps on average over 23 minutes in two runs and 6 places, at 55 or more for 99% of the time, 56 to 59 in the heaviest views, the graphics chip busy for 13 to 15 of a frame's 16.7 ms there, 0.8 GB of memory free at the tightest; 59.9 in Kakariko with the Christmas event on. **1440p, filled to 120:** 59.7 over 38 minutes and 10 places, the Christmas event on for much of it, at 55 or more for 98%, 60.0 in the heaviest views; 59.8 over Remote Play in the test before. Songs still dip, less than they did: 58.7 on average through Kakariko's, where v1.5.1 had 55.0, and 58.4 in Kokiri Forest, where it had 56.4; 59.1 and 57.6 in native 4K, 54 at the lowest | TV: native 4K, and 1440p output, on a 4K display |
 | v1.5.1 (a test, not released) | 59.6 fps on average | 59.6 fps on average over 20 minutes and 16 places, at 55 or more for 97% of the time, and 60.0 in the heaviest views: 60.0 in the Sacred Grove, 59.9 in the Lost Woods, 59.8 in the Desert Colossus, 59.6 in the Graveyard and Castle Town's Market, 59.5 in Kokiri Forest, 59.1 in Kakariko. As the ocarina plays it still fell to 44 in Kakariko and 47 in Kokiri Forest for two seconds, and the last warp made textures small for some ten seconds: v2.0.0 is after both. 0.5 GB of memory free at the tightest | TV: 1440p output, 4K display |
@@ -148,6 +154,15 @@ Remote Play on a 1080p one. From v2.0.1 on Remote Play is native 4K as well, on 
 
 What each version brought ([all releases](https://github.com/Aznracer/Longshot-Trinity/releases)):
 
+- **v2.0.2:** one save for Trinity and Longshot Oberon ([how](#bringing-your-save)), 4K kept on TVs that have 120 Hz at 1080p alone ([#10](https://github.com/Aznracer/Longshot-Trinity/issues/10),
+  reported by lasisdabomb), the newest `Lossless.dll`, a higher frame rate with **FSR 3.1**, **FSR 4** or **XeSS** as the Upscaler, and a start that stays black mends itself.
+  The `Lossless.dll` of **Lossless Scaling 3.3** (December 18, 2026) has its shaders in another form, so it was not taken and MihawkGen made the frames. It is read now, with the translator that
+  rimidalv333 wrote for Longshot Oberon ([#8](https://github.com/Aznracer/Longshot-Trinity/issues/8), reported by sokritech). It runs the same LSFG 3.1 as the older file, which still works. LSFG 4
+  is not used yet.
+  **Upscalers:** most of what the game draws goes a short way since v0.8.98. With one of these three on, none of it did. Now it does (found, mended and measured by JustinPries,
+  [#9](https://github.com/Aznracer/Longshot-Trinity/issues/9): 46.9 to 59.9 fps in Kokiri Forest on his own build). The presets do not use these upscalers, so they run as before.
+  **A start that stays black:** once in a great while the game stopped in its own start, with a black picture until the player closed it. Trinity sees that after 40 seconds and starts the game again
+  by itself, once. Nothing has been played yet at that point, so nothing is lost.
 - **v2.0.1:** saves from a real console, 5.1 sound, VRR, songs, shorter stops on coming back to a place and after the map, and the controller's sounds.
   **Saves from your own Switch 2** no longer close the game 22 seconds into every start: they are linked to a Nintendo Account, for which the game asks for random bytes that nothing answered
   (from PC Longshot, by MarkT93). A save or a `user` folder that another program copied in by hand becomes the game's own at the start, with the copied one kept.
@@ -376,7 +391,7 @@ The game's own frames, without the ones frame generation adds:
 | | Runs on | Frame rate | Game resolution | Textures | Memory for the game | HDR | Frame generation |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The original game | Switch 2, docked | 60 fps, very steady ([Digital Foundry's test](https://www.nintendolife.com/news/2026/11/worth-your-time-digital-foundry-delivers-its-tech-review-for-zelda-ocarina-of-time)) | 1080p to 1440p, by the load | The game's own, full size | [9 GB of its 12](https://www.nintendolife.com/news/2025/05/nintendo-switch-2-final-tech-specs-have-been-confirmed) | [Yes](https://gameranx.com/?p=564098) | |
-| **Longshot Trinity** v2.0.1 | PS5 Pro | Native 4K: 59.8 fps on average over 7 arrivals, at 55 or more for 99% of the time. In v2.0.0's long runs: native 4K 59.8 over six places, at 55 or more for 99% of the time; 1440p, filled to 120, 59.7 over ten (all on a 4K TV) | Native 4K as it comes; 1440p or 1080p by the preset | Up to 4096 | 13.2 GB; 0.8 of it free at the tightest in native 4K, 0.6 at 1440p | Yes, HDR10 | Up to 120 |
+| **Longshot Trinity** v2.0.2 | PS5 Pro | Native 4K: 59.9 fps on average over 7 arrivals, at 55 or more all the time. In v2.0.0's long runs: native 4K 59.8 over six places, at 55 or more for 99% of the time; 1440p, filled to 120, 59.7 over ten (all on a 4K TV) | Native 4K as it comes; 1440p or 1080p by the preset | Up to 4096 | 13.2 GB; 0.9 of it free at the tightest in native 4K, 0.6 at 1440p | Yes, HDR10 | Up to 120 |
 | [Longshot Oberon](https://github.com/rimidalv333/longshot-oberon/releases/tag/v4.6.0) 4.6.0 | Base PS5 | 59.7 fps on average over 8 minutes and seven area changes, by its author's log, with 1440p output and the 3D at 2048 x 1152 | 1080p with the 3D at 1746 x 982 as it comes; AMD FSR 4 enlarges it | Up to 1536 | 12 GB; 0.6 of it free at the tightest | Yes, HDR10 | Up to 120 |
 | [Longshot Plus](https://github.com/groovy2312/PS5_Longshot_Plus) v0.3.6 | PS5 Pro | 47 fps in Kokiri Forest, standing still (its `docs/PS5.md`) | 1080p | Up to 1024 on a Pro, 512 on a base PS5 | 13.2 GB on a Pro | No | 2x to 4x |
 

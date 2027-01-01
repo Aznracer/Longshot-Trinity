@@ -118,6 +118,7 @@ const char* hn_vrr(int v, int variant) {
     case 4: return vrr::line(vrr::kAsked, 1);
     case 5: return vrr::line(vrr::kAsked, 2);
     case 6: return vrr::line(vrr::kAsked, -2);
+    case 7: return vrr::line(vrr::kAsked, -3);
     }
 #endif
     return nullptr;

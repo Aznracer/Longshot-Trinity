@@ -360,7 +360,7 @@ struct RunBook {
 TLS_OBJECT(run_book, RunBook)
 
 struct {
-    int64_t drawn[kRunKinds] = {}, checked[kRunKinds] = {}, moved = 0, restated = 0, whole = 0, kept = 0, read = 0, unread = 0, renewed = 0, why[kRunWhys] = {};   // (since the last log)
+    int64_t drawn[kRunKinds] = {}, checked[kRunKinds] = {}, moved = 0, restated = 0, whole = 0, left_out = 0, kept = 0, read = 0, unread = 0, renewed = 0, why[kRunWhys] = {};   // (since the last log)
     int64_t all_checked[kRunKinds] = {}, all_equal[kRunKinds] = {}, differ[kRunKinds] = {}, differ_at[kRunKinds][2] = {}, between = 0;   // (between: written, or bound as another, between the two looks)
     int64_t tables = 0, tables_asked = 0, tables_ready = 0;   // (draws' tables; those whose program was run for it; those whose textures were looked up)
     int64_t fresh[8] = {}, other_ways = 0;                    // (ways kept that there was none for, by what was new of them: kRunNew; draws that found another translation's)
@@ -1418,10 +1418,15 @@ bool draw_run_next(VkCommandBuffer cmd, const NvnState& s, const DrawArgs& d, Ru
     }
     std::optional<SkinnedDraw> skinned;   // (a moving model's, for frame generation and the upscalers: as draw() has it)
     if (draw_overhead_lean::skin_check_needed(env_temporal_or_fg(), opts.dlss, opts.framegen, upscaler_rows::OFF)) [[unlikely]] {
-        if (temporal_wanted()) return run_no(bk, kRunCall);   // (NVIDIA's and FSR 4's passes come between draws)
+        // (after JustinPries, Longshot-Trinity #9: with FSR 3.1, FSR 4 or XeSS every draw went the whole way here, for the passes that come between draws. Only NVIDIA's DLAA before the
+        // bloom does (temporal_pre_bloom): the others draw at the network's dispatch, and with RX_VK_REACTIVE's copies no draw comes here, draw_runs_begin_recording)
+        if (opts.dlss_pre_bloom && temporal_hdr_input()) return run_no(bk, kRunCall);
         skin_check(s, p, d, cached_targets, skinned.emplace());
-        if (draw_overhead_lean::hidden_depth_draw_needed(temporal_hidden_mesh_mode(), skinned->depth != nullptr, hidden_meshes_one != nullptr && hidden_meshes_one->t.active()))
-            return run_no(bk, kRunCall);
+        // (a hidden mesh's depth draw is left out, as draw() does it: nothing of this draw is recorded yet, and the next takes no way up from it, as bk.cur is none. One that goes the
+        // whole way after this is counted by the rule twice, which it does not mind: it asks whether there were any)
+        if (draw_overhead_lean::hidden_depth_draw_needed(temporal_hidden_mesh_mode(), skinned->depth != nullptr, hidden_meshes_one != nullptr && hidden_meshes_one->t.active()) &&
+            hidden_depth_draw(p, s, d, cached_targets, skinned->depth != nullptr))
+            return st_skipped++, run_st.left_out++, true;
     }
     const VkIndexType itype = d.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
@@ -1630,8 +1635,8 @@ void draw_runs_log(double frames) {
                           (long long)run_st.all_equal[c], (long long)run_st.all_checked[c], run_st.broken[c] ? ": OFF" : "");
         run_st.drawn[c] = run_st.checked[c] = 0;
     }
-    logf("vk: draws in a row (RX_VK_DRAW_RUNS): %.0f draws a frame the short way, %.0f plain ones the whole way:%s; %lld so far compared as what they read was written or bound as another", all / frames,
-         run_st.whole / frames, k ? line : " none", (long long)run_st.between);
+    logf("vk: draws in a row (RX_VK_DRAW_RUNS): %.0f draws a frame the short way, %.0f plain ones the whole way:%s; %lld so far compared as what they read was written or bound as another; %.1f a frame left out, of a mesh that is hidden", all / frames,
+         run_st.whole / frames, k ? line : " none", (long long)run_st.between, run_st.left_out / frames);
     k = 0, line[0] = 0;
     for (int w = 0; w < kRunWhys && k < (int)sizeof line - 80; w++)
         if (run_st.why[w]) k += snprintf(line + k, sizeof line - (size_t)k, "%s %s %.0f", k ? "," : "", kRunWhy[w], run_st.why[w] / frames);
@@ -1668,6 +1673,6 @@ void draw_runs_log(double frames) {
     for (RunShape& sh : run_shapes_store()) sh.whole = 0, std::memset(sh.whys, 0, sizeof sh.whys);
     run_st.tables = run_st.tables_asked = run_st.tables_ready = 0;
     std::memset(run_st.why, 0, sizeof run_st.why);
-    run_st.moved = run_st.restated = run_st.renewed = run_st.whole = run_st.kept = run_st.read = run_st.unread = run_st.other_ways = 0;
+    run_st.moved = run_st.restated = run_st.renewed = run_st.left_out = run_st.whole = run_st.kept = run_st.read = run_st.unread = run_st.other_ways = 0;
     std::memset(run_st.fresh, 0, sizeof run_st.fresh);   // (v1.4.9: it went on adding up, and "a frame" was the session's)
 }

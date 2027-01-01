@@ -10,6 +10,7 @@
 #ifdef __PROSPERO__   // (weak: the shader preparation on a computer has neither)
 extern "C" int wsi_videoout_set_vrr(int on) __attribute__((weak));
 extern "C" int wsi_videoout_vrr_state(uint64_t counts[4]) __attribute__((weak));
+extern "C" int wsi_videoout_size_kept(void) __attribute__((weak));   // (ps5/mesa-patches/0012-output-size.patch)
 extern "C" int hos_ps5_remote_play_now(void) __attribute__((weak));   // (host/ps5/win32_ps5.c)
 #endif
 
@@ -28,7 +29,8 @@ inline Why why(int row, int framegen, int cap, bool remote) {
     return kAsked;
 }
 
-/// What the driver says (wsi_videoout_vrr_state): 1 the flips set the refresh, 0 a fixed rate, 2 asked for and not had, -1 nothing yet, -2 not on this output
+/// What the driver says (wsi_videoout_vrr_state): 1 the flips set the refresh, 0 a fixed rate, 2 asked for and not had, -1 nothing yet, -2 not on this output;
+/// -3: nor can it be, 120 Hz was given up as the TV would have been sent a smaller picture (wsi_videoout_size_kept)
 inline std::atomic<int> state{-1};
 inline std::atomic<bool> remote{false};
 
@@ -43,6 +45,7 @@ inline const char* line(Why w, int driver) {
     }
     if (driver == 1) return "On now: the TV shows each frame when it is done.";
     if (driver == 2) return "The TV keeps a fixed rate. Turn VRR on in the PS5's Settings, Screen and Video, Video Output, and in the TV's own settings.";
+    if (driver == -3) return "At 120 Hz the PS5 sends this TV a smaller picture, so the game stays at 4K 60 Hz. 4K Video Transfer Rate at Automatic, in the PS5's Screen and Video, may bring 4K 120 Hz.";
     if (driver == -2) return "Not on this output: it needs a TV with VRR that the PS5 sends 120 Hz to.";
     return "The TV shows each frame when it is done, not at the next of its 120 refreshes a second.";
 }

@@ -98,9 +98,25 @@ void hos_sdl_icon(void *window, const char *png) { (void)window, (void)png; }
 
 /* The plane surface of the display mode of the wanted size, 59.94 Hz where the display offers it (the modes come
    largest first, each size's fastest first) */
+/* (Longshot Trinity v2.0.2, #10) What the driver does about 120 Hz (ps5/mesa-patches/0012-output-size.patch). Some TVs, and some of the
+   PS5's own settings, have 120 Hz at 1080p alone, and the console then sent the whole game there. At 4K it stays at 4K and 60 Hz now, as the
+   game makes no more frames than that; with frame generation on at the start 120 Hz is taken whatever its size. HOS_PS5_HZ=60: 120 Hz is
+   never asked for. HOS_PS5_KEEP_4K=0: always, as before */
+static const char *high_rate_rule(void) {
+    const char *hz = getenv("HOS_PS5_HZ"), *keep = getenv("HOS_PS5_KEEP_4K"), *made = getenv("RX_VK_FRAMEGEN_MULT");
+    if (hz && atoi(hz) > 0 && atoi(hz) <= 61) return "0";
+    if (mode_h < 2160 || (keep && atoi(keep) == 0 && *keep)) return "1";
+    int generated = made ? atoi(made) : 0;
+    const char *hos_options_file(void);
+    FILE *f = made ? NULL : fopen(hos_options_file(), "r");
+    for (char line[4096]; f && fgets(line, sizeof line, f);) sscanf(line, "frame_generation=%d", &generated);
+    if (f) fclose(f);
+    return generated > 0 ? "1" : "keep";
+}
 int hos_sdl_vulkan_surface(void *window, void *instance_p, void *surface_out) {
     (void)window;
     mode_wanted();
+    setenv("PS5_VIDEOOUT_HIGH_RATE", high_rate_rule(), 1);
     VkInstance instance = (VkInstance)instance_p;
 #define GET(name) PFN_##name name = (PFN_##name)vk_icdGetInstanceProcAddr(instance, #name)
     GET(vkEnumeratePhysicalDevices);
